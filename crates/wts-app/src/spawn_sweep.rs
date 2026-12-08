@@ -35,18 +35,37 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 impl Body {
     /// An upright box at `position` (on the ground) facing `f` (x, z): `front` m ahead, `back` m behind,
     /// `half_width` to each side, `height` up.
-    pub(super) fn upright(position: [f64; 3], f: [f64; 2], front: f64, back: f64, half_width: f64, height: f64) -> Body {
+    pub(super) fn upright(
+        position: [f64; 3],
+        f: [f64; 2],
+        front: f64,
+        back: f64,
+        half_width: f64,
+        height: f64,
+    ) -> Body {
         let l = f[0].hypot(f[1]).max(1e-9);
         let fw = [f[0] / l, 0.0, f[1] / l];
         let right = [-fw[2], 0.0, fw[0]];
         let mid = (front - back) * 0.5;
-        Body { center: [position[0] + fw[0] * mid, position[1] + height * 0.5, position[2] + fw[2] * mid], axes: [right, [0.0, 1.0, 0.0], fw], half: [half_width, height * 0.5, (front + back) * 0.5] }
+        Body {
+            center: [
+                position[0] + fw[0] * mid,
+                position[1] + height * 0.5,
+                position[2] + fw[2] * mid,
+            ],
+            axes: [right, [0.0, 1.0, 0.0], fw],
+            half: [half_width, height * 0.5, (front + back) * 0.5],
+        }
     }
 
     /// A model's box `min`..`max` (model space, -z forward) placed with its origin at `origin` facing `f`
@@ -63,13 +82,20 @@ impl Body {
         let c = [0, 1, 2].map(|i| (f64::from(min[i]) + f64::from(max[i])) * 0.5);
         let h = [0, 1, 2].map(|i| (f64::from(max[i]) - f64::from(min[i])).abs() * 0.5);
         let len = cols.map(|v| dot(v, v).sqrt().max(1e-9));
-        let center = [0, 1, 2].map(|r| origin[r] + cols[0][r] * c[0] + cols[1][r] * c[1] + cols[2][r] * c[2]);
-        Body { center, axes: [0, 1, 2].map(|i| cols[i].map(|x| x / len[i])), half: [0, 1, 2].map(|i| h[i] * len[i]) }
+        let center = [0, 1, 2]
+            .map(|r| origin[r] + cols[0][r] * c[0] + cols[1][r] * c[1] + cols[2][r] * c[2]);
+        Body {
+            center,
+            axes: [0, 1, 2].map(|i| cols[i].map(|x| x / len[i])),
+            half: [0, 1, 2].map(|i| h[i] * len[i]),
+        }
     }
 
     /// Half the extent of the box along the unit-or-not axis `l`.
     fn radius(&self, l: [f64; 3]) -> f64 {
-        (0..3).map(|i| (self.half[i] * dot(self.axes[i], l)).abs()).sum()
+        (0..3)
+            .map(|i| (self.half[i] * dot(self.axes[i], l)).abs())
+            .sum()
     }
 }
 
@@ -89,7 +115,11 @@ pub(super) fn swept_meets(b: &Body, other: &Body) -> bool {
             }
         }
     }
-    let d = [other.center[0] - b.center[0], other.center[1] - b.center[1], other.center[2] - b.center[2]];
+    let d = [
+        other.center[0] - b.center[0],
+        other.center[1] - b.center[1],
+        other.center[2] - b.center[2],
+    ];
     axes.iter().all(|&l| {
         // `b` covers [-r, r] plus the sweep's [0, up.l]; `other` covers [d.l - ro, d.l + ro].
         let (r, ro, at, s) = (b.radius(l), other.radius(l), dot(d, l), dot(up, l));
@@ -110,9 +140,17 @@ fn is_vehicle_body(pmd: &str) -> bool {
 
 /// The parked vehicle bodies within `reach` m of `at` (ground plane) in the packages `package` hands
 /// over (the sector of `at` and its neighbours): each vehicle model's box where its instance stands.
-pub(super) fn parked_bodies(store: &Store, at: [f64; 3], reach: f64, package: &dyn Fn(SectorId) -> Option<Arc<SectorPackage>>, out: &mut Vec<Body>) {
+pub(super) fn parked_bodies(
+    store: &Store,
+    at: [f64; 3],
+    reach: f64,
+    package: &dyn Fn(SectorId) -> Option<Arc<SectorPackage>>,
+    out: &mut Vec<Body>,
+) {
     // The sectors the reach touches: one to four.
-    let mut ids: Vec<SectorId> = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].map(|(sx, sz)| wts_drive::collision::sector_of(at[0] + sx * reach, at[2] + sz * reach)).to_vec();
+    let mut ids: Vec<SectorId> = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
+        .map(|(sx, sz)| wts_drive::collision::sector_of(at[0] + sx * reach, at[2] + sz * reach))
+        .to_vec();
     ids.sort_by_key(|id| (id.x, id.z));
     ids.dedup();
     let mut dec = wts_cook::Decoder::new().ok();
@@ -122,18 +160,33 @@ pub(super) fn parked_bodies(store: &Store, at: [f64; 3], reach: f64, package: &d
             let Some(pkg) = package(id) else { continue };
             bounds.clear();
             let mut seen = std::collections::HashSet::new();
-            for d in pkg.draws.iter().filter(|d| (d.mesh as usize) < pkg.models.len() && is_vehicle_body(&pkg.models[d.mesh as usize])) {
+            for d in pkg.draws.iter().filter(|d| {
+                (d.mesh as usize) < pkg.models.len()
+                    && is_vehicle_body(&pkg.models[d.mesh as usize])
+            }) {
                 if !seen.insert((d.mesh, d.instance)) {
                     continue;
                 }
-                let Some(inst) = pkg.instances.get(d.instance as usize) else { continue };
+                let Some(inst) = pkg.instances.get(d.instance as usize) else {
+                    continue;
+                };
                 let p = [0, 1, 2].map(|i| pkg.origin[i] + f64::from(inst.local[i]));
                 if (p[0] - at[0]).hypot(p[2] - at[2]) > reach {
                     continue;
                 }
-                let bb = *bounds.entry(d.mesh).or_insert_with(|| dec.as_mut().and_then(|dec| store.mesh(&pkg.models[d.mesh as usize], dec)).and_then(MeshView::new).map(|v| (v.header.min, v.header.max)));
+                let bb = *bounds.entry(d.mesh).or_insert_with(|| {
+                    dec.as_mut()
+                        .and_then(|dec| store.mesh(&pkg.models[d.mesh as usize], dec))
+                        .and_then(MeshView::new)
+                        .map(|v| (v.header.min, v.header.max))
+                });
                 let Some((min, max)) = bb else { continue };
-                out.push(Body::placed(p, inst.basis.map(|c| c.map(f64::from)), min, max));
+                out.push(Body::placed(
+                    p,
+                    inst.basis.map(|c| c.map(f64::from)),
+                    min,
+                    max,
+                ));
             }
         }
     }
@@ -145,14 +198,23 @@ mod tests {
 
     fn trailer() -> Body {
         // A 14.6 m trailer facing +x, its origin at 0: model z -6.4 (its front, 6.4 m ahead) to 8.2 (its rear).
-        Body::of_model([0.0, 0.0, 0.0], [1.0, 0.0], [-1.3, 0.3, -6.4], [1.3, 4.0, 8.2])
+        Body::of_model(
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0],
+            [-1.3, 0.3, -6.4],
+            [1.3, 4.0, 8.2],
+        )
     }
 
     #[test]
     fn of_model_lies_along_the_facing() {
         let b = trailer();
         // Model -z is forward (+x here): the body's middle is (8.2 - 6.4) / 2 = 0.9 m behind the origin.
-        assert!((b.center[0] + 0.9).abs() < 1e-5 && b.center[2].abs() < 1e-5, "{:?}", b.center);
+        assert!(
+            (b.center[0] + 0.9).abs() < 1e-5 && b.center[2].abs() < 1e-5,
+            "{:?}",
+            b.center
+        );
         assert!((b.half[2] - 7.3).abs() < 1e-5 && (b.half[0] - 1.3).abs() < 1e-5);
     }
 
@@ -178,7 +240,9 @@ mod tests {
 
     #[test]
     fn wheels_are_not_bodies() {
-        assert!(is_vehicle_body("vehicle/trailer/scs_flatbed/flatbed/ch_45_sp_lod0.pmd"));
+        assert!(is_vehicle_body(
+            "vehicle/trailer/scs_flatbed/flatbed/ch_45_sp_lod0.pmd"
+        ));
         assert!(is_vehicle_body("/vehicle/ai/pickup_01/body.pmd"));
         assert!(!is_vehicle_body("vehicle/wheel/trailer_01.pmd"));
         assert!(!is_vehicle_body("model/building/shed.pmd"));

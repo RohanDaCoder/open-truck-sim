@@ -90,7 +90,11 @@ impl GameSave {
                 }
             }
         }
-        GameSave { doc, by_id, struct_ids }
+        GameSave {
+            doc,
+            by_id,
+            struct_ids,
+        }
     }
 
     fn field_index(&self, struct_id: u32, name: &str) -> Option<usize> {
@@ -99,7 +103,11 @@ impl GameSave {
     }
 
     fn kind_name(&self, struct_id: u32) -> String {
-        self.doc.structs().find(|s| s.id == struct_id).map(|s| s.name.clone()).unwrap_or_default()
+        self.doc
+            .structs()
+            .find(|s| s.id == struct_id)
+            .map(|s| s.name.clone())
+            .unwrap_or_default()
     }
 
     /// Block index of the first unit of this kind.
@@ -114,18 +122,25 @@ impl GameSave {
 
     /// Block indices of every unit of this kind.
     pub fn all(&self, kind: &str) -> Vec<usize> {
-        let Some(&sid) = self.struct_ids.get(kind) else { return vec![] };
+        let Some(&sid) = self.struct_ids.get(kind) else {
+            return vec![];
+        };
         (0..self.doc.blocks.len())
             .filter(|&i| matches!(&self.doc.blocks[i], Block::Unit(u) if u.struct_id == sid))
             .collect()
     }
 
     pub fn block_of(&self, id: &Id) -> Result<usize, Error> {
-        self.by_id.get(id).copied().ok_or_else(|| Error::Dangling(id.clone()))
+        self.by_id
+            .get(id)
+            .copied()
+            .ok_or_else(|| Error::Dangling(id.clone()))
     }
 
     pub fn get(&self, block: usize, field: &'static str) -> Result<&Value, Error> {
-        let Block::Unit(u) = &self.doc.blocks[block] else { unreachable!("unit index") };
+        let Block::Unit(u) = &self.doc.blocks[block] else {
+            unreachable!("unit index")
+        };
         let i = self
             .field_index(u.struct_id, field)
             .ok_or_else(|| Error::NoField(self.kind_name(u.struct_id), field))?;
@@ -137,8 +152,12 @@ impl GameSave {
             Block::Unit(u) => u.struct_id,
             _ => unreachable!("unit index"),
         };
-        let i = self.field_index(sid, field).ok_or_else(|| Error::NoField(self.kind_name(sid), field))?;
-        let Block::Unit(u) = &mut self.doc.blocks[block] else { unreachable!() };
+        let i = self
+            .field_index(sid, field)
+            .ok_or_else(|| Error::NoField(self.kind_name(sid), field))?;
+        let Block::Unit(u) = &mut self.doc.blocks[block] else {
+            unreachable!()
+        };
         if std::mem::discriminant(&u.values[i]) != std::mem::discriminant(&v) {
             return Err(Error::Type(self.kind_name(sid), field));
         }
@@ -209,7 +228,8 @@ impl GameSave {
         let player = self.first("player")?;
         let bank = self.bank()?;
         let pv = self.assigned()?;
-        let (mut truck, mut trailer, mut attached, mut truck_def, mut trailer_def) = (None, None, false, None, None);
+        let (mut truck, mut trailer, mut attached, mut truck_def, mut trailer_def) =
+            (None, None, false, None, None);
         if let Some(pv) = pv {
             truck = Some(self.place(pv, "stored_vehicle_placement")?);
             if let Value::PlaceArr(a) = self.get(pv, "stored_trailer_placements")? {
@@ -218,7 +238,8 @@ impl GameSave {
                     Placement { pos, rot }
                 });
             }
-            attached = matches!(self.get(pv, "stored_trailer_attached")?, Value::Bool(b) if *b != 0);
+            attached =
+                matches!(self.get(pv, "stored_trailer_attached")?, Value::Bool(b) if *b != 0);
             if let Some(v) = self.id(pv, "vehicle")? {
                 truck_def = self.truck_def(self.block_of(&v)?)?;
             }
@@ -251,10 +272,20 @@ impl GameSave {
         for g in self.all("garage") {
             let status = self.int(g, "status")? as u32;
             if status != 0 {
-                let Block::Unit(u) = &self.doc.blocks[g] else { unreachable!() };
+                let Block::Unit(u) = &self.doc.blocks[g] else {
+                    unreachable!()
+                };
                 let city = u.id.to_string().trim_start_matches("garage.").to_string();
-                let n = |f| self.ids(g, f).map(|v| v.iter().filter(|x| !x.is_null()).count());
-                garages_owned.push(Garage { city, status, vehicles: n("vehicles")?, drivers: n("drivers")? });
+                let n = |f| {
+                    self.ids(g, f)
+                        .map(|v| v.iter().filter(|x| !x.is_null()).count())
+                };
+                garages_owned.push(Garage {
+                    city,
+                    status,
+                    vehicles: n("vehicles")?,
+                    drivers: n("drivers")?,
+                });
             }
         }
         Ok(Summary {
@@ -300,14 +331,22 @@ impl GameSave {
     pub fn move_truck(&mut self, to: Placement) -> Result<(), Error> {
         let pv = self.assigned()?.ok_or(Error::NoUnit("player_vehicles"))?;
         let from = self.place(pv, "stored_vehicle_placement")?;
-        self.set(pv, "stored_vehicle_placement", Value::Place(bsii::encode_placement(to.pos, to.rot)))?;
+        self.set(
+            pv,
+            "stored_vehicle_placement",
+            Value::Place(bsii::encode_placement(to.pos, to.rot)),
+        )?;
         if let Value::PlaceArr(a) = self.get(pv, "stored_trailer_placements")?.clone() {
             let turn = qmul(to.rot, qconj(from.rot));
             let moved = a
                 .iter()
                 .map(|p| {
                     let (pos, rot) = bsii::placement(p);
-                    let rel = [pos[0] - from.pos[0], pos[1] - from.pos[1], pos[2] - from.pos[2]];
+                    let rel = [
+                        pos[0] - from.pos[0],
+                        pos[1] - from.pos[1],
+                        pos[2] - from.pos[2],
+                    ];
                     let r = qrot(turn, rel);
                     let np = [to.pos[0] + r[0], to.pos[1] + r[1], to.pos[2] + r[2]];
                     bsii::encode_placement(np, qmul(turn, rot))

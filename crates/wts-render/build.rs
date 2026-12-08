@@ -6,7 +6,10 @@ use std::process::Command;
 
 fn glslc() -> PathBuf {
     // A GLSLC naming a missing file (the dev-PC default in .cargo/config.toml, on another PC) falls through.
-    if let Some(p) = std::env::var_os("GLSLC").map(PathBuf::from).filter(|p| p.is_file()) {
+    if let Some(p) = std::env::var_os("GLSLC")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    {
         return p;
     }
     if let Some(sdk) = std::env::var_os("VULKAN_SDK") {
@@ -30,7 +33,9 @@ fn main() {
     println!("cargo:rerun-if-changed=shaders/compact.glsl");
     println!("cargo:rerun-if-changed=shaders/ssao_common.glsl");
     // The effect families of draw.frag.
-    for f in ["base", "layered", "mult", "glass", "water", "lamps", "veg", "ao"] {
+    for f in [
+        "base", "layered", "mult", "glass", "water", "lamps", "veg", "ao",
+    ] {
         println!("cargo:rerun-if-changed=shaders/fx_{f}.glsl");
     }
     // (output name, source, extra define): cull_mask.comp is cull.comp with the measuring mask.

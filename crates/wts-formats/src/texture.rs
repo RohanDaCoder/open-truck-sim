@@ -388,7 +388,11 @@ pub struct CubeTexture {
 /// Cube pixels of a packed blob: face after face, each level aligned to the image alignment.
 pub fn unpack_cube(meta: &ImageMeta, blob: &[u8], first_mip: u32) -> Result<CubeTexture> {
     let (format, srgb, widen) = pixel_layout(meta.dxgi)?;
-    ensure!(widen.is_none(), "cube texture format {} is not a plain pixel format", meta.dxgi);
+    ensure!(
+        widen.is_none(),
+        "cube texture format {} is not a plain pixel format",
+        meta.dxgi
+    );
     let mut at = 0usize;
     let mut faces = Vec::new();
     for _ in 0..6 {
@@ -399,7 +403,11 @@ pub fn unpack_cube(meta: &ImageMeta, blob: &[u8], first_mip: u32) -> Result<Cube
             let pitch = row.next_multiple_of(meta.pitch_align);
             at = at.next_multiple_of(meta.image_align);
             let size = (rows - 1) * pitch + row;
-            ensure!(at + size <= blob.len(), "cube blob too short ({} bytes)", blob.len());
+            ensure!(
+                at + size <= blob.len(),
+                "cube blob too short ({} bytes)",
+                blob.len()
+            );
             let mut tight = Vec::with_capacity(row * rows);
             for r in 0..rows {
                 tight.extend_from_slice(&blob[at + r * pitch..at + r * pitch + row]);
@@ -409,5 +417,10 @@ pub fn unpack_cube(meta: &ImageMeta, blob: &[u8], first_mip: u32) -> Result<Cube
         }
         faces.push(mips);
     }
-    Ok(CubeTexture { size: (meta.width >> first_mip).max(1), format, srgb, faces })
+    Ok(CubeTexture {
+        size: (meta.width >> first_mip).max(1),
+        format,
+        srgb,
+        faces,
+    })
 }

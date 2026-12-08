@@ -25,8 +25,15 @@ fn load(path: &str) -> Result<Clip> {
     let w = decode::wav(&bytes)?;
     // `w` is interleaved f32 or i16 per the decoder; take channel mean.
     let ch = w.channels as usize;
-    let mono = w.data.chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect();
-    Ok(Clip { mono, rate: w.rate as f32 })
+    let mono = w
+        .data
+        .chunks_exact(ch)
+        .map(|f| f.iter().sum::<f32>() / ch as f32)
+        .collect();
+    Ok(Clip {
+        mono,
+        rate: w.rate as f32,
+    })
 }
 
 fn db(x: f32) -> f32 {
@@ -152,21 +159,38 @@ fn measure(c: &Clip, zero: f32, t: f32, dur: f32, pre: f32, search: f32) -> Opti
         i += frame;
     }
     let (hz, centroid) = pitch(win, c.rate);
-    Some(Row { bands: bands(win, c.rate), rms_db: db(rms(win)), peak_db: db(peak), rise_db: db(rms(win)) - db(quiet), onset_ms: onset, hz, centroid })
+    Some(Row {
+        bands: bands(win, c.rate),
+        rms_db: db(rms(win)),
+        peak_db: db(peak),
+        rise_db: db(rms(win)) - db(quiet),
+        onset_ms: onset,
+        hz,
+        centroid,
+    })
 }
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let get = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
+    let get = |k: &str| {
+        args.iter()
+            .position(|a| a == k)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
     let (Some(a), Some(b), Some(ev)) = (get("--a"), get("--b"), get("--events")) else {
-        bail!("usage: wav_events --a stock.wav --a-zero S --b ours.wav --b-zero S --events name:t:dur,... [--pre 1.0] [--search 0.6]");
+        bail!(
+            "usage: wav_events --a stock.wav --a-zero S --b ours.wav --b-zero S --events name:t:dur,... [--pre 1.0] [--search 0.6]"
+        );
     };
     let az: f32 = get("--a-zero").map_or(0.0, |s| s.parse().unwrap_or(0.0));
     let bz: f32 = get("--b-zero").map_or(0.0, |s| s.parse().unwrap_or(0.0));
     let pre: f32 = get("--pre").map_or(1.0, |s| s.parse().unwrap_or(1.0));
     let search: f32 = get("--search").map_or(0.6, |s| s.parse().unwrap_or(0.6));
     let (ca, cb) = (load(&a)?, load(&b)?);
-    println!("| event | file | rms dB | peak dB | rise dB | onset ms | Hz | centroid Hz | bands <120 / 120-500 / 500-2k / >2k dB |");
+    println!(
+        "| event | file | rms dB | peak dB | rise dB | onset ms | Hz | centroid Hz | bands <120 / 120-500 / 500-2k / >2k dB |"
+    );
     println!("|---|---|---|---|---|---|---|---|---|");
     for item in ev.split(',') {
         let p: Vec<&str> = item.split(':').collect();
@@ -178,7 +202,18 @@ fn main() -> Result<()> {
             match measure(c, z, t, d, pre, search) {
                 Some(r) => println!(
                     "| {} | {} | {:.1} | {:.1} | {:+.1} | {:.0} | {:.0} | {:.0} | {:.0} / {:.0} / {:.0} / {:.0} |",
-                    p[0], tag, r.rms_db, r.peak_db, r.rise_db, r.onset_ms, r.hz, r.centroid, r.bands[0], r.bands[1], r.bands[2], r.bands[3]
+                    p[0],
+                    tag,
+                    r.rms_db,
+                    r.peak_db,
+                    r.rise_db,
+                    r.onset_ms,
+                    r.hz,
+                    r.centroid,
+                    r.bands[0],
+                    r.bands[1],
+                    r.bands[2],
+                    r.bands[3]
                 ),
                 None => println!("| {} | {} | out of file | | | | | |", p[0], tag),
             }

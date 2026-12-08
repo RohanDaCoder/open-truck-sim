@@ -45,7 +45,16 @@ static STATE: Mutex<State> = Mutex::new(State {
     air_horn: false,
     armed: false,
     phase: 0.0,
-    last: Frame { signal: TurnSignal::Off, stalk: TurnSignal::Off, left: false, right: false, hazard: false, high_beam: false, horn: false, air_horn: false },
+    last: Frame {
+        signal: TurnSignal::Off,
+        stalk: TurnSignal::Off,
+        left: false,
+        right: false,
+        hazard: false,
+        high_beam: false,
+        horn: false,
+        air_horn: false,
+    },
 });
 
 fn state() -> std::sync::MutexGuard<'static, State> {
@@ -85,8 +94,16 @@ pub fn key(k: u8) {
 /// The left (`false`) or right (`true`) signal key: on, or off when that side is already on.
 pub fn signal(right: bool) {
     let mut s = state();
-    let side = if right { TurnSignal::Right } else { TurnSignal::Left };
-    s.side = if s.side == side { TurnSignal::Off } else { side };
+    let side = if right {
+        TurnSignal::Right
+    } else {
+        TurnSignal::Left
+    };
+    s.side = if s.side == side {
+        TurnSignal::Off
+    } else {
+        side
+    };
     s.armed = false;
     if !s.hazard {
         s.phase = 0.0;
@@ -150,9 +167,14 @@ pub fn frame(dt: f32, steer: f32, lights: bool) -> Frame {
         }
     }
     let flashing = s.hazard || s.side != TurnSignal::Off;
-    s.phase = if flashing { (s.phase + dt) % PERIOD } else { 0.0 };
+    s.phase = if flashing {
+        (s.phase + dt) % PERIOD
+    } else {
+        0.0
+    };
     // `OTS_SIGNALS=steady` holds the arrows lit, for a still picture.
-    let steady = std::env::var_os("OTS_SIGNALS").is_some_and(|v| v.to_string_lossy().contains("steady"));
+    let steady =
+        std::env::var_os("OTS_SIGNALS").is_some_and(|v| v.to_string_lossy().contains("steady"));
     let lit = flashing && (steady || s.phase < PERIOD * 0.5);
     let f = Frame {
         signal: if s.hazard { TurnSignal::Hazard } else { s.side },
@@ -213,7 +235,10 @@ mod tests {
         signal(true);
         hazard();
         let f = frame(0.01, 0.0, false);
-        assert_eq!((f.signal, f.left, f.right, f.hazard), (TurnSignal::Hazard, true, true, true));
+        assert_eq!(
+            (f.signal, f.left, f.right, f.hazard),
+            (TurnSignal::Hazard, true, true, true)
+        );
         assert_eq!(lamp(1080), Some(true));
         hazard();
         signal(true);
@@ -250,5 +275,7 @@ pub fn switch(on: bool) -> bool {
 
 /// 1 when the low beam is lit with the lights on, 0 on parking lights only.
 pub fn low_beam() -> f32 {
-    f32::from(u8::from(!PARKING_ONLY.load(std::sync::atomic::Ordering::Relaxed)))
+    f32::from(u8::from(
+        !PARKING_ONLY.load(std::sync::atomic::Ordering::Relaxed),
+    ))
 }

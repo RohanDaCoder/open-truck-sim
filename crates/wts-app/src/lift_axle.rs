@@ -9,7 +9,12 @@ use std::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
 /// 0 none, 1 raise, 2 lower: what the key asked for since the last step.
 static REQUEST: AtomicU8 = AtomicU8::new(0);
 /// Whether the next key press raises (true) or lowers; follows the axles' state.
-static RAISED: [AtomicU32; 4] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+static RAISED: [AtomicU32; 4] = [
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+];
 
 /// The key went down: raises the lift axles, or lowers them when they are up.
 pub fn key() {
@@ -45,7 +50,9 @@ pub fn apply(truck: &mut wts_drive::Truck) {
 
 /// How far axle `k` of the trailer is raised, 0 to 1.
 pub fn raised(k: usize) -> f32 {
-    RAISED.get(k).map_or(0.0, |a| f32::from_bits(a.load(Relaxed)))
+    RAISED
+        .get(k)
+        .map_or(0.0, |a| f32::from_bits(a.load(Relaxed)))
 }
 
 /// Metres a fully raised axle's wheels stand above their place (the chassis `residual_travel`, spec 8.6).

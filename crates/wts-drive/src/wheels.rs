@@ -684,19 +684,53 @@ mod tests {
     #[test]
     fn steady_slip_gives_the_friction_curve() {
         let c = consts();
-        let pose = Pose::new([0.0; 3], Vec3::ZERO, Quat::IDENTITY, Vec3::NEG_Z * 10.0, Vec3::ZERO, Vec3::ZERO);
-        for (slip, load) in [(0.05f32, 20_000.0f32), (0.5, 30_000.0), (1.0, 100_000.0), (4.0, 25_000.0)] {
-            let mut w = [Wheel { radius: 0.5, radius_data: 0.5, inertia: 1.0e9, contact: true, load, abs_open: true, ..Wheel::default() }];
+        let pose = Pose::new(
+            [0.0; 3],
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Vec3::NEG_Z * 10.0,
+            Vec3::ZERO,
+            Vec3::ZERO,
+        );
+        for (slip, load) in [
+            (0.05f32, 20_000.0f32),
+            (0.5, 30_000.0),
+            (1.0, 100_000.0),
+            (4.0, 25_000.0),
+        ] {
+            let mut w = [Wheel {
+                radius: 0.5,
+                radius_data: 0.5,
+                inertia: 1.0e9,
+                contact: true,
+                load,
+                abs_open: true,
+                ..Wheel::default()
+            }];
             // v_x = -10 along the wheel: s_x = -10 + r * omega = -slip.
             w[0].omega = (10.0 - slip) / 0.5;
-            let input = WheelInput { pedal: 0.0, parking: false, fade: 1.0, drive: (0.0, 0.0, 0.0), extra: [0.0; MAX_WHEELS], rise: 1.0 };
-            let mut acc = Forces { force: Vec3::ZERO, torque: Vec3::ZERO, com: Vec3::ZERO };
+            let input = WheelInput {
+                pedal: 0.0,
+                parking: false,
+                fade: 1.0,
+                drive: (0.0, 0.0, 0.0),
+                extra: [0.0; MAX_WHEELS],
+                rise: 1.0,
+            };
+            let mut acc = Forces {
+                force: Vec3::ZERO,
+                torque: Vec3::ZERO,
+                com: Vec3::ZERO,
+            };
             for _ in 0..600 {
                 tires(&mut w, &pose, &c, &input, &[Vec3::Y; MAX_WHEELS], &mut acc);
             }
             let curve = 0.75 + 0.15 * (-0.25 * slip).exp();
             let kz = 247.0 * w[0].z[0].abs();
-            assert!((kz - curve).abs() < 0.01, "slip {slip}: k z {kz} against {curve}");
+            assert!(
+                (kz - curve).abs() < 0.01,
+                "slip {slip}: k z {kz} against {curve}"
+            );
         }
     }
 
@@ -704,8 +738,22 @@ mod tests {
     /// stays closed until the wheel's speed ratio is back over 0.95 (`tire-slip` third pass, 4).
     #[test]
     fn abs_gate_closes_under_a_threshold_and_reopens_at_095() {
-        let pose = Pose::new([0.0; 3], Vec3::ZERO, Quat::IDENTITY, Vec3::NEG_Z * 10.0, Vec3::ZERO, Vec3::ZERO);
-        let wheel = |rho: f32, open: bool| Wheel { radius: 0.5, radius_data: 0.5, mount: Vec3::ZERO, abs_open: open, omega: rho * 10.0 / 0.5, ..Wheel::default() };
+        let pose = Pose::new(
+            [0.0; 3],
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Vec3::NEG_Z * 10.0,
+            Vec3::ZERO,
+            Vec3::ZERO,
+        );
+        let wheel = |rho: f32, open: bool| Wheel {
+            radius: 0.5,
+            radius_data: 0.5,
+            mount: Vec3::ZERO,
+            abs_open: open,
+            omega: rho * 10.0 / 0.5,
+            ..Wheel::default()
+        };
         let mut w = [wheel(0.85, true)];
         abs_gates(&mut w, &pose, true);
         assert!(w[0].abs_open, "0.85 is over both thresholds");

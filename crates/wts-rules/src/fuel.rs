@@ -36,7 +36,14 @@ pub struct FuelDefs {
 impl Default for FuelDefs {
     /// The spec's defaults for a file that leaves a field out.
     fn default() -> Self {
-        FuelDefs { kind: EngineKind::Diesel, consumption_coef: 1.0, adblue_consumption: 0.05, rpm_limit: 2500.0, tank_liters: 0.0, adblue_tank_liters: 0.0 }
+        FuelDefs {
+            kind: EngineKind::Diesel,
+            consumption_coef: 1.0,
+            adblue_consumption: 0.05,
+            rpm_limit: 2500.0,
+            tank_liters: 0.0,
+            adblue_tank_liters: 0.0,
+        }
     }
 }
 
@@ -46,10 +53,17 @@ impl FuelDefs {
     pub fn load(vfs: &Vfs, truck: &str, engine_unit: &str, chassis_unit: &str) -> Self {
         let read = |slot: &str, name: &str| {
             let stem = name.split('.').next().unwrap_or(name);
-            units(vfs, &format!("/def/vehicle/truck/{truck}/{slot}/{stem}.sii")).into_iter().next()
+            units(
+                vfs,
+                &format!("/def/vehicle/truck/{truck}/{slot}/{stem}.sii"),
+            )
+            .into_iter()
+            .next()
         };
         let mut d = FuelDefs::default();
-        let num = |u: &wts_formats::sii::Unit, key: &str| u.get(key).and_then(|v| v.trim().parse::<f32>().ok());
+        let num = |u: &wts_formats::sii::Unit, key: &str| {
+            u.get(key).and_then(|v| v.trim().parse::<f32>().ok())
+        };
         if let Some(e) = read("engine", engine_unit) {
             d.kind = match e.get("type") {
                 Some("petrol") => EngineKind::Petrol,
@@ -92,7 +106,11 @@ pub fn rate_lps(d: &FuelDefs, rpm: f32, gross_torque_nm: f32) -> f32 {
 
 /// The game time scale (spec 1.3): fuel, like the game clock, runs this much faster than real time.
 pub fn time_scale(speed_mps: f32, in_city: bool, on_road: bool) -> f32 {
-    if speed_mps.abs() * 3.6 >= 0.1 && on_road && !in_city { 19.0 } else { 3.0 }
+    if speed_mps.abs() * 3.6 >= 0.1 && on_road && !in_city {
+        19.0
+    } else {
+        3.0
+    }
 }
 
 /// The tank (spec 1.4): a fraction of capacity plus a small pending amount.
@@ -111,7 +129,15 @@ pub struct Fuel {
 
 impl Fuel {
     pub fn new(defs: FuelDefs, fraction: f32) -> Self {
-        Fuel { defs, fraction: fraction.clamp(0.0, 1.0), pending: 0.0, smoothed_lps: 0.0, trip_m: 0.0, trip_liters: 0.0, empty_told: false }
+        Fuel {
+            defs,
+            fraction: fraction.clamp(0.0, 1.0),
+            pending: 0.0,
+            smoothed_lps: 0.0,
+            trip_m: 0.0,
+            trip_liters: 0.0,
+            empty_told: false,
+        }
     }
 
     pub fn liters(&self) -> f32 {
@@ -123,7 +149,9 @@ impl Fuel {
         if self.defs.adblue_consumption <= 0.0 {
             return 0.0;
         }
-        (self.defs.adblue_tank_liters - (self.defs.tank_liters - self.liters()) * self.defs.adblue_consumption).max(0.0)
+        (self.defs.adblue_tank_liters
+            - (self.defs.tank_liters - self.liters()) * self.defs.adblue_consumption)
+            .max(0.0)
     }
 
     /// Average consumption of the trip, liters per 100 game km.
@@ -137,7 +165,11 @@ impl Fuel {
             return;
         }
         let q = rate_lps(&self.defs, i.rpm, i.gross_torque_nm);
-        self.smoothed_lps = if i.dt <= 0.25 { (1.0 - 4.0 * i.dt) * self.smoothed_lps + 4.0 * i.dt * q } else { q };
+        self.smoothed_lps = if i.dt <= 0.25 {
+            (1.0 - 4.0 * i.dt) * self.smoothed_lps + 4.0 * i.dt * q
+        } else {
+            q
+        };
         let used = q * i.dt * i.time_scale;
         self.pending -= used / self.defs.tank_liters;
         if self.pending.abs() > 1e-5 {
@@ -173,7 +205,12 @@ mod tests {
     use super::*;
 
     fn w900() -> FuelDefs {
-        FuelDefs { rpm_limit: 2000.0, tank_liters: 833.0, adblue_tank_liters: 80.0, ..FuelDefs::default() }
+        FuelDefs {
+            rpm_limit: 2000.0,
+            tank_liters: 833.0,
+            adblue_tank_liters: 80.0,
+            ..FuelDefs::default()
+        }
     }
 
     #[test]
@@ -189,9 +226,15 @@ mod tests {
 
     #[test]
     fn petrol_and_electric_use_their_own_constants() {
-        let petrol = FuelDefs { kind: EngineKind::Petrol, ..w900() };
+        let petrol = FuelDefs {
+            kind: EngineKind::Petrol,
+            ..w900()
+        };
         assert!((rate_lps(&petrol, 2500.0, 100.0) - 3.95e-9 * 1.18 * 2500.0 * 100.0).abs() < 1e-7);
-        let ev = FuelDefs { kind: EngineKind::Electric, ..w900() };
+        let ev = FuelDefs {
+            kind: EngineKind::Electric,
+            ..w900()
+        };
         assert!((rate_lps(&ev, 1000.0, 100.0) - 1.77e-8 * 1000.0 * 100.0).abs() < 1e-7);
     }
 
@@ -207,14 +250,26 @@ mod tests {
     fn the_tank_drains_by_rate_times_game_time() {
         let mut f = Fuel::new(w900(), 0.5);
         let mut ev = Vec::new();
-        let i = RulesInput { dt: 1.0 / 60.0, engine_running: true, rpm: 1150.0, gross_torque_nm: 1000.0, time_scale: 19.0, speed_mps: 25.0, ..Default::default() };
+        let i = RulesInput {
+            dt: 1.0 / 60.0,
+            engine_running: true,
+            rpm: 1150.0,
+            gross_torque_nm: 1000.0,
+            time_scale: 19.0,
+            speed_mps: 25.0,
+            ..Default::default()
+        };
         let start = f.liters();
         for _ in 0..6000 {
             f.step(&i, &mut ev);
         }
         // 100 s real: q * 100 * 19.
         let expect = 4.54e-3 * 100.0 * 19.0;
-        assert!((start - f.liters() - expect).abs() < 0.05, "used {} expected {expect}", start - f.liters());
+        assert!(
+            (start - f.liters() - expect).abs() < 0.05,
+            "used {} expected {expect}",
+            start - f.liters()
+        );
         assert!((f.trip_m - 25.0 * 100.0 * 19.0).abs() < 100.0);
         assert!(ev.is_empty());
         assert!((f.adblue_liters() - (80.0 - (833.0 - f.liters()) * 0.05)).abs() < 1e-3);
@@ -224,7 +279,14 @@ mod tests {
     fn an_empty_tank_says_so_once() {
         let mut f = Fuel::new(w900(), 0.0001);
         let mut ev = Vec::new();
-        let i = RulesInput { dt: 1.0, engine_running: true, rpm: 1500.0, gross_torque_nm: 2000.0, time_scale: 19.0, ..Default::default() };
+        let i = RulesInput {
+            dt: 1.0,
+            engine_running: true,
+            rpm: 1500.0,
+            gross_torque_nm: 2000.0,
+            time_scale: 19.0,
+            ..Default::default()
+        };
         f.step(&i, &mut ev);
         f.step(&i, &mut ev);
         assert_eq!(ev, vec![RulesEvent::OutOfFuel]);
@@ -235,13 +297,28 @@ mod tests {
     fn engine_off_burns_nothing() {
         let mut f = Fuel::new(w900(), 0.5);
         let before = f.liters();
-        f.step(&RulesInput { dt: 1.0, rpm: 1500.0, gross_torque_nm: 500.0, time_scale: 19.0, ..Default::default() }, &mut Vec::new());
+        f.step(
+            &RulesInput {
+                dt: 1.0,
+                rpm: 1500.0,
+                gross_torque_nm: 500.0,
+                time_scale: 19.0,
+                ..Default::default()
+            },
+            &mut Vec::new(),
+        );
         assert_eq!(f.liters(), before);
     }
 
     #[test]
     fn adding_stops_at_the_tank() {
-        let mut f = Fuel::new(FuelDefs { tank_liters: 400.0, ..w900() }, 0.9);
+        let mut f = Fuel::new(
+            FuelDefs {
+                tank_liters: 400.0,
+                ..w900()
+            },
+            0.9,
+        );
         assert!((f.add(100.0) - 40.0).abs() < 1e-3);
         assert_eq!(f.liters(), 400.0);
         assert_eq!(f.add(10.0), 0.0);

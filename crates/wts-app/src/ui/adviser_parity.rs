@@ -288,10 +288,18 @@ mod tests {
 pub fn zone_names(vfs: &wts_formats::vfs::Vfs) -> std::collections::HashMap<u8, String> {
     let mut out = std::collections::HashMap::new();
     let (files, _) = vfs.list("def/country");
-    for f in files.iter().filter(|f| f.ends_with(".sii") || f.ends_with(".sui")) {
+    for f in files
+        .iter()
+        .filter(|f| f.ends_with(".sii") || f.ends_with(".sui"))
+    {
         let units = wts_formats::defs::units(vfs, &format!("def/country/{f}"));
-        let id = units.iter().find_map(|u| u.get("country_id").and_then(|v| v.trim().parse::<u8>().ok()));
-        let name = units.iter().find_map(|u| u.get("time_zone_name").and_then(|v| zone_abbreviation(v)));
+        let id = units.iter().find_map(|u| {
+            u.get("country_id")
+                .and_then(|v| v.trim().parse::<u8>().ok())
+        });
+        let name = units
+            .iter()
+            .find_map(|u| u.get("time_zone_name").and_then(|v| zone_abbreviation(v)));
         if let (Some(id), Some(name)) = (id, name) {
             out.insert(id, name);
         }
@@ -301,7 +309,11 @@ pub fn zone_names(vfs: &wts_formats::vfs::Vfs) -> std::collections::HashMap<u8, 
 
 /// `"@@tz_pdt@@"` to `PDT`.
 pub fn zone_abbreviation(key: &str) -> Option<String> {
-    let k = key.trim().trim_matches('"').trim_matches('@').strip_prefix("tz_")?;
+    let k = key
+        .trim()
+        .trim_matches('"')
+        .trim_matches('@')
+        .strip_prefix("tz_")?;
     (!k.is_empty()).then(|| k.to_ascii_uppercase())
 }
 

@@ -10,9 +10,16 @@ use wts_lint::{check_builder_version, parse_builder_version};
 const FILE: &str = "crates/wts-world/src/sector.rs";
 
 fn git(args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git").args(args).output().map_err(|e| format!("running git: {e}"))?;
+    let out = Command::new("git")
+        .args(args)
+        .output()
+        .map_err(|e| format!("running git: {e}"))?;
     if !out.status.success() {
-        return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr)));
+        return Err(format!(
+            "git {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -23,7 +30,18 @@ fn version_at(rev: &str) -> Result<u32, String> {
 }
 
 fn run() -> Result<Option<String>, String> {
-    let newest = git(&["log", "main..HEAD", "--no-merges", "-n", "1", "--format=%H", "-G", "BUILDER_VERSION: u32", "--", FILE])?;
+    let newest = git(&[
+        "log",
+        "main..HEAD",
+        "--no-merges",
+        "-n",
+        "1",
+        "--format=%H",
+        "-G",
+        "BUILDER_VERSION: u32",
+        "--",
+        FILE,
+    ])?;
     let newest = newest.trim();
     if newest.is_empty() {
         return Ok(None);

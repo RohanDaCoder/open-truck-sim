@@ -97,7 +97,16 @@ pub struct Chase {
 
 impl Default for Chase {
     fn default() -> Self {
-        Chase { zoom: ZOOM_DEFAULT.0, dist: ZOOM_DEFAULT.0, follow: 0.0, manual: 0.0, elevation: ELEVATION_DEFAULT.0, dynamic: 0.0, fraction: 1.0, last: None }
+        Chase {
+            zoom: ZOOM_DEFAULT.0,
+            dist: ZOOM_DEFAULT.0,
+            follow: 0.0,
+            manual: 0.0,
+            elevation: ELEVATION_DEFAULT.0,
+            dynamic: 0.0,
+            fraction: 1.0,
+            last: None,
+        }
     }
 }
 
@@ -132,7 +141,12 @@ pub fn pivot(pos: DVec3, rot: Quat) -> DVec3 {
 /// The camera's place without pull-in: `dist` metres behind the pivot along the view axis.
 pub fn rest_place(pos: DVec3, rot: Quat, heading_deg: f64, down_deg: f64, dist: f64) -> Place {
     let at = pivot(pos, rot) - view_dir(heading_deg, down_deg) * dist;
-    (at.to_array(), heading_deg, down_deg, crate::cameras::vertical_fov(FILE_FOV))
+    (
+        at.to_array(),
+        heading_deg,
+        down_deg,
+        crate::cameras::vertical_fov(FILE_FOV),
+    )
 }
 
 impl Chase {
@@ -143,16 +157,27 @@ impl Chase {
     /// Starts over, as at a teleport or a new vehicle: directly behind the truck, default distance and pitch.
     fn reset(&mut self, t: &Truck) {
         let trailer = t.trailer.is_some();
-        self.zoom = if trailer { ZOOM_DEFAULT.1 } else { ZOOM_DEFAULT.0 }.clamp(ZOOM.0, Self::max_zoom(trailer));
+        self.zoom = if trailer {
+            ZOOM_DEFAULT.1
+        } else {
+            ZOOM_DEFAULT.0
+        }
+        .clamp(ZOOM.0, Self::max_zoom(trailer));
         self.dist = self.zoom;
         self.follow = heading_of(t.rot);
         self.manual = 0.0;
-        self.elevation = if trailer { ELEVATION_DEFAULT.1 } else { ELEVATION_DEFAULT.0 };
+        self.elevation = if trailer {
+            ELEVATION_DEFAULT.1
+        } else {
+            ELEVATION_DEFAULT.0
+        };
         self.dynamic = Self::dynamic_target(t.speed);
     }
 
     fn dynamic_target(speed: f64) -> f64 {
-        ((speed.abs() * 3.6 - DYNAMIC_SPEED.0) / (DYNAMIC_SPEED.1 - DYNAMIC_SPEED.0)).clamp(0.0, 1.0) * DYNAMIC_MAX
+        ((speed.abs() * 3.6 - DYNAMIC_SPEED.0) / (DYNAMIC_SPEED.1 - DYNAMIC_SPEED.0))
+            .clamp(0.0, 1.0)
+            * DYNAMIC_MAX
     }
 
     #[allow(dead_code)]
@@ -183,20 +208,40 @@ impl Chase {
         self.elevation = self.elevation.clamp(ELEVATION.0, ELEVATION.1);
         self.zoom = self.zoom.clamp(ZOOM.0, Self::max_zoom(trailer));
         approach(&mut self.dist, self.zoom, RATE_DISTANCE, t.dt);
-        approach(&mut self.dynamic, Self::dynamic_target(t.speed), RATE_DYNAMIC, t.dt);
+        approach(
+            &mut self.dynamic,
+            Self::dynamic_target(t.speed),
+            RATE_DYNAMIC,
+            t.dt,
+        );
         let heading = self.follow + self.manual + t.orbit_deg;
         let view = view_dir(heading, self.elevation);
         // Trailer term, not smoothed: the whole length when looking along the trailer, nothing from the side or the front.
-        let term = t.trailer.map_or(0.0, |tr| tr.length * view.dot(tr.forward.normalize_or_zero()).max(0.0).powi(2));
+        let term = t.trailer.map_or(0.0, |tr| {
+            tr.length * view.dot(tr.forward.normalize_or_zero()).max(0.0).powi(2)
+        });
         let dist = self.dist + term + self.dynamic;
         let (want, yaw, down, fov) = rest_place(t.pos, t.rot, heading, self.elevation, dist);
         // Pull-in along the pivot-to-camera line.
         let pivot = pivot(t.pos, t.rot);
         let to = DVec3::from(want) - pivot;
         let len = to.length();
-        let free = if len > 1e-6 { clear_length(pivot, to / len, len).map_or(1.0, |d| ((d - RADIUS) / len).clamp(LEAST, 1.0)) } else { 1.0 };
-        let step = if free < self.fraction { -IN_SPEED } else { OUT_SPEED } * t.dt;
-        self.fraction = if step < 0.0 { (self.fraction + step).max(free) } else { (self.fraction + step).min(free) };
+        let free = if len > 1e-6 {
+            clear_length(pivot, to / len, len)
+                .map_or(1.0, |d| ((d - RADIUS) / len).clamp(LEAST, 1.0))
+        } else {
+            1.0
+        };
+        let step = if free < self.fraction {
+            -IN_SPEED
+        } else {
+            OUT_SPEED
+        } * t.dt;
+        self.fraction = if step < 0.0 {
+            (self.fraction + step).max(free)
+        } else {
+            (self.fraction + step).min(free)
+        };
         ((pivot + to * self.fraction).to_array(), yaw, down, fov)
     }
 }
@@ -251,14 +296,29 @@ mod tests {
     use super::*;
 
     fn truck(trailer: Option<&Trailer>, speed: f64) -> Truck<'_> {
-        Truck { pos: DVec3::ZERO, rot: Quat::IDENTITY, speed, trailer, orbit_deg: 0.0, dt: 0.016 }
+        Truck {
+            pos: DVec3::ZERO,
+            rot: Quat::IDENTITY,
+            speed,
+            trailer,
+            orbit_deg: 0.0,
+            dt: 0.016,
+        }
     }
 
     #[test]
     fn ray_crosses_a_triangle_from_either_side() {
-        let tri = [Vec3::new(-1.0, -1.0, 5.0), Vec3::new(1.0, -1.0, 5.0), Vec3::new(0.0, 2.0, 5.0)];
+        let tri = [
+            Vec3::new(-1.0, -1.0, 5.0),
+            Vec3::new(1.0, -1.0, 5.0),
+            Vec3::new(0.0, 2.0, 5.0),
+        ];
         assert!((segment_triangle(Vec3::ZERO, Vec3::Z, 10.0, tri).unwrap() - 5.0).abs() < 1e-5);
-        assert!((segment_triangle(Vec3::new(0.0, 0.0, 9.0), Vec3::NEG_Z, 10.0, tri).unwrap() - 4.0).abs() < 1e-5);
+        assert!(
+            (segment_triangle(Vec3::new(0.0, 0.0, 9.0), Vec3::NEG_Z, 10.0, tri).unwrap() - 4.0)
+                .abs()
+                < 1e-5
+        );
         assert!(segment_triangle(Vec3::ZERO, Vec3::Z, 4.0, tri).is_none());
         assert!(segment_triangle(Vec3::new(3.0, 0.0, 0.0), Vec3::Z, 10.0, tri).is_none());
     }
@@ -267,20 +327,35 @@ mod tests {
     fn truck_alone_sits_where_stock_does() {
         let (at, yaw, down, fov) = Chase::default().place(&truck(None, 0.0));
         // Spec section 2: up 1.5 + 9 sin 18 = 4.28, back 9 cos 18 - 1.5 = 7.06 (truck faces -Z, so behind is +Z).
-        assert!((at[1] - 4.281).abs() < 1e-3 && (at[2] - 7.060).abs() < 1e-3 && at[0].abs() < 1e-9, "{at:?}");
+        assert!(
+            (at[1] - 4.281).abs() < 1e-3 && (at[2] - 7.060).abs() < 1e-3 && at[0].abs() < 1e-9,
+            "{at:?}"
+        );
         assert!(yaw.abs() < 1e-9 && (down - 18.0).abs() < 1e-9 && (fov - 48.517).abs() < 1e-3);
     }
 
     #[test]
     fn trailer_starts_at_10_5_and_12_5_degrees_and_the_term_follows_the_view() {
-        let tr = Trailer { forward: DVec3::NEG_Z, length: 12.7 };
+        let tr = Trailer {
+            forward: DVec3::NEG_Z,
+            length: 12.7,
+        };
         let (at, _, down, _) = Chase::default().place(&truck(Some(&tr), 0.0));
         assert!((down - 12.5).abs() < 1e-9);
         let d = 10.5 + 12.7 * 12.5_f64.to_radians().cos().powi(2);
-        let back = (d * 12.5_f64.to_radians().cos() - 1.5, 1.5 + d * 12.5_f64.to_radians().sin());
-        assert!((at[2] - back.0).abs() < 1e-6 && (at[1] - back.1).abs() < 1e-6, "{at:?} {back:?}");
+        let back = (
+            d * 12.5_f64.to_radians().cos() - 1.5,
+            1.5 + d * 12.5_f64.to_radians().sin(),
+        );
+        assert!(
+            (at[2] - back.0).abs() < 1e-6 && (at[1] - back.1).abs() < 1e-6,
+            "{at:?} {back:?}"
+        );
         // Seen from the side the term is 0.
-        let side = Trailer { forward: DVec3::X, length: 12.7 };
+        let side = Trailer {
+            forward: DVec3::X,
+            length: 12.7,
+        };
         let (at, ..) = Chase::default().place(&truck(Some(&side), 0.0));
         assert!((at[2] - (10.5 * 12.5_f64.to_radians().cos() - 1.5)).abs() < 1e-6);
     }
@@ -296,7 +371,10 @@ mod tests {
         let before = c.dist;
         c.place(&truck(None, 0.0));
         assert!(((before - 6.5) * (1.0 - 0.016 * 3.0) - (c.dist - 6.5)).abs() < 1e-9);
-        assert!((Chase::dynamic_target(40.0 / 3.6) - 1.0).abs() < 1e-9 && Chase::dynamic_target(10.0 / 3.6) == 0.0);
+        assert!(
+            (Chase::dynamic_target(40.0 / 3.6) - 1.0).abs() < 1e-9
+                && Chase::dynamic_target(10.0 / 3.6) == 0.0
+        );
         assert!((Chase::dynamic_target(27.5 / 3.6) - 0.5).abs() < 1e-9);
         c.turn(0.0, 1000.0);
         assert_eq!(c.elevation, 50.0);

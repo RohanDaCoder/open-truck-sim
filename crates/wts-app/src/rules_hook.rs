@@ -46,7 +46,12 @@ impl Hook {
         println!("rules: {tank:?}");
         let rules = Rules::new(defs, tank, 1.0);
         let start_liters = rules.fuel.liters();
-        Hook { rules, events: Vec::with_capacity(8), start_liters, told: 0 }
+        Hook {
+            rules,
+            events: Vec::with_capacity(8),
+            start_liters,
+            told: 0,
+        }
     }
 
     /// Once a frame while the truck is simulated.
@@ -79,7 +84,8 @@ impl Hook {
             v.fuel_liters,
             v.tank_liters,
             self.start_liters - v.fuel_liters,
-            f.average_l_per_100km().map_or("-".into(), |a| format!("{a:.1}")),
+            f.average_l_per_100km()
+                .map_or("-".into(), |a| format!("{a:.1}")),
             v.truck_damage,
             v.minutes_until_break,
             self.told

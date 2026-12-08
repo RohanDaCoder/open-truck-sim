@@ -1,11 +1,15 @@
 //! Fixtures are built by this code; no game files.
 use wts_save::bsii::{self, Block, Document, Field, Id, Struct, Unit, Value};
 use wts_save::game::{GameSave, Placement};
-use wts_save::profile::{folder_name, unquote, Profile};
+use wts_save::profile::{Profile, folder_name, unquote};
 use wts_save::text::{self, TextDoc};
 
 fn f(ty: u32, name: &str) -> Field {
-    Field { ty, name: name.into(), ordinals: vec![] }
+    Field {
+        ty,
+        name: name.into(),
+        ordinals: vec![],
+    }
 }
 fn tok(s: &str) -> u64 {
     bsii::token_from_str(s).unwrap()
@@ -19,9 +23,22 @@ fn fl(v: f32) -> u32 {
 
 /// A tiny career: economy -> bank, player -> player_vehicles -> vehicle, player_job, trailer.
 fn sample() -> Document {
-    let place = |x: f64, z: f64| Value::Place(bsii::encode_placement([x, 1.5, z], [1.0, 0.0, 0.0, 0.0]));
-    let s = |id: u32, name: &str, fields: Vec<Field>| Block::Struct(Struct { id, name: name.into(), fields });
-    let u = |sid: u32, id: Id, values: Vec<Value>| Block::Unit(Unit { struct_id: sid, id, values });
+    let place =
+        |x: f64, z: f64| Value::Place(bsii::encode_placement([x, 1.5, z], [1.0, 0.0, 0.0, 0.0]));
+    let s = |id: u32, name: &str, fields: Vec<Field>| {
+        Block::Struct(Struct {
+            id,
+            name: name.into(),
+            fields,
+        })
+    };
+    let u = |sid: u32, id: Id, values: Vec<Value>| {
+        Block::Unit(Unit {
+            struct_id: sid,
+            id,
+            values,
+        })
+    };
     let mut ord = f(0x37, "mode");
     ord.ordinals = vec![(0, "none".into()), (1, "truck".into())];
     let pv = Id::Nameless(0x0189_83a3_84c8);
@@ -32,30 +49,152 @@ fn sample() -> Document {
     Document {
         version: 3,
         blocks: vec![
-            s(1, "economy", vec![f(0x39, "bank"), f(0x27, "game_time"), f(0x27, "experience_points"), f(0x09, "v3"), f(0x11, "v3i"), f(0x17, "q"), f(0x06, "floats"), f(0x36, "flags"), f(0x2b, "u16"), f(0x31, "i64"), f(0x33, "u64"), f(0x04, "toks"), f(0x02, "strs")]),
+            s(
+                1,
+                "economy",
+                vec![
+                    f(0x39, "bank"),
+                    f(0x27, "game_time"),
+                    f(0x27, "experience_points"),
+                    f(0x09, "v3"),
+                    f(0x11, "v3i"),
+                    f(0x17, "q"),
+                    f(0x06, "floats"),
+                    f(0x36, "flags"),
+                    f(0x2b, "u16"),
+                    f(0x31, "i64"),
+                    f(0x33, "u64"),
+                    f(0x04, "toks"),
+                    f(0x02, "strs"),
+                ],
+            ),
             s(2, "bank", vec![f(0x31, "money_account")]),
-            s(3, "player", vec![f(0x3b, "assigned_vehicles"), f(0x3b, "current_job"), f(0x03, "hq_city"), ord]),
-            s(4, "player_vehicles", vec![f(0x3b, "vehicle"), f(0x19, "stored_vehicle_placement"), f(0x3b, "trailer"), f(0x1a, "stored_trailer_placements"), f(0x35, "stored_trailer_attached")]),
+            s(
+                3,
+                "player",
+                vec![
+                    f(0x3b, "assigned_vehicles"),
+                    f(0x3b, "current_job"),
+                    f(0x03, "hq_city"),
+                    ord,
+                ],
+            ),
+            s(
+                4,
+                "player_vehicles",
+                vec![
+                    f(0x3b, "vehicle"),
+                    f(0x19, "stored_vehicle_placement"),
+                    f(0x3b, "trailer"),
+                    f(0x1a, "stored_trailer_placements"),
+                    f(0x35, "stored_trailer_attached"),
+                ],
+            ),
             s(5, "vehicle", vec![f(0x3c, "accessories")]),
             s(6, "vehicle_accessory", vec![f(0x01, "data_path")]),
-            s(7, "player_job", vec![f(0x3b, "company_trailer"), f(0x19, "target_placement"), f(0x03, "cargo"), f(0x3d, "source_company"), f(0x3d, "target_company"), f(0x27, "planned_distance_km")]),
-            s(8, "trailer", vec![f(0x03, "trailer_definition"), f(0x05, "cargo_mass")]),
-            s(9, "garage", vec![f(0x3a, "vehicles"), f(0x3a, "drivers"), f(0x27, "status")]),
-            u(1, named("_nameless.18e.f2b1.f018"), vec![
-                Value::Id(named("_nameless.18e.f04f.2068")), Value::U32(628), Value::U32(5),
-                Value::V3([fl(1.0), fl(-2.5), fl(0.0)]), Value::V3i([2147483647, -3, 0]), Value::V4([fl(1.0), 0, 0, 0]),
-                Value::F32Arr(vec![fl(0.1), fl(3.0)]), Value::BoolArr(vec![1, 0]), Value::U16(7), Value::I64(-9), Value::U64(u64::MAX),
-                Value::TokenArr(vec![tok("abc_1")]), Value::StrArr(vec!["a \"q\" \u{ae}".into()]),
-            ]),
+            s(
+                7,
+                "player_job",
+                vec![
+                    f(0x3b, "company_trailer"),
+                    f(0x19, "target_placement"),
+                    f(0x03, "cargo"),
+                    f(0x3d, "source_company"),
+                    f(0x3d, "target_company"),
+                    f(0x27, "planned_distance_km"),
+                ],
+            ),
+            s(
+                8,
+                "trailer",
+                vec![f(0x03, "trailer_definition"), f(0x05, "cargo_mass")],
+            ),
+            s(
+                9,
+                "garage",
+                vec![f(0x3a, "vehicles"), f(0x3a, "drivers"), f(0x27, "status")],
+            ),
+            u(
+                1,
+                named("_nameless.18e.f2b1.f018"),
+                vec![
+                    Value::Id(named("_nameless.18e.f04f.2068")),
+                    Value::U32(628),
+                    Value::U32(5),
+                    Value::V3([fl(1.0), fl(-2.5), fl(0.0)]),
+                    Value::V3i([2147483647, -3, 0]),
+                    Value::V4([fl(1.0), 0, 0, 0]),
+                    Value::F32Arr(vec![fl(0.1), fl(3.0)]),
+                    Value::BoolArr(vec![1, 0]),
+                    Value::U16(7),
+                    Value::I64(-9),
+                    Value::U64(u64::MAX),
+                    Value::TokenArr(vec![tok("abc_1")]),
+                    Value::StrArr(vec!["a \"q\" \u{ae}".into()]),
+                ],
+            ),
             u(2, named("_nameless.18e.f04f.2068"), vec![Value::I64(1500)]),
-            u(3, Id::Nameless(1), vec![Value::Id(pv.clone()), Value::Id(job.clone()), Value::Token(tok("bakersfield")), Value::Ordinal(1)]),
-            u(4, pv, vec![Value::Id(veh.clone()), place(-105121.99, 7421.58), Value::Id(trl.clone()), Value::PlaceArr(vec![bsii::encode_placement([-105130.67, 1.5, 7420.0], [1.0, 0.0, 0.0, 0.0])]), Value::Bool(1)]),
+            u(
+                3,
+                Id::Nameless(1),
+                vec![
+                    Value::Id(pv.clone()),
+                    Value::Id(job.clone()),
+                    Value::Token(tok("bakersfield")),
+                    Value::Ordinal(1),
+                ],
+            ),
+            u(
+                4,
+                pv,
+                vec![
+                    Value::Id(veh.clone()),
+                    place(-105121.99, 7421.58),
+                    Value::Id(trl.clone()),
+                    Value::PlaceArr(vec![bsii::encode_placement(
+                        [-105130.67, 1.5, 7420.0],
+                        [1.0, 0.0, 0.0, 0.0],
+                    )]),
+                    Value::Bool(1),
+                ],
+            ),
             u(5, veh, vec![Value::IdArr(vec![acc.clone()])]),
-            u(6, acc, vec![Value::Str("/def/vehicle/truck/volvo.vnl/data.sii".into())]),
-            u(7, job, vec![Value::Id(trl.clone()), place(-105423.5, 5916.9), Value::Token(tok("stones")), Value::Id(named("company.volatile.aml_rail_str.bakersfield")), Value::Id(named("company.volatile.re_train.bakersfield")), Value::U32(41)]),
-            u(8, trl, vec![Value::Token(tok("bottomdumper")), Value::F32(fl(16100.0))]),
-            u(9, named("garage.bakersfield"), vec![Value::IdArr(vec![Id::Named(vec![]), Id::Nameless(5)]), Value::IdArr(vec![]), Value::U32(2)]),
-            u(9, named("garage.reno"), vec![Value::IdArr(vec![]), Value::IdArr(vec![]), Value::U32(0)]),
+            u(
+                6,
+                acc,
+                vec![Value::Str("/def/vehicle/truck/volvo.vnl/data.sii".into())],
+            ),
+            u(
+                7,
+                job,
+                vec![
+                    Value::Id(trl.clone()),
+                    place(-105423.5, 5916.9),
+                    Value::Token(tok("stones")),
+                    Value::Id(named("company.volatile.aml_rail_str.bakersfield")),
+                    Value::Id(named("company.volatile.re_train.bakersfield")),
+                    Value::U32(41),
+                ],
+            ),
+            u(
+                8,
+                trl,
+                vec![Value::Token(tok("bottomdumper")), Value::F32(fl(16100.0))],
+            ),
+            u(
+                9,
+                named("garage.bakersfield"),
+                vec![
+                    Value::IdArr(vec![Id::Named(vec![]), Id::Nameless(5)]),
+                    Value::IdArr(vec![]),
+                    Value::U32(2),
+                ],
+            ),
+            u(
+                9,
+                named("garage.reno"),
+                vec![Value::IdArr(vec![]), Value::IdArr(vec![]), Value::U32(0)],
+            ),
         ],
         trailer: vec![],
     }
@@ -75,17 +214,34 @@ fn tokens_and_nameless_text() {
     for s in ["a", "bakersfield", "re_train", "z9_", "aaaaaaaaaaaa"] {
         assert_eq!(bsii::token_to_string(tok(s)), s);
     }
-    assert_eq!(bsii::nameless_text(0x0807_0605_0403_0201), "_nameless.807.0605.0403.0201");
-    assert_eq!(bsii::nameless_text(0x0189_83a3_84c8), "_nameless.189.83a3.84c8");
-    assert_eq!(text::parse_id("_nameless.189.83a3.84c8"), Some(Id::Nameless(0x0189_83a3_84c8)));
+    assert_eq!(
+        bsii::nameless_text(0x0807_0605_0403_0201),
+        "_nameless.807.0605.0403.0201"
+    );
+    assert_eq!(
+        bsii::nameless_text(0x0189_83a3_84c8),
+        "_nameless.189.83a3.84c8"
+    );
+    assert_eq!(
+        text::parse_id("_nameless.189.83a3.84c8"),
+        Some(Id::Nameless(0x0189_83a3_84c8))
+    );
 }
 
 #[test]
 fn placement_bias_round_trip() {
-    for (x, z) in [(-105121.99, 7421.58), (0.0, 0.0), (511.9, -512.0), (1_000_000.0, -999_999.0)] {
+    for (x, z) in [
+        (-105121.99, 7421.58),
+        (0.0, 0.0),
+        (511.9, -512.0),
+        (1_000_000.0, -999_999.0),
+    ] {
         let p = bsii::encode_placement([x, 2.0, z], [0.6, 0.0, -0.8, 0.0]);
         let (pos, rot) = bsii::placement(&p);
-        assert!((pos[0] - x).abs() < 1e-3 && (pos[2] - z).abs() < 1e-3, "{x},{z} -> {pos:?}");
+        assert!(
+            (pos[0] - x).abs() < 1e-3 && (pos[2] - z).abs() < 1e-3,
+            "{x},{z} -> {pos:?}"
+        );
         assert_eq!(rot, [0.6, 0.0, -0.8, 0.0]);
     }
 }
@@ -93,7 +249,9 @@ fn placement_bias_round_trip() {
 #[test]
 fn text_matches_game_style() {
     let t = text::to_text(&sample());
-    assert!(t.starts_with("SiiNunit\r\n{\r\neconomy : _nameless.18e.f2b1.f018 {\r\n bank: _nameless.18e.f04f.2068\r\n"));
+    assert!(t.starts_with(
+        "SiiNunit\r\n{\r\neconomy : _nameless.18e.f2b1.f018 {\r\n bank: _nameless.18e.f04f.2068\r\n"
+    ));
     for line in [
         " v3: (1, &c0200000, 0)\r\n",
         " v3i: (2147483647, -3, 0)\r\n",
@@ -119,23 +277,46 @@ fn summary_and_edits() {
     let s = g.summary().unwrap();
     assert_eq!(s.money, 1500);
     assert_eq!(s.game_time_min, 628);
-    assert_eq!(s.truck_def.as_deref(), Some("/def/vehicle/truck/volvo.vnl/data.sii"));
+    assert_eq!(
+        s.truck_def.as_deref(),
+        Some("/def/vehicle/truck/volvo.vnl/data.sii")
+    );
     assert!(s.trailer_attached);
     let job = s.job.unwrap();
-    assert_eq!((job.cargo.as_str(), job.planned_km, job.cargo_mass_kg), ("stones", 41, 16100.0));
+    assert_eq!(
+        (job.cargo.as_str(), job.planned_km, job.cargo_mass_kg),
+        ("stones", 41, 16100.0)
+    );
     assert_eq!(job.target_company, "company.volatile.re_train.bakersfield");
     assert_eq!(s.garages_owned.len(), 1);
-    assert_eq!((s.garages_owned[0].city.as_str(), s.garages_owned[0].vehicles), ("bakersfield", 1));
+    assert_eq!(
+        (
+            s.garages_owned[0].city.as_str(),
+            s.garages_owned[0].vehicles
+        ),
+        ("bakersfield", 1)
+    );
 
     let t0 = s.truck.unwrap();
     let tr0 = s.trailer.unwrap();
     g.set_money(123_456).unwrap();
-    g.move_truck(Placement { pos: [t0.pos[0] + 10.0, t0.pos[1], t0.pos[2] - 4.0], rot: t0.rot }).unwrap();
-    let back = GameSave::new(Document::parse(&g.doc.to_bytes()).unwrap()).summary().unwrap();
+    g.move_truck(Placement {
+        pos: [t0.pos[0] + 10.0, t0.pos[1], t0.pos[2] - 4.0],
+        rot: t0.rot,
+    })
+    .unwrap();
+    let back = GameSave::new(Document::parse(&g.doc.to_bytes()).unwrap())
+        .summary()
+        .unwrap();
     assert_eq!(back.money, 123_456);
     let (t1, tr1) = (back.truck.unwrap(), back.trailer.unwrap());
-    assert!((t1.pos[0] - t0.pos[0] - 10.0).abs() < 1e-2 && (t1.pos[2] - t0.pos[2] + 4.0).abs() < 1e-2);
-    assert!((tr1.pos[0] - tr0.pos[0] - 10.0).abs() < 1e-2 && (tr1.pos[2] - tr0.pos[2] + 4.0).abs() < 1e-2);
+    assert!(
+        (t1.pos[0] - t0.pos[0] - 10.0).abs() < 1e-2 && (t1.pos[2] - t0.pos[2] + 4.0).abs() < 1e-2
+    );
+    assert!(
+        (tr1.pos[0] - tr0.pos[0] - 10.0).abs() < 1e-2
+            && (tr1.pos[2] - tr0.pos[2] + 4.0).abs() < 1e-2
+    );
     // Untouched units stay byte-identical.
     assert_eq!(g.doc.blocks[13..], sample().blocks[13..]);
 }
@@ -159,10 +340,27 @@ fn profile_folder_write_and_list() {
     std::fs::write(p.join("profile.sii"), "SiiNunit\r\n{\r\nuser_profile : _nameless.1 {\r\n brand: volvo_vnl\r\n map_path: \"/map/usa.mbd\"\r\n company_name: \"Co\"\r\n cached_experience: 10\r\n cached_distance: 20\r\n profile_name: \"Test Driver\"\r\n}\r\n\r\n}\r\n").unwrap();
     std::fs::write(p.join("save/1/info.sii"), "SiiNunit\r\n{\r\nsave_container : _nameless.1 {\r\n name: \"old\"\r\n time: 1\r\n file_time: 100\r\n}\r\n\r\n}\r\n").unwrap();
     let prof = &Profile::list(&dir)[0];
-    assert_eq!((prof.name.as_str(), prof.map.as_str(), prof.experience), ("Test Driver", "usa", 10));
-    prof.write_game("quicksave", "1", &GameSave::new(sample()), "Quick save", 200).unwrap();
+    assert_eq!(
+        (prof.name.as_str(), prof.map.as_str(), prof.experience),
+        ("Test Driver", "usa", 10)
+    );
+    prof.write_game(
+        "quicksave",
+        "1",
+        &GameSave::new(sample()),
+        "Quick save",
+        200,
+    )
+    .unwrap();
     let saves = prof.saves();
     assert_eq!(saves[0].slot, "quicksave");
-    assert_eq!((saves[0].name.as_str(), saves[0].game_time, saves[0].file_time), ("Quick save", 628, 200));
+    assert_eq!(
+        (
+            saves[0].name.as_str(),
+            saves[0].game_time,
+            saves[0].file_time
+        ),
+        ("Quick save", 628, 200)
+    );
     assert_eq!(prof.load_game("quicksave").unwrap().doc, sample());
 }

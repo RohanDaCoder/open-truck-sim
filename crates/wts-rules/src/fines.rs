@@ -33,7 +33,22 @@ pub const COUNT: usize = 14;
 
 pub const KINDS: [OffenceKind; COUNT] = {
     use OffenceKind::*;
-    [CarCrash, AvoidMandatoryBreak, WrongWay, SpeedingCamera, NoLights, RedLight, Speeding, SkippedWeighing, IllegalTrailer, SkippedInspection, IllegalBorder, HardShoulder, DamagedVehicle, IllegalTrailerAtScale]
+    [
+        CarCrash,
+        AvoidMandatoryBreak,
+        WrongWay,
+        SpeedingCamera,
+        NoLights,
+        RedLight,
+        Speeding,
+        SkippedWeighing,
+        IllegalTrailer,
+        SkippedInspection,
+        IllegalBorder,
+        HardShoulder,
+        DamagedVehicle,
+        IllegalTrailerAtScale,
+    ]
 };
 
 impl OffenceKind {
@@ -46,19 +61,43 @@ impl OffenceKind {
     /// Events that happen once (spec 2.2): attempted when they start, not every frame they last.
     fn is_one_shot(self) -> bool {
         use OffenceKind::*;
-        matches!(self, CarCrash | SpeedingCamera | RedLight | SkippedWeighing | SkippedInspection | IllegalBorder | HardShoulder | IllegalTrailerAtScale)
+        matches!(
+            self,
+            CarCrash
+                | SpeedingCamera
+                | RedLight
+                | SkippedWeighing
+                | SkippedInspection
+                | IllegalBorder
+                | HardShoulder
+                | IllegalTrailerAtScale
+        )
     }
 }
 
 /// The fine (spec 2.1).
-pub fn fine_amount(d: &RulesDefs, kind: OffenceKind, level: u32, police_near: bool, overspeed_mps: f32) -> i64 {
+pub fn fine_amount(
+    d: &RulesDefs,
+    kind: OffenceKind,
+    level: u32,
+    police_near: bool,
+    overspeed_mps: f32,
+) -> i64 {
     let p = &d.police;
-    let Some(&base) = p.fine_amounts.get(kind.index()) else { return 0 };
+    let Some(&base) = p.fine_amounts.get(kind.index()) else {
+        return 0;
+    };
     let k = (p.fine_factor_base + p.fine_factor_step * level as f32).min(p.fine_factor_limit);
-    let police = if police_near { p.police_nearby_fine_rate } else { 1.0 };
+    let police = if police_near {
+        p.police_nearby_fine_rate
+    } else {
+        1.0
+    };
     let mut a = f64::from(base) * f64::from(k) * f64::from(police);
     if kind.is_speeding() && p.fine_overspeed_step > 0.0 && overspeed_mps >= p.fine_overspeed_step {
-        a *= f64::from(p.fine_overspeed_step_multiplier).powf(f64::from(overspeed_mps / p.fine_overspeed_step)).min(f64::from(p.fine_overspeed_multiplier_limit));
+        a *= f64::from(p.fine_overspeed_step_multiplier)
+            .powf(f64::from(overspeed_mps / p.fine_overspeed_step))
+            .min(f64::from(p.fine_overspeed_multiplier_limit));
     }
     let r = f64::from(p.fine_amount_rounding.max(1.0));
     // The slack keeps binary representation error of the file's decimals (0.2) from adding a step.
@@ -91,7 +130,16 @@ pub struct Offences {
 
 impl Default for Offences {
     fn default() -> Self {
-        Offences { timer_s: [0.0; COUNT], hold_s: [0.0; COUNT], police_cooldown_s: 0.0, seed: 0x9E37_79B9_7F4A_7C15, crashed: Vec::new(), issued: Vec::new(), prev: [false; COUNT], break_overdue: false }
+        Offences {
+            timer_s: [0.0; COUNT],
+            hold_s: [0.0; COUNT],
+            police_cooldown_s: 0.0,
+            seed: 0x9E37_79B9_7F4A_7C15,
+            crashed: Vec::new(),
+            issued: Vec::new(),
+            prev: [false; COUNT],
+            break_overdue: false,
+        }
     }
 }
 
@@ -133,7 +181,8 @@ impl Offences {
         }
         now[OffenceKind::AvoidMandatoryBreak.index()] = self.break_overdue;
         now[OffenceKind::WrongWay.index()] = i.wrong_way && speed >= 5.555_556;
-        now[OffenceKind::NoLights.index()] = i.lights_required && speed >= 4.166_667 && !i.low_beams_on;
+        now[OffenceKind::NoLights.index()] =
+            i.lights_required && speed >= 4.166_667 && !i.low_beams_on;
         now[OffenceKind::RedLight.index()] = i.crossed_red;
         now[OffenceKind::Speeding.index()] = limit > 0.0 && speed >= speeding_threshold(limit);
         for (n, hold) in self.hold_s.iter_mut().enumerate() {
@@ -154,17 +203,29 @@ impl Offences {
             let n = k.index();
             let was = std::mem::replace(&mut self.prev[n], now[n]);
             // A fresh report is its own event even when the last frame held one of the same id.
-            let holds = now[n] && (!(k.is_one_shot() && was) || i.reported.is_some_and(|r| usize::from(r.offence) == n && r.hold_s <= 0.0));
+            let holds = now[n]
+                && (!(k.is_one_shot() && was)
+                    || i.reported
+                        .is_some_and(|r| usize::from(r.offence) == n && r.hold_s <= 0.0));
             if !holds {
                 if self.timer_s[n] > 0.0 {
-                    self.timer_s[n] = (self.timer_s[n] - i.dt * d.police.timer_decrease_rate).max(0.0);
+                    self.timer_s[n] =
+                        (self.timer_s[n] - i.dt * d.police.timer_decrease_rate).max(0.0);
                 }
                 continue;
             }
             self.timer_s[n] += i.dt;
             let delay = d.police.offence_check_delay.get(n).copied().unwrap_or(0.0);
-            let police_delay = d.police.offence_police_check_delay.get(n).copied().unwrap_or(0.0);
-            let due = self.timer_s[n] >= delay || (i.police_near && self.police_cooldown_s <= 0.0 && self.timer_s[n] >= police_delay);
+            let police_delay = d
+                .police
+                .offence_police_check_delay
+                .get(n)
+                .copied()
+                .unwrap_or(0.0);
+            let due = self.timer_s[n] >= delay
+                || (i.police_near
+                    && self.police_cooldown_s <= 0.0
+                    && self.timer_s[n] >= police_delay);
             if !due {
                 continue;
             }
@@ -172,7 +233,12 @@ impl Offences {
             // The fine attempt (spec 2.3).
             let u = self.draw();
             let p = d.police.offence_probability.get(n).copied().unwrap_or(0.0);
-            let police_p = d.police.offence_police_probability.get(n).copied().unwrap_or(0.0);
+            let police_p = d
+                .police
+                .offence_police_probability
+                .get(n)
+                .copied()
+                .unwrap_or(0.0);
             if !(u < p || (i.police_near && u < police_p)) {
                 continue;
             }
@@ -180,8 +246,15 @@ impl Offences {
             let message = d.police.offence_message.get(n).cloned().unwrap_or_default();
             self.police_cooldown_s = d.police.police_nearby_offence_timer;
             self.issued.push((k, amount));
-            events.push(RulesEvent::Offence { kind: k, message, amount });
-            events.push(RulesEvent::Money { reason: MoneyReason::Fine(k), amount });
+            events.push(RulesEvent::Offence {
+                kind: k,
+                message,
+                amount,
+            });
+            events.push(RulesEvent::Money {
+                reason: MoneyReason::Fine(k),
+                amount,
+            });
         }
     }
 }
@@ -198,7 +271,9 @@ mod tests {
         d.police.fine_overspeed_step = 2.777778;
         d.police.fine_overspeed_step_multiplier = 1.877;
         d.police.fine_overspeed_multiplier_limit = 12.5;
-        d.police.fine_amounts = vec![900.0, 500.0, 250.0, 200.0, 250.0, 700.0, 200.0, 700.0, 1500.0, 3000.0];
+        d.police.fine_amounts = vec![
+            900.0, 500.0, 250.0, 200.0, 250.0, 700.0, 200.0, 700.0, 1500.0, 3000.0,
+        ];
         d.police.offence_probability = vec![0.7, 0.3, 0.4, 1.0, 0.3, 0.7, 0.0, 1.0, 0.0, 1.0];
         d
     }
@@ -217,12 +292,27 @@ mod tests {
     #[test]
     fn amounts_match_the_specs_examples() {
         let d = spec_defs();
-        assert_eq!(fine_amount(&d, OffenceKind::WrongWay, 0, false, 0.0), 60, "50 rounds up to the next 20");
-        assert_eq!(fine_amount(&d, OffenceKind::SpeedingCamera, 0, false, 15.0 / 3.6), 120);
+        assert_eq!(
+            fine_amount(&d, OffenceKind::WrongWay, 0, false, 0.0),
+            60,
+            "50 rounds up to the next 20"
+        );
+        assert_eq!(
+            fine_amount(&d, OffenceKind::SpeedingCamera, 0, false, 15.0 / 3.6),
+            120
+        );
         assert_eq!(fine_amount(&d, OffenceKind::RedLight, 3, false, 0.0), 320);
         assert_eq!(fine_amount(&d, OffenceKind::RedLight, 10, false, 0.0), 700);
-        assert_eq!(fine_amount(&d, OffenceKind::RedLight, 0, false, 0.0), 140, "an exact multiple stays");
-        assert_eq!(fine_amount(&d, OffenceKind::RedLight, 0, true, 0.0), 280, "police near doubles");
+        assert_eq!(
+            fine_amount(&d, OffenceKind::RedLight, 0, false, 0.0),
+            140,
+            "an exact multiple stays"
+        );
+        assert_eq!(
+            fine_amount(&d, OffenceKind::RedLight, 0, true, 0.0),
+            280,
+            "police near doubles"
+        );
     }
 
     /// Measured in stock at level 6, standing, no police, by console report.
@@ -232,16 +322,39 @@ mod tests {
         let mut o = Offences::default();
         let mut ev = Vec::new();
         for id in [3u8, 7, 9, 6] {
-            o.step(&d, &RulesInput { dt: 0.016, player_level: 6, reported: Some(Report { offence: id, hold_s: 0.0 }), ..Default::default() }, &mut ev);
+            o.step(
+                &d,
+                &RulesInput {
+                    dt: 0.016,
+                    player_level: 6,
+                    reported: Some(Report {
+                        offence: id,
+                        hold_s: 0.0,
+                    }),
+                    ..Default::default()
+                },
+                &mut ev,
+            );
         }
-        assert_eq!(o.issued, vec![(OffenceKind::SpeedingCamera, 140), (OffenceKind::SkippedWeighing, 480), (OffenceKind::SkippedInspection, 2040)]);
+        assert_eq!(
+            o.issued,
+            vec![
+                (OffenceKind::SpeedingCamera, 140),
+                (OffenceKind::SkippedWeighing, 480),
+                (OffenceKind::SkippedInspection, 2040)
+            ]
+        );
     }
 
     #[test]
     fn no_overspeed_multiplier_under_one_step_and_a_cap_above() {
         let d = spec_defs();
         assert_eq!(fine_amount(&d, OffenceKind::Speeding, 0, false, 2.7), 40);
-        assert_eq!(fine_amount(&d, OffenceKind::Speeding, 0, false, 60.0), 500, "40 * 12.5");
+        assert_eq!(
+            fine_amount(&d, OffenceKind::Speeding, 0, false, 60.0),
+            500,
+            "40 * 12.5"
+        );
         assert_eq!(fine_amount(&d, OffenceKind::RedLight, 0, false, 60.0), 140);
     }
 
@@ -250,14 +363,42 @@ mod tests {
         let mut d = defs();
         sure(&mut d);
         let mut o = Offences::default();
-        let red = RulesInput { dt: 0.016, crossed_red: true, ..Default::default() };
+        let red = RulesInput {
+            dt: 0.016,
+            crossed_red: true,
+            ..Default::default()
+        };
         run(&mut o, &d, red, 5);
         assert_eq!(o.issued.len(), 1);
-        run(&mut o, &d, RulesInput { dt: 0.016, ..Default::default() }, 1);
+        run(
+            &mut o,
+            &d,
+            RulesInput {
+                dt: 0.016,
+                ..Default::default()
+            },
+            1,
+        );
         run(&mut o, &d, red, 1);
         assert_eq!(o.issued.len(), 2);
-        run(&mut o, &d, RulesInput { dt: 0.016, ..Default::default() }, 1);
-        run(&mut o, &d, RulesInput { autopilot: true, ..red }, 1);
+        run(
+            &mut o,
+            &d,
+            RulesInput {
+                dt: 0.016,
+                ..Default::default()
+            },
+            1,
+        );
+        run(
+            &mut o,
+            &d,
+            RulesInput {
+                autopilot: true,
+                ..red
+            },
+            1,
+        );
         assert_eq!(o.issued.len(), 2);
     }
 
@@ -265,8 +406,16 @@ mod tests {
     fn the_timer_fills_to_the_delay_and_drains_ten_times_faster() {
         let mut d = defs();
         sure(&mut d);
-        let night = RulesInput { dt: 1.0, lights_required: true, speed_mps: 10.0, ..Default::default() };
-        let day = RulesInput { lights_required: false, ..night };
+        let night = RulesInput {
+            dt: 1.0,
+            lights_required: true,
+            speed_mps: 10.0,
+            ..Default::default()
+        };
+        let day = RulesInput {
+            lights_required: false,
+            ..night
+        };
         let mut o = Offences::default();
         run(&mut o, &d, night, 69);
         assert!(o.issued.is_empty());
@@ -279,11 +428,23 @@ mod tests {
 
     #[test]
     fn speed_thresholds_of_the_detections() {
-        assert!((speeding_threshold(10.0) - 12.2352).abs() < 1e-4, "5 mph over at low limits");
-        assert!((speeding_threshold(30.0) - 33.0).abs() < 1e-4, "10 % over at high limits");
+        assert!(
+            (speeding_threshold(10.0) - 12.2352).abs() < 1e-4,
+            "5 mph over at low limits"
+        );
+        assert!(
+            (speeding_threshold(30.0) - 33.0).abs() < 1e-4,
+            "10 % over at high limits"
+        );
         let mut d = defs();
         sure(&mut d);
-        let slow = RulesInput { dt: 100.0, lights_required: true, wrong_way: true, speed_mps: 4.0, ..Default::default() };
+        let slow = RulesInput {
+            dt: 100.0,
+            lights_required: true,
+            wrong_way: true,
+            speed_mps: 4.0,
+            ..Default::default()
+        };
         let mut o = Offences::default();
         run(&mut o, &d, slow, 3);
         assert!(o.issued.is_empty(), "under 15 km/h and 20 km/h");
@@ -292,7 +453,13 @@ mod tests {
     #[test]
     fn police_use_the_shorter_delay_and_then_cool_down() {
         let d = defs();
-        let cop = RulesInput { dt: 1.0, speed_mps: 30.0, speed_limit_mps: 25.0, police_near: true, ..Default::default() };
+        let cop = RulesInput {
+            dt: 1.0,
+            speed_mps: 30.0,
+            speed_limit_mps: 25.0,
+            police_near: true,
+            ..Default::default()
+        };
         let mut o = Offences::default();
         let mut ev = Vec::new();
         let mut first = None;
@@ -315,14 +482,29 @@ mod tests {
     fn speeding_without_police_is_never_fined() {
         let d = defs();
         let mut o = Offences::default();
-        run(&mut o, &d, RulesInput { dt: 1.0, speed_mps: 40.0, speed_limit_mps: 25.0, ..Default::default() }, 1000);
+        run(
+            &mut o,
+            &d,
+            RulesInput {
+                dt: 1.0,
+                speed_mps: 40.0,
+                speed_limit_mps: 25.0,
+                ..Default::default()
+            },
+            1000,
+        );
         assert!(o.issued.is_empty());
     }
 
     #[test]
     fn crash_faults_the_faster_side_and_remembers_the_vehicle() {
         let mut o = Offences::default();
-        let c = |vehicle, other: f32, mine: f32, theirs: f32| CarContact { vehicle, other_speed_mps: other, truck_toward_mps: mine, other_toward_mps: theirs };
+        let c = |vehicle, other: f32, mine: f32, theirs: f32| CarContact {
+            vehicle,
+            other_speed_mps: other,
+            truck_toward_mps: mine,
+            other_toward_mps: theirs,
+        };
         assert!(o.crash(c(1, 0.0, 3.0, 0.0), 3.0), "a standing car");
         assert!(!o.crash(c(1, 0.0, 3.0, 0.0), 3.0), "same car again");
         assert!(!o.crash(c(2, 20.0, 1.0, 10.0), 3.0), "it drove into us");

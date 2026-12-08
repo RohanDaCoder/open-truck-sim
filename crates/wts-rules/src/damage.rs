@@ -44,10 +44,16 @@ fn add(v: &mut f32, x: f32) {
 
 impl DamageState {
     pub fn truck_total(&self) -> f32 {
-        (0..5).map(|n| self.truck[n] + self.truck_unfixable[n]).fold(0.0, f32::max).min(1.0)
+        (0..5)
+            .map(|n| self.truck[n] + self.truck_unfixable[n])
+            .fold(0.0, f32::max)
+            .min(1.0)
     }
     pub fn trailer_total(&self) -> f32 {
-        (0..3).map(|n| self.trailer[n] + self.trailer_unfixable[n]).fold(0.0, f32::max).min(1.0)
+        (0..3)
+            .map(|n| self.trailer[n] + self.trailer_unfixable[n])
+            .fold(0.0, f32::max)
+            .min(1.0)
     }
 
     /// Every increment grows with the odometer (spec 3.1).
@@ -72,7 +78,11 @@ impl DamageState {
         }
         let (side, roof) = (d.damage.side_damage_factor, d.damage.roof_damage_factor);
         let h = c.normal_up.clamp(-1.0, 1.0);
-        let s = if h <= 0.0 { side - (roof - side) * h } else { side + (1.0 - side) * h };
+        let s = if h <= 0.0 {
+            side - (roof - side) * h
+        } else {
+            side + (1.0 - side) * h
+        };
         s * e * coef
     }
 
@@ -84,7 +94,10 @@ impl DamageState {
                 continue;
             }
             add(&mut self.truck[n], size * d.damage.truck_ratio[n] * g);
-            add(&mut self.truck_unfixable[n], size * d.damage.truck_unfixable_ratio[n] * g);
+            add(
+                &mut self.truck_unfixable[n],
+                size * d.damage.truck_unfixable_ratio[n] * g,
+            );
         }
     }
 
@@ -93,16 +106,29 @@ impl DamageState {
         let g = self.age();
         for n in 0..3 {
             add(&mut self.trailer[n], size * d.damage.trailer_ratio[n] * g);
-            add(&mut self.trailer_unfixable[n], size * d.damage.trailer_unfixable_ratio[n] * g);
+            add(
+                &mut self.trailer_unfixable[n],
+                size * d.damage.trailer_unfixable_ratio[n] * g,
+            );
         }
         let f = if fragility > 0.0 { fragility } else { 0.001 };
         let worn = (self.trailer[T_BODY] + self.trailer_unfixable[T_BODY]).clamp(0.0, 1.0);
-        let cargo = f * size * d.damage.truck_to_trailer_dmg * d.damage.cargo_damage_ratio * (1.0 + 2.0 * worn);
+        let cargo = f
+            * size
+            * d.damage.truck_to_trailer_dmg
+            * d.damage.cargo_damage_ratio
+            * (1.0 + 2.0 * worn);
         add(&mut self.cargo, cargo);
         cargo
     }
 
-    fn contact(&mut self, d: &RulesDefs, c: &Contact, i: &RulesInput, events: &mut Vec<RulesEvent>) {
+    fn contact(
+        &mut self,
+        d: &RulesDefs,
+        c: &Contact,
+        i: &RulesInput,
+        events: &mut Vec<RulesEvent>,
+    ) {
         let share = d.damage.truck_to_trailer_dmg;
         let (truck, trailer);
         let mut cargo = 0.0;
@@ -117,7 +143,11 @@ impl DamageState {
                 return;
             }
             cargo = self.hit_trailer(d, trailer, i.cargo_fragility);
-            truck = if i.trailer_attached { trailer * share } else { 0.0 };
+            truck = if i.trailer_attached {
+                trailer * share
+            } else {
+                0.0
+            };
             self.spread_truck(d, truck);
         } else {
             truck = Self::contact_size(d, d.damage.truck_damage_coef, c);
@@ -125,13 +155,21 @@ impl DamageState {
                 return;
             }
             self.spread_truck(d, truck);
-            trailer = if i.trailer_attached { truck * share } else { 0.0 };
+            trailer = if i.trailer_attached {
+                truck * share
+            } else {
+                0.0
+            };
             if i.trailer_attached {
                 cargo = self.hit_trailer(d, trailer, i.cargo_fragility);
             }
         }
         self.cooldown_s = COOLDOWN_S;
-        events.push(RulesEvent::Hit { truck, trailer, cargo });
+        events.push(RulesEvent::Hit {
+            truck,
+            trailer,
+            cargo,
+        });
     }
 
     /// One km of wear (spec 3.6).
@@ -139,12 +177,18 @@ impl DamageState {
         let g = self.age();
         for n in 0..5 {
             add(&mut self.truck[n], d.damage.truck_wear[n] * g);
-            add(&mut self.truck_unfixable[n], d.damage.truck_wear_unfixable[n] * g);
+            add(
+                &mut self.truck_unfixable[n],
+                d.damage.truck_wear_unfixable[n] * g,
+            );
         }
         if trailer {
             for n in 0..3 {
                 add(&mut self.trailer[n], d.damage.trailer_wear[n] * g);
-                add(&mut self.trailer_unfixable[n], d.damage.trailer_wear_unfixable[n] * g);
+                add(
+                    &mut self.trailer_unfixable[n],
+                    d.damage.trailer_wear_unfixable[n] * g,
+                );
             }
         }
     }
@@ -170,7 +214,8 @@ impl DamageState {
             let f = self.truck[n].min(1.0 - self.truck_unfixable[n]);
             if f >= 0.01 { (price * f) as i64 } else { 0 }
         };
-        (0..4).map(|n| part(n, prices[n])).sum::<i64>() + wheel_prices.iter().map(|p| part(WHEELS, *p)).sum::<i64>()
+        (0..4).map(|n| part(n, prices[n])).sum::<i64>()
+            + wheel_prices.iter().map(|p| part(WHEELS, *p)).sum::<i64>()
     }
 
     /// Repairs the truck: damage goes, unfixable wear stays. Pushes the money event.
@@ -178,7 +223,10 @@ impl DamageState {
         let amount = self.repair_cost(prices, wheel_prices);
         self.truck = [0.0; 5];
         if amount > 0 {
-            events.push(RulesEvent::Money { reason: crate::MoneyReason::Repair, amount });
+            events.push(RulesEvent::Money {
+                reason: crate::MoneyReason::Repair,
+                amount,
+            });
         }
     }
 }
@@ -196,7 +244,10 @@ mod tests {
     }
 
     fn side(v: f32) -> Contact {
-        Contact { normal_speed_mps: v, ..Default::default() }
+        Contact {
+            normal_speed_mps: v,
+            ..Default::default()
+        }
     }
 
     fn near(a: f32, b: f32) {
@@ -207,7 +258,15 @@ mod tests {
     fn a_wall_hit_matches_the_specs_example() {
         let d = spec_defs();
         let mut s = DamageState::default();
-        s.step(&d, &RulesInput { dt: 0.01, contact: Some(side(10.0)), ..Default::default() }, &mut Vec::new());
+        s.step(
+            &d,
+            &RulesInput {
+                dt: 0.01,
+                contact: Some(side(10.0)),
+                ..Default::default()
+            },
+            &mut Vec::new(),
+        );
         near(s.truck[CABIN], 0.336);
         near(s.truck[CHASSIS], 0.42);
         near(s.truck[ENGINE], 0.21);
@@ -222,17 +281,45 @@ mod tests {
         let d = spec_defs();
         let size = |c: &Contact| DamageState::contact_size(&d, 0.0007, c);
         assert_eq!(size(&side(1.38)), 0.0);
-        near(size(&Contact { other_mass_kg: Some(1500.0), ..side(5.0) }), 0.042);
-        near(size(&Contact { light_object: true, ..side(10.0) }), 0.42 * 0.08);
-        near(size(&Contact { normal_up: -1.0, ..side(10.0) }), 11.0 * 100.0 * 0.0007);
-        near(size(&Contact { normal_up: 1.0, ..side(10.0) }), 100.0 * 0.0007);
+        near(
+            size(&Contact {
+                other_mass_kg: Some(1500.0),
+                ..side(5.0)
+            }),
+            0.042,
+        );
+        near(
+            size(&Contact {
+                light_object: true,
+                ..side(10.0)
+            }),
+            0.42 * 0.08,
+        );
+        near(
+            size(&Contact {
+                normal_up: -1.0,
+                ..side(10.0)
+            }),
+            11.0 * 100.0 * 0.0007,
+        );
+        near(
+            size(&Contact {
+                normal_up: 1.0,
+                ..side(10.0)
+            }),
+            100.0 * 0.0007,
+        );
     }
 
     #[test]
     fn a_small_hit_spares_engine_and_transmission_and_the_cooldown_holds() {
         let d = spec_defs();
         let mut s = DamageState::default();
-        let i = RulesInput { dt: 0.1, contact: Some(side(2.0)), ..Default::default() };
+        let i = RulesInput {
+            dt: 0.1,
+            contact: Some(side(2.0)),
+            ..Default::default()
+        };
         let mut ev = Vec::new();
         s.step(&d, &i, &mut ev);
         assert_eq!((s.truck[ENGINE], s.truck[TRANSMISSION]), (0.0, 0.0));
@@ -249,7 +336,17 @@ mod tests {
     fn the_trailer_takes_a_share_and_the_cargo_follows() {
         let d = spec_defs();
         let mut s = DamageState::default();
-        s.step(&d, &RulesInput { dt: 0.01, contact: Some(side(10.0)), trailer_attached: true, cargo_fragility: 0.5, ..Default::default() }, &mut Vec::new());
+        s.step(
+            &d,
+            &RulesInput {
+                dt: 0.01,
+                contact: Some(side(10.0)),
+                trailer_attached: true,
+                cargo_fragility: 0.5,
+                ..Default::default()
+            },
+            &mut Vec::new(),
+        );
         let dt = 0.42 * 0.2;
         near(s.trailer[T_CHASSIS], dt);
         let worn = dt * 0.8 + dt * 0.04;
@@ -262,22 +359,44 @@ mod tests {
         let mut s = DamageState::default();
         // 20 m/s at scale 19 for 10 s = 3.8 game km.
         for _ in 0..10 {
-            s.step(&d, &RulesInput { dt: 1.0, speed_mps: 20.0, time_scale: 19.0, ..Default::default() }, &mut Vec::new());
+            s.step(
+                &d,
+                &RulesInput {
+                    dt: 1.0,
+                    speed_mps: 20.0,
+                    time_scale: 19.0,
+                    ..Default::default()
+                },
+                &mut Vec::new(),
+            );
         }
         assert!((s.truck[ENGINE] - 6e-6).abs() < 1e-9, "three whole km");
         assert!((s.truck_unfixable[WHEELS] - 6e-5).abs() < 1e-8);
         assert_eq!(s.truck[CABIN], 0.0);
-        let mut old = DamageState { odometer_km: 500_000.0, ..Default::default() };
+        let mut old = DamageState {
+            odometer_km: 500_000.0,
+            ..Default::default()
+        };
         old.spread_truck(&d, 0.1);
         near(old.truck[CHASSIS], 0.15);
     }
 
     #[test]
     fn repair_charges_parts_over_one_percent_and_keeps_unfixable() {
-        let mut s = DamageState { truck: [0.5, 0.005, 0.0, 0.0, 0.1], truck_unfixable: [0.0, 0.0, 0.0, 0.0, 0.05], ..Default::default() };
+        let mut s = DamageState {
+            truck: [0.5, 0.005, 0.0, 0.0, 0.1],
+            truck_unfixable: [0.0, 0.0, 0.0, 0.0, 0.05],
+            ..Default::default()
+        };
         let mut ev = Vec::new();
         s.repair([1000.0, 2000.0, 3000.0, 4000.0], &[100.0, 100.0], &mut ev);
-        assert_eq!(ev, vec![RulesEvent::Money { reason: crate::MoneyReason::Repair, amount: 520 }]);
+        assert_eq!(
+            ev,
+            vec![RulesEvent::Money {
+                reason: crate::MoneyReason::Repair,
+                amount: 520
+            }]
+        );
         assert_eq!(s.truck, [0.0; 5]);
         assert_eq!(s.truck_unfixable[WHEELS], 0.05);
     }

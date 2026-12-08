@@ -59,7 +59,14 @@ pub const BENT_MIN_HEIGHT: f32 = 0.25;
 /// The coarsest level of detail used may be this far from the full model, metres.
 pub const LOD_ERROR: f32 = 0.1;
 /// Models with one of these in their path have no obstacle shape.
-pub const SKIP_WORDS: [&str; 6] = ["/vegetation/", "/decal", "/panorama/", "/water/", "/far_", "/sky"];
+pub const SKIP_WORDS: [&str; 6] = [
+    "/vegetation/",
+    "/decal",
+    "/panorama/",
+    "/water/",
+    "/far_",
+    "/sky",
+];
 
 /// Cells along one side of the sector grid.
 pub const GRID: usize = 64;
@@ -154,7 +161,12 @@ impl SectorCollide {
     /// Bytes held in memory (and, nearly, on disk).
     pub fn bytes(&self) -> usize {
         use std::mem::size_of_val as s;
-        s(&self.vertices[..]) + s(&self.triangles[..]) + s(&self.nodes[..]) + s(&self.placed[..]) + s(&self.cell_start[..]) + s(&self.cell_items[..])
+        s(&self.vertices[..])
+            + s(&self.triangles[..])
+            + s(&self.nodes[..])
+            + s(&self.placed[..])
+            + s(&self.cell_start[..])
+            + s(&self.cell_items[..])
     }
 
     pub fn placed(&self) -> &[Placed] {
@@ -169,14 +181,21 @@ impl SectorCollide {
     /// Calls `f` with the kind and the corners (sector coordinates) of every
     /// triangle whose box touches the box `lo..hi`. No allocation.
     pub fn query(&self, lo: Vec3, hi: Vec3, f: &mut dyn FnMut(Kind, [Vec3; 3])) {
-        if self.placed.is_empty() || hi.x < -SECTOR || hi.z < -SECTOR || lo.x > 2.0 * SECTOR || lo.z > 2.0 * SECTOR {
+        if self.placed.is_empty()
+            || hi.x < -SECTOR
+            || hi.z < -SECTOR
+            || lo.x > 2.0 * SECTOR
+            || lo.z > 2.0 * SECTOR
+        {
             return;
         }
         let (cx0, cx1, cz0, cz1) = (cell_of(lo.x), cell_of(hi.x), cell_of(lo.z), cell_of(hi.z));
         for cz in cz0..=cz1 {
             for cx in cx0..=cx1 {
                 let c = cz * GRID + cx;
-                for &i in &self.cell_items[self.cell_start[c] as usize..self.cell_start[c + 1] as usize] {
+                for &i in
+                    &self.cell_items[self.cell_start[c] as usize..self.cell_start[c + 1] as usize]
+                {
                     let p = &self.placed[i as usize];
                     let (pmin, pmax) = (Vec3::from(p.min), Vec3::from(p.max));
                     if pmin.cmpgt(hi).any() || pmax.cmplt(lo).any() {
@@ -197,7 +216,11 @@ impl SectorCollide {
         // The query box in the shape's frame.
         let (mut qlo, mut qhi) = (Vec3::MAX, Vec3::MIN);
         for k in 0..8 {
-            let corner = Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z });
+            let corner = Vec3::new(
+                if k & 1 == 0 { lo.x } else { hi.x },
+                if k & 2 == 0 { lo.y } else { hi.y },
+                if k & 4 == 0 { lo.z } else { hi.z },
+            );
             let q = inverse * (corner - local);
             qlo = qlo.min(q);
             qhi = qhi.max(q);
@@ -227,7 +250,10 @@ impl SectorCollide {
             }
             for t in &self.triangles[n.first as usize..(n.first + n.count) as usize] {
                 let tri = t.map(|i| local + basis * Vec3::from(self.vertices[i as usize]));
-                let (tlo, thi) = (tri[0].min(tri[1]).min(tri[2]), tri[0].max(tri[1]).max(tri[2]));
+                let (tlo, thi) = (
+                    tri[0].min(tri[1]).min(tri[2]),
+                    tri[0].max(tri[1]).max(tri[2]),
+                );
                 if tlo.cmpgt(hi).any() || thi.cmplt(lo).any() {
                     continue;
                 }
@@ -237,9 +263,17 @@ impl SectorCollide {
     }
 
     /// Obstacles from plain triangles in sector coordinates (test pads).
-    pub fn from_triangles(id: SectorId, origin: [f64; 3], vertices: &[[f32; 3]], triangles: &[[u32; 3]]) -> SectorCollide {
+    pub fn from_triangles(
+        id: SectorId,
+        origin: [f64; 3],
+        vertices: &[[f32; 3]],
+        triangles: &[[u32; 3]],
+    ) -> SectorCollide {
         let mut b = Builder::default();
-        let root = b.shape(vertices.iter().map(|&v| Vec3::from(v)).collect(), triangles.to_vec());
+        let root = b.shape(
+            vertices.iter().map(|&v| Vec3::from(v)).collect(),
+            triangles.to_vec(),
+        );
         if let Some(root) = root {
             b.place(root, Kind::Real, Vec3::ZERO, Mat3::IDENTITY);
         }
@@ -249,11 +283,13 @@ impl SectorCollide {
     /// A hash of everything the cache file holds (the key left out): two builds with the same
     /// fingerprint are the same obstacles, byte for byte.
     pub fn fingerprint(&self) -> u64 {
-        self.to_bytes(0).chunks(8).fold(0xcbf29ce484222325u64, |h, c| {
-            let mut w = [0u8; 8];
-            w[..c.len()].copy_from_slice(c);
-            (h ^ u64::from_le_bytes(w)).wrapping_mul(0x100000001b3)
-        })
+        self.to_bytes(0)
+            .chunks(8)
+            .fold(0xcbf29ce484222325u64, |h, c| {
+                let mut w = [0u8; 8];
+                w[..c.len()].copy_from_slice(c);
+                (h ^ u64::from_le_bytes(w)).wrapping_mul(0x100000001b3)
+            })
     }
 
     fn to_bytes(&self, key: u128) -> Vec<u8> {
@@ -303,11 +339,16 @@ impl SectorCollide {
             }
             fn pods<T: Pod>(&mut self) -> Option<Vec<T>> {
                 let n = self.u64()? as usize;
-                Some(bytemuck::pod_collect_to_vec(self.take(n.checked_mul(std::mem::size_of::<T>())?)?))
+                Some(bytemuck::pod_collect_to_vec(
+                    self.take(n.checked_mul(std::mem::size_of::<T>())?)?,
+                ))
             }
         }
         let mut r = R(b);
-        if r.u32()? != MAGIC || r.u32()? != VERSION || u128::from_le_bytes(r.take(16)?.try_into().ok()?) != key {
+        if r.u32()? != MAGIC
+            || r.u32()? != VERSION
+            || u128::from_le_bytes(r.take(16)?.try_into().ok()?) != key
+        {
             return None;
         }
         let id = SectorId::new(r.u32()? as i32, r.u32()? as i32);
@@ -315,7 +356,10 @@ impl SectorCollide {
         for v in &mut origin {
             *v = f64::from_le_bytes(r.take(8)?.try_into().ok()?);
         }
-        let mut stats = Stats { cached: true, ..Stats::default() };
+        let mut stats = Stats {
+            cached: true,
+            ..Stats::default()
+        };
         for v in &mut stats.placed {
             *v = r.u32()?;
         }
@@ -324,16 +368,37 @@ impl SectorCollide {
         }
         stats.skipped = r.u32()?;
         stats.empty = r.u32()?;
-        let c = SectorCollide { id, origin, vertices: r.pods()?, triangles: r.pods()?, nodes: r.pods()?, placed: r.pods()?, cell_start: r.pods()?, cell_items: r.pods()?, stats };
+        let c = SectorCollide {
+            id,
+            origin,
+            vertices: r.pods()?,
+            triangles: r.pods()?,
+            nodes: r.pods()?,
+            placed: r.pods()?,
+            cell_start: r.pods()?,
+            cell_items: r.pods()?,
+            stats,
+        };
         // Nothing read from disk may index out of range.
-        let (nv, nt, nn, np) = (c.vertices.len() as u32, c.triangles.len() as u32, c.nodes.len() as u32, c.placed.len() as u32);
+        let (nv, nt, nn, np) = (
+            c.vertices.len() as u32,
+            c.triangles.len() as u32,
+            c.nodes.len() as u32,
+            c.placed.len() as u32,
+        );
         let ok = c.cell_start.len() == GRID * GRID + 1
             && c.cell_start.windows(2).all(|w| w[0] <= w[1])
             && c.cell_start.last().copied() == Some(c.cell_items.len() as u32)
             && c.cell_items.iter().all(|&i| i < np)
             && c.placed.iter().all(|p| p.root < nn)
             && c.triangles.iter().flatten().all(|&i| i < nv)
-            && c.nodes.iter().all(|n| if n.count == 0 { n.first.checked_add(1).is_some_and(|x| x < nn) } else { n.first.checked_add(n.count).is_some_and(|x| x <= nt) });
+            && c.nodes.iter().all(|n| {
+                if n.count == 0 {
+                    n.first.checked_add(1).is_some_and(|x| x < nn)
+                } else {
+                    n.first.checked_add(n.count).is_some_and(|x| x <= nt)
+                }
+            });
         ok.then_some(c)
     }
 }
@@ -354,14 +419,21 @@ impl Builder {
     fn shape(&mut self, points: Vec<Vec3>, mut tris: Vec<[u32; 3]>) -> Option<u32> {
         tris.retain(|t| {
             let [a, b, c] = t.map(|i| points[i as usize]);
-            (b - a).cross(c - a).length_squared() > 1e-12 && a.is_finite() && b.is_finite() && c.is_finite()
+            (b - a).cross(c - a).length_squared() > 1e-12
+                && a.is_finite()
+                && b.is_finite()
+                && c.is_finite()
         });
         if tris.is_empty() {
             return None;
         }
         let vertex_base = self.vertices.len() as u32;
         self.vertices.extend(points.iter().map(|p| p.to_array()));
-        let boxes: Vec<(Vec3, Vec3)> = tris.iter().map(|t| t.map(|i| points[i as usize])).map(|[a, b, c]| (a.min(b).min(c), a.max(b).max(c))).collect();
+        let boxes: Vec<(Vec3, Vec3)> = tris
+            .iter()
+            .map(|t| t.map(|i| points[i as usize]))
+            .map(|[a, b, c]| (a.min(b).min(c), a.max(b).max(c)))
+            .collect();
         let mut order: Vec<u32> = (0..tris.len() as u32).collect();
         let root = self.nodes.len() as u32;
         self.nodes.push(Node::default());
@@ -380,24 +452,47 @@ impl Builder {
                 chi = chi.max(c);
             }
             let span = chi - clo;
-            let axis = if span.x >= span.y && span.x >= span.z { 0 } else if span.y >= span.z { 1 } else { 2 };
+            let axis = if span.x >= span.y && span.x >= span.z {
+                0
+            } else if span.y >= span.z {
+                1
+            } else {
+                2
+            };
             if count <= LEAF || span[axis] <= 1e-6 && count <= 64 {
-                self.nodes[node as usize] = Node { min: lo.to_array(), first: tri_base + first as u32, max: hi.to_array(), count: count as u32 };
+                self.nodes[node as usize] = Node {
+                    min: lo.to_array(),
+                    first: tri_base + first as u32,
+                    max: hi.to_array(),
+                    count: count as u32,
+                };
                 continue;
             }
             let mid = count / 2;
             order[first..first + count].select_nth_unstable_by(mid, |&a, &b| {
-                let (ca, cb) = (boxes[a as usize].0[axis] + boxes[a as usize].1[axis], boxes[b as usize].0[axis] + boxes[b as usize].1[axis]);
+                let (ca, cb) = (
+                    boxes[a as usize].0[axis] + boxes[a as usize].1[axis],
+                    boxes[b as usize].0[axis] + boxes[b as usize].1[axis],
+                );
                 ca.total_cmp(&cb).then(a.cmp(&b))
             });
             let child = self.nodes.len() as u32;
             self.nodes.push(Node::default());
             self.nodes.push(Node::default());
-            self.nodes[node as usize] = Node { min: lo.to_array(), first: child, max: hi.to_array(), count: 0 };
+            self.nodes[node as usize] = Node {
+                min: lo.to_array(),
+                first: child,
+                max: hi.to_array(),
+                count: 0,
+            };
             todo.push((child, first, mid));
             todo.push((child + 1, first + mid, count - mid));
         }
-        self.triangles.extend(order.iter().map(|&t| tris[t as usize].map(|i| i + vertex_base)));
+        self.triangles.extend(
+            order
+                .iter()
+                .map(|&t| tris[t as usize].map(|i| i + vertex_base)),
+        );
         Some(root)
     }
 
@@ -407,12 +502,20 @@ impl Builder {
         if m.nodes.is_empty() {
             return None;
         }
-        let (vertex_base, tri_base, node_base) = (self.vertices.len() as u32, self.triangles.len() as u32, self.nodes.len() as u32);
+        let (vertex_base, tri_base, node_base) = (
+            self.vertices.len() as u32,
+            self.triangles.len() as u32,
+            self.nodes.len() as u32,
+        );
         let count = m.triangles.len() as u64;
         self.vertices.extend(m.vertices);
-        self.triangles.extend(m.triangles.iter().map(|t| t.map(|i| i + vertex_base)));
+        self.triangles
+            .extend(m.triangles.iter().map(|t| t.map(|i| i + vertex_base)));
         // An inner node points at its first child, a leaf at its first triangle.
-        self.nodes.extend(m.nodes.iter().map(|n| Node { first: n.first + if n.count == 0 { node_base } else { tri_base }, ..*n }));
+        self.nodes.extend(m.nodes.iter().map(|n| Node {
+            first: n.first + if n.count == 0 { node_base } else { tri_base },
+            ..*n
+        }));
         Some((node_base, count))
     }
 
@@ -443,20 +546,38 @@ impl Builder {
         let n = self.nodes[root as usize];
         let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
         for k in 0..8 {
-            let c = Vec3::new(if k & 1 == 0 { n.min[0] } else { n.max[0] }, if k & 2 == 0 { n.min[1] } else { n.max[1] }, if k & 4 == 0 { n.min[2] } else { n.max[2] });
+            let c = Vec3::new(
+                if k & 1 == 0 { n.min[0] } else { n.max[0] },
+                if k & 2 == 0 { n.min[1] } else { n.max[1] },
+                if k & 4 == 0 { n.min[2] } else { n.max[2] },
+            );
             let w = local + basis * c;
             lo = lo.min(w);
             hi = hi.max(w);
         }
         self.stats.placed[kind as usize] += 1;
         self.stats.triangles[kind as usize] += triangles;
-        self.placed.push(Placed { local: local.to_array(), root, basis: basis.to_cols_array_2d(), inverse: basis.inverse().to_cols_array_2d(), min: lo.to_array(), kind: kind as u32, max: hi.to_array(), _pad: 0 });
+        self.placed.push(Placed {
+            local: local.to_array(),
+            root,
+            basis: basis.to_cols_array_2d(),
+            inverse: basis.inverse().to_cols_array_2d(),
+            min: lo.to_array(),
+            kind: kind as u32,
+            max: hi.to_array(),
+            _pad: 0,
+        });
     }
 
     fn finish(mut self, id: SectorId, origin: [f64; 3], started: Instant) -> SectorCollide {
         let mut counts = vec![0u32; GRID * GRID + 1];
         fn cells(p: &Placed) -> impl Iterator<Item = usize> {
-            let (x0, x1, z0, z1) = (cell_of(p.min[0]), cell_of(p.max[0]), cell_of(p.min[2]), cell_of(p.max[2]));
+            let (x0, x1, z0, z1) = (
+                cell_of(p.min[0]),
+                cell_of(p.max[0]),
+                cell_of(p.min[2]),
+                cell_of(p.max[2]),
+            );
             (x0..=x1).flat_map(move |x| (z0..=z1).map(move |z| z * GRID + x))
         }
         for p in &self.placed {
@@ -476,25 +597,51 @@ impl Builder {
             }
         }
         self.stats.ms = started.elapsed().as_secs_f32() * 1000.0;
-        SectorCollide { id, origin, vertices: self.vertices, triangles: self.triangles, nodes: self.nodes, placed: self.placed, cell_start: counts, cell_items: items, stats: self.stats }
+        SectorCollide {
+            id,
+            origin,
+            vertices: self.vertices,
+            triangles: self.triangles,
+            nodes: self.nodes,
+            placed: self.placed,
+            cell_start: counts,
+            cell_items: items,
+            stats: self.stats,
+        }
     }
 }
 
 /// Triangles of the game's own shapes for one variant, in the model's frame.
 fn real_shape(c: &Collision, variant: usize) -> (Vec<Vec3>, Vec<[u32; 3]>) {
     let (mut points, mut tris) = (Vec::new(), Vec::new());
-    let Some((_, shapes)) = c.variants.get(variant).or(c.variants.first()) else { return (points, tris) };
+    let Some((_, shapes)) = c.variants.get(variant).or(c.variants.first()) else {
+        return (points, tris);
+    };
     for s in shapes {
-        let (q, at) = (Quat::from_array(s.rotation).normalize(), Vec3::from(s.position));
+        let (q, at) = (
+            Quat::from_array(s.rotation).normalize(),
+            Vec3::from(s.position),
+        );
         let base = points.len() as u32;
         let mut put = |p: Vec3| points.push(at + q * p);
         match &s.form {
             Form::Box { size } => {
                 let h = Vec3::from(*size) * 0.5;
                 for k in 0..8 {
-                    put(Vec3::new(if k & 1 == 0 { -h.x } else { h.x }, if k & 2 == 0 { -h.y } else { h.y }, if k & 4 == 0 { -h.z } else { h.z }));
+                    put(Vec3::new(
+                        if k & 1 == 0 { -h.x } else { h.x },
+                        if k & 2 == 0 { -h.y } else { h.y },
+                        if k & 4 == 0 { -h.z } else { h.z },
+                    ));
                 }
-                for f in [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]] {
+                for f in [
+                    [0, 1, 3, 2],
+                    [4, 6, 7, 5],
+                    [0, 4, 5, 1],
+                    [2, 3, 7, 6],
+                    [0, 2, 6, 4],
+                    [1, 5, 7, 3],
+                ] {
                     tris.push([base + f[0], base + f[1], base + f[2]]);
                     tris.push([base + f[0], base + f[2], base + f[3]]);
                 }
@@ -520,15 +667,33 @@ fn real_shape(c: &Collision, variant: usize) -> (Vec<Vec3>, Vec<[u32; 3]>) {
             Form::Sphere { radius } => {
                 // An octahedron around the sphere's middle, its faces touching the sphere.
                 let r = radius * 1.732;
-                for p in [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z] {
+                for p in [
+                    Vec3::X,
+                    Vec3::NEG_X,
+                    Vec3::Y,
+                    Vec3::NEG_Y,
+                    Vec3::Z,
+                    Vec3::NEG_Z,
+                ] {
                     put(p * r);
                 }
-                for (x, y, z) in [(0, 2, 4), (0, 4, 3), (0, 3, 5), (0, 5, 2), (1, 4, 2), (1, 3, 4), (1, 5, 3), (1, 2, 5)] {
+                for (x, y, z) in [
+                    (0, 2, 4),
+                    (0, 4, 3),
+                    (0, 3, 5),
+                    (0, 5, 2),
+                    (1, 4, 2),
+                    (1, 3, 4),
+                    (1, 5, 3),
+                    (1, 2, 5),
+                ] {
                     tris.push([base + x, base + y, base + z]);
                 }
             }
             Form::Convex { piece } => {
-                let Some(p) = c.pieces.get(*piece) else { continue };
+                let Some(p) = c.pieces.get(*piece) else {
+                    continue;
+                };
                 for v in &p.vertices {
                     put(Vec3::from(*v));
                 }
@@ -541,14 +706,30 @@ fn real_shape(c: &Collision, variant: usize) -> (Vec<Vec3>, Vec<[u32; 3]>) {
 
 /// Walls among the triangles of some submeshes: steeper than [`WALL_COS`] and,
 /// when `min_height` is set, at least that tall.
-fn walls(vertices: &[Vertex], indices: &[u32], subs: &[Submesh], which: &[u32], min_height: f32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+fn walls(
+    vertices: &[Vertex],
+    indices: &[u32],
+    subs: &[Submesh],
+    which: &[u32],
+    min_height: f32,
+) -> (Vec<Vec3>, Vec<[u32; 3]>) {
     let (mut points, mut tris): (Vec<Vec3>, Vec<[u32; 3]>) = (Vec::new(), Vec::new());
     let mut remap: BTreeMap<u32, u32> = BTreeMap::new();
     for &si in which {
-        let Some(sub) = subs.get(si as usize) else { continue };
+        let Some(sub) = subs.get(si as usize) else {
+            continue;
+        };
         let count = (sub.lod_count as usize).clamp(1, sub.lods.len());
-        let lod = (0..count).rev().map(|i| sub.lods[i]).find(|l| l.index_count >= 3 && l.error <= LOD_ERROR).unwrap_or(sub.lods[0]);
-        let Some(idx) = indices.get(lod.first_index as usize..(lod.first_index + lod.index_count) as usize) else { continue };
+        let lod = (0..count)
+            .rev()
+            .map(|i| sub.lods[i])
+            .find(|l| l.index_count >= 3 && l.error <= LOD_ERROR)
+            .unwrap_or(sub.lods[0]);
+        let Some(idx) =
+            indices.get(lod.first_index as usize..(lod.first_index + lod.index_count) as usize)
+        else {
+            continue;
+        };
         // Indices count from the submesh's first vertex; a mesh that counts
         // from the start of the vertex array is told apart by its range.
         let local = idx.iter().all(|&i| i < sub.vertex_count);
@@ -591,11 +772,16 @@ fn drawn_variant(view: &MeshView<'_>, drawn: &[u32]) -> usize {
         }
     }
     for &d in drawn {
-        if let Some(s) = subs.get(d as usize).and_then(|s| shown.get_mut(s.part as usize)) {
+        if let Some(s) = subs
+            .get(d as usize)
+            .and_then(|s| shown.get_mut(s.part as usize))
+        {
             *s = true;
         }
     }
-    (0..view.variants().len()).find(|&v| (0..parts).all(|p| !has[p] || view.shows(v, p) == shown[p])).unwrap_or(0)
+    (0..view.variants().len())
+        .find(|&v| (0..parts).all(|p| !has[p] || view.shows(v, p) == shown[p]))
+        .unwrap_or(0)
 }
 
 /// A shape with its tree, numbered from zero: made on any thread, appended by [`Builder::add`].
@@ -610,7 +796,11 @@ impl Made {
     fn of(points: Vec<Vec3>, tris: Vec<[u32; 3]>) -> Made {
         let mut b = Builder::default();
         match b.shape(points, tris) {
-            Some(_) => Made { vertices: b.vertices, triangles: b.triangles, nodes: b.nodes },
+            Some(_) => Made {
+                vertices: b.vertices,
+                triangles: b.triangles,
+                nodes: b.nodes,
+            },
             None => Made::default(),
         }
     }
@@ -622,7 +812,12 @@ enum Step {
     Shape(Made),
     /// A copy of shape `shape` (number within the mesh) at an instance.
     /// `quiet`: an empty shape places nothing and counts nothing.
-    Place { shape: u32, kind: Kind, inst: u32, quiet: bool },
+    Place {
+        shape: u32,
+        kind: Kind,
+        inst: u32,
+        quiet: bool,
+    },
     Empty,
     Skipped,
 }
@@ -634,11 +829,24 @@ enum Step {
 /// it has no obstacle.
 fn is_plant(vfs: &Vfs, mat: &str) -> bool {
     let path = crate::terrain::split_tint(mat).0;
-    let Ok(m) = wts_formats::material::Material::load(vfs, path) else { return false };
-    m.effect.contains("grass") || m.effect.contains(".leaves") || m.effect.contains(".billboard") || m.base_texture().is_some_and(|t| t.contains("/vegetation/") && !t.contains("/decal/"))
+    let Ok(m) = wts_formats::material::Material::load(vfs, path) else {
+        return false;
+    };
+    m.effect.contains("grass")
+        || m.effect.contains(".leaves")
+        || m.effect.contains(".billboard")
+        || m.base_texture()
+            .is_some_and(|t| t.contains("/vegetation/") && !t.contains("/decal/"))
 }
 
-fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32, u32, u32)], decoder: &mut Option<Decoder>, scratch: &mut CookedMesh) -> Vec<Step> {
+fn mesh_steps(
+    pkg: &SectorPackage,
+    vfs: &Vfs,
+    store: &Store,
+    group: &[(u32, u32, u32, u32)],
+    decoder: &mut Option<Decoder>,
+    scratch: &mut CookedMesh,
+) -> Vec<Step> {
     let mesh = group[0].0;
     let mut steps = Vec::new();
     let mut shapes = 0u32;
@@ -661,7 +869,10 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
             eprintln!("collide: {e:#}");
             None
         });
-        let view = decoder.as_mut().and_then(|dec| store.mesh(path, dec)).and_then(MeshView::new);
+        let view = decoder
+            .as_mut()
+            .and_then(|dec| store.mesh(path, dec))
+            .and_then(MeshView::new);
         // The model's `coll` parts shown in the drawn variant: one trimesh per variant, placed like
         // the picture (spec item-collision-and-curves section 9). A model can have them and a `.pmc` both.
         let pmg = format!("{}.pmg", path.trim_end_matches(".pmd"));
@@ -673,10 +884,11 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
                 let drawn = view.as_ref().map_or(0, |v| drawn_variant(v, &subs));
                 let shape = *by_variant.entry(drawn).or_insert_with(|| {
                     let keep = |p: usize| view.as_ref().is_none_or(|v| v.shows(drawn, p));
-                    let (cp, mut ct) = wts_formats::model::collision_mesh(bytes, &keep).unwrap_or_else(|e| {
-                        eprintln!("collide: {pmg}: {e:#}");
-                        Default::default()
-                    });
+                    let (cp, mut ct) = wts_formats::model::collision_mesh(bytes, &keep)
+                        .unwrap_or_else(|e| {
+                            eprintln!("collide: {pmg}: {e:#}");
+                            Default::default()
+                        });
                     // A `coll` part holds the drive surface as well as the walls (spec section 9.2). Our wheels
                     // stand on the drawn ground, so the floor's triangles (facing up more than 45 degrees)
                     // (either winding) stay out: a few centimetres above the drawn ground they held a trailer's body at
@@ -690,14 +902,22 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
                         n.y.abs() <= 0.7 * n.length()
                     });
                     (!ct.is_empty()).then(|| {
-                        steps.push(Step::Shape(Made::of(cp.into_iter().map(Vec3::from).collect(), ct)));
+                        steps.push(Step::Shape(Made::of(
+                            cp.into_iter().map(Vec3::from).collect(),
+                            ct,
+                        )));
                         shapes += 1;
                         shapes - 1
                     })
                 });
                 if let Some(shape) = shape {
                     coll = true;
-                    steps.push(Step::Place { shape, kind: Kind::Coll, inst, quiet: false });
+                    steps.push(Step::Place {
+                        shape,
+                        kind: Kind::Coll,
+                        inst,
+                        quiet: false,
+                    });
                 }
             });
         }
@@ -707,15 +927,25 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
                 instances(&mut |inst, subs| {
                     // The file's variant with the name of the drawn one; else by number.
                     let drawn = view.as_ref().map_or(0, |v| drawn_variant(v, &subs));
-                    let name = view.as_ref().and_then(|v| v.variants().get(drawn)).map(|&t| wts_formats::token_text(t));
-                    let variant = name.and_then(|n| c.variants.iter().position(|v| v.0 == n)).unwrap_or(if drawn < c.variants.len() { drawn } else { 0 });
+                    let name = view
+                        .as_ref()
+                        .and_then(|v| v.variants().get(drawn))
+                        .map(|&t| wts_formats::token_text(t));
+                    let variant = name
+                        .and_then(|n| c.variants.iter().position(|v| v.0 == n))
+                        .unwrap_or(if drawn < c.variants.len() { drawn } else { 0 });
                     let shape = *real.entry(variant).or_insert_with(|| {
                         let (points, tris) = real_shape(c, variant);
                         steps.push(Step::Shape(Made::of(points, tris)));
                         shapes += 1;
                         shapes - 1
                     });
-                    steps.push(Step::Place { shape, kind: Kind::Real, inst, quiet: false });
+                    steps.push(Step::Place {
+                        shape,
+                        kind: Kind::Real,
+                        inst,
+                        quiet: false,
+                    });
                 });
             }
             // No `.pmc` and no `coll` part: drive-through (specs item-collision-and-curves 1.1, 9).
@@ -726,7 +956,12 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
     } else if let Some(i) = pkg.generated_index(mesh) {
         // Roads, terrain and curve items (fences, rails, walls, banks) have no collision file: ground or drive-through.
         // Kept for the day a curve model with a `.pmc` is bent (2 of 1,255; unknown whether the bent copy gets a shape).
-        if !WALLS_FROM_VISIBLE || !matches!(pkg.mesh_classes.get(i), Some(MeshClass::Road | MeshClass::Item)) {
+        if !WALLS_FROM_VISIBLE
+            || !matches!(
+                pkg.mesh_classes.get(i),
+                Some(MeshClass::Road | MeshClass::Item)
+            )
+        {
             return steps;
         }
         // Tree walls, hedges and grass strips are pictures of plants: nothing to run into.
@@ -734,7 +969,11 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
         let mut passable: Vec<u32> = Vec::new();
         if matches!(pkg.mesh_classes.get(i), Some(MeshClass::Item)) {
             for d in group {
-                let plant = *soft.entry(d.3).or_insert_with(|| pkg.materials.get(d.3 as usize).is_some_and(|m| is_plant(vfs, m)));
+                let plant = *soft.entry(d.3).or_insert_with(|| {
+                    pkg.materials
+                        .get(d.3 as usize)
+                        .is_some_and(|m| is_plant(vfs, m))
+                });
                 if plant {
                     passable.push(d.2);
                 }
@@ -745,12 +984,23 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
         instances(&mut |inst, subs| {
             let subs: Vec<u32> = subs.into_iter().filter(|s| !passable.contains(s)).collect();
             let shape = *seen.entry(subs).or_insert_with_key(|k| {
-                let (points, tris) = walls(&scratch.vertices, &scratch.indices, &scratch.submeshes, k, BENT_MIN_HEIGHT);
+                let (points, tris) = walls(
+                    &scratch.vertices,
+                    &scratch.indices,
+                    &scratch.submeshes,
+                    k,
+                    BENT_MIN_HEIGHT,
+                );
                 steps.push(Step::Shape(Made::of(points, tris)));
                 shapes += 1;
                 shapes - 1
             });
-            steps.push(Step::Place { shape, kind: Kind::Bent, inst, quiet: true });
+            steps.push(Step::Place {
+                shape,
+                kind: Kind::Bent,
+                inst,
+                quiet: true,
+            });
         });
     }
     steps
@@ -770,12 +1020,21 @@ const WINDOW: usize = 512;
 /// a time. The result is the same bytes as the one-thread build: the shapes
 /// are made side by side, then put into the tree one mesh after the other in
 /// the package's order.
-pub fn build_on(pkg: &SectorPackage, vfs: &Vfs, store: &Store, jobs: Option<&wts_jobs::Jobs>) -> SectorCollide {
+pub fn build_on(
+    pkg: &SectorPackage,
+    vfs: &Vfs,
+    store: &Store,
+    jobs: Option<&wts_jobs::Jobs>,
+) -> SectorCollide {
     wts_trace::span!("collide_build");
     let started = Instant::now();
     let mut b = Builder::default();
     // What is drawn where: (mesh, instance) with its submeshes.
-    let mut draws: Vec<(u32, u32, u32, u32)> = pkg.draws.iter().map(|d| (d.mesh, d.instance, d.submesh, d.material)).collect();
+    let mut draws: Vec<(u32, u32, u32, u32)> = pkg
+        .draws
+        .iter()
+        .map(|d| (d.mesh, d.instance, d.submesh, d.material))
+        .collect();
     draws.sort_unstable();
     draws.dedup();
     // One group per mesh.
@@ -799,14 +1058,27 @@ pub fn build_on(pkg: &SectorPackage, vfs: &Vfs, store: &Store, jobs: Option<&wts
     for window in groups.chunks(WINDOW) {
         let made: Vec<Vec<Step>> = match jobs {
             Some(jobs) if window.len() > 1 => {
-                let slots: Vec<std::sync::Mutex<Vec<Step>>> = window.iter().map(|_| std::sync::Mutex::new(Vec::new())).collect();
-                jobs.par_for_at(wts_jobs::Priority::Streaming, "collide shapes", 0..window.len(), 1, |r| {
-                    for i in r {
-                        wts_trace::span!("collide mesh");
-                        *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = steps_of(&window[i]);
-                    }
-                });
-                slots.into_iter().map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
+                let slots: Vec<std::sync::Mutex<Vec<Step>>> = window
+                    .iter()
+                    .map(|_| std::sync::Mutex::new(Vec::new()))
+                    .collect();
+                jobs.par_for_at(
+                    wts_jobs::Priority::Streaming,
+                    "collide shapes",
+                    0..window.len(),
+                    1,
+                    |r| {
+                        for i in r {
+                            wts_trace::span!("collide mesh");
+                            *slots[i].lock().unwrap_or_else(|e| e.into_inner()) =
+                                steps_of(&window[i]);
+                        }
+                    },
+                );
+                slots
+                    .into_iter()
+                    .map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner()))
+                    .collect()
             }
             _ => window.iter().map(steps_of).collect(),
         };
@@ -816,13 +1088,24 @@ pub fn build_on(pkg: &SectorPackage, vfs: &Vfs, store: &Store, jobs: Option<&wts
             for step in steps {
                 match step {
                     Step::Shape(made) => roots.push(b.add(made)),
-                    Step::Place { shape, kind, inst, quiet } => {
+                    Step::Place {
+                        shape,
+                        kind,
+                        inst,
+                        quiet,
+                    } => {
                         let root = roots[shape as usize];
                         if quiet && root.is_none() {
                             continue;
                         }
                         match (root, pkg.instances.get(inst as usize)) {
-                            (Some((root, tris)), Some(i)) => b.place_counted(root, tris, kind, Vec3::from(i.local), Mat3::from_cols_array_2d(&i.basis)),
+                            (Some((root, tris)), Some(i)) => b.place_counted(
+                                root,
+                                tris,
+                                kind,
+                                Vec3::from(i.local),
+                                Mat3::from_cols_array_2d(&i.basis),
+                            ),
                             _ => b.stats.empty += 1,
                         }
                     }
@@ -837,25 +1120,39 @@ pub fn build_on(pkg: &SectorPackage, vfs: &Vfs, store: &Store, jobs: Option<&wts
 
 /// The cache file of a sector's obstacles.
 pub fn cache_path(builder: &SectorBuilder, id: SectorId) -> PathBuf {
-    builder.cache_dir().join("collide").join(format!("sec{:+05}{:+05}.wcol", id.x, id.z))
+    builder
+        .cache_dir()
+        .join("collide")
+        .join(format!("sec{:+05}{:+05}.wcol", id.x, id.z))
 }
 
 /// A sector's obstacles from the disk cache alone: None when they are not
 /// there or were made from other inputs. Blocks on the read.
 pub fn load_cached(builder: &SectorBuilder, id: SectorId) -> Option<SectorCollide> {
     let started = Instant::now();
-    let mut c = SectorCollide::from_bytes(&std::fs::read(cache_path(builder, id)).ok()?, builder.key(id))?;
+    let mut c = SectorCollide::from_bytes(
+        &std::fs::read(cache_path(builder, id)).ok()?,
+        builder.key(id),
+    )?;
     c.stats.ms = started.elapsed().as_secs_f32() * 1000.0;
     Some(c)
 }
 
 /// The obstacles of a package: read from the disk cache when the sector's key
 /// matches, else built and written there. Blocks; call it from a job.
-pub fn load_or_build(builder: &SectorBuilder, pkg: &SectorPackage, vfs: &Vfs, store: &Store) -> SectorCollide {
+pub fn load_or_build(
+    builder: &SectorBuilder,
+    pkg: &SectorPackage,
+    vfs: &Vfs,
+    store: &Store,
+) -> SectorCollide {
     let started = Instant::now();
     let key = builder.key(pkg.id);
     let path = cache_path(builder, pkg.id);
-    if let Some(mut c) = std::fs::read(&path).ok().and_then(|bytes| SectorCollide::from_bytes(&bytes, key)) {
+    if let Some(mut c) = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| SectorCollide::from_bytes(&bytes, key))
+    {
         c.stats.ms = started.elapsed().as_secs_f32() * 1000.0;
         return c;
     }
@@ -878,21 +1175,46 @@ mod tests {
 
     fn wall() -> SectorCollide {
         // A wall 10 m long and 3 m tall at x = 100, plus a far one.
-        let v = [[100.0, 0.0, 50.0], [100.0, 0.0, 60.0], [100.0, 3.0, 60.0], [100.0, 3.0, 50.0], [3000.0, 0.0, 3000.0], [3000.0, 2.0, 3000.0], [3001.0, 0.0, 3000.0]];
-        SectorCollide::from_triangles(SectorId::new(0, 0), [0.0; 3], &v, &[[0, 1, 2], [0, 2, 3], [4, 5, 6]])
+        let v = [
+            [100.0, 0.0, 50.0],
+            [100.0, 0.0, 60.0],
+            [100.0, 3.0, 60.0],
+            [100.0, 3.0, 50.0],
+            [3000.0, 0.0, 3000.0],
+            [3000.0, 2.0, 3000.0],
+            [3001.0, 0.0, 3000.0],
+        ];
+        SectorCollide::from_triangles(
+            SectorId::new(0, 0),
+            [0.0; 3],
+            &v,
+            &[[0, 1, 2], [0, 2, 3], [4, 5, 6]],
+        )
     }
 
     #[test]
     fn a_query_finds_only_what_its_box_touches() {
         let c = wall();
         let mut n = 0;
-        c.query(Vec3::new(99.0, 0.5, 55.0), Vec3::new(101.0, 2.0, 56.0), &mut |_, _| n += 1);
+        c.query(
+            Vec3::new(99.0, 0.5, 55.0),
+            Vec3::new(101.0, 2.0, 56.0),
+            &mut |_, _| n += 1,
+        );
         assert_eq!(n, 2);
         n = 0;
-        c.query(Vec3::new(90.0, 0.5, 55.0), Vec3::new(95.0, 2.0, 56.0), &mut |_, _| n += 1);
+        c.query(
+            Vec3::new(90.0, 0.5, 55.0),
+            Vec3::new(95.0, 2.0, 56.0),
+            &mut |_, _| n += 1,
+        );
         assert_eq!(n, 0);
         n = 0;
-        c.query(Vec3::new(-10.0, -10.0, -10.0), Vec3::new(4010.0, 10.0, 4010.0), &mut |_, _| n += 1);
+        c.query(
+            Vec3::new(-10.0, -10.0, -10.0),
+            Vec3::new(4010.0, 10.0, 4010.0),
+            &mut |_, _| n += 1,
+        );
         assert_eq!(n, 3);
     }
 
@@ -902,17 +1224,36 @@ mod tests {
         let bytes = c.to_bytes(7);
         assert!(SectorCollide::from_bytes(&bytes, 8).is_none());
         let d = SectorCollide::from_bytes(&bytes, 7).unwrap();
-        assert_eq!((d.vertices, d.triangles, d.placed.len(), d.cell_items), (c.vertices, c.triangles, c.placed.len(), c.cell_items));
+        assert_eq!(
+            (d.vertices, d.triangles, d.placed.len(), d.cell_items),
+            (c.vertices, c.triangles, c.placed.len(), c.cell_items)
+        );
         assert!(SectorCollide::from_bytes(&bytes[..bytes.len() - 3], 7).is_none());
     }
 
     #[test]
     fn a_box_shape_is_twelve_triangles_of_full_size() {
-        let c = Collision { variants: vec![("default".into(), vec![collision::Shape { name: "b".into(), position: [1.0, 2.0, 3.0], rotation: [0.0, 0.0, 0.0, 1.0], form: Form::Box { size: [2.0, 4.0, 6.0] } }])], pieces: Vec::new() };
+        let c = Collision {
+            variants: vec![(
+                "default".into(),
+                vec![collision::Shape {
+                    name: "b".into(),
+                    position: [1.0, 2.0, 3.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    form: Form::Box {
+                        size: [2.0, 4.0, 6.0],
+                    },
+                }],
+            )],
+            pieces: Vec::new(),
+        };
         let (points, tris) = real_shape(&c, 0);
         assert_eq!(tris.len(), 12);
         let lo = points.iter().fold(Vec3::MAX, |a, p| a.min(*p));
         let hi = points.iter().fold(Vec3::MIN, |a, p| a.max(*p));
-        assert_eq!((lo, hi), (Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 4.0, 6.0)));
+        assert_eq!(
+            (lo, hi),
+            (Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 4.0, 6.0))
+        );
     }
 }

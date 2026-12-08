@@ -13,9 +13,15 @@ const PMG: &str = "prefab/depots/road_service/id_road_service.pmg";
 /// 7.2 m roof (spec item-collision-and-curves section 9.1, measured on the live actor).
 #[test]
 fn road_service_collision_part() {
-    let game = std::env::var_os("WTS_GAME").map_or_else(|| PathBuf::from("F:/Steam/steamapps/common/American Truck Simulator"), PathBuf::from);
+    let game = std::env::var_os("WTS_GAME").map_or_else(
+        || PathBuf::from("F:/Steam/steamapps/common/American Truck Simulator"),
+        PathBuf::from,
+    );
     let Some(vfs) = Vfs::open(&game).ok().filter(|v| v.contains(PMG)) else {
-        eprintln!("no ATS install with {PMG} at {}: test skipped", game.display());
+        eprintln!(
+            "no ATS install with {PMG} at {}: test skipped",
+            game.display()
+        );
         return;
     };
     let (points, tris) = collision_mesh(&vfs.read(PMG).unwrap(), &|_| true).unwrap();
@@ -27,16 +33,29 @@ fn road_service_collision_part() {
 /// `OTS_COLL_PARTS=/prefab/a.pmd,...`: each model's parts, which variants show them, and which are `coll`.
 #[test]
 fn print_parts_env() {
-    let Ok(list) = std::env::var("OTS_COLL_PARTS") else { return };
-    let game = std::env::var_os("WTS_GAME").map_or_else(|| PathBuf::from("F:/Steam/steamapps/common/American Truck Simulator"), PathBuf::from);
+    let Ok(list) = std::env::var("OTS_COLL_PARTS") else {
+        return;
+    };
+    let game = std::env::var_os("WTS_GAME").map_or_else(
+        || PathBuf::from("F:/Steam/steamapps/common/American Truck Simulator"),
+        PathBuf::from,
+    );
     let vfs = Vfs::open(&game).unwrap();
     for pmd in list.split(',') {
         let m = wts_formats::model::Model::load(&vfs, pmd).unwrap();
-        let variants: Vec<String> = m.desc.variants.iter().map(|&v| wts_formats::token_text(v)).collect();
+        let variants: Vec<String> = m
+            .desc
+            .variants
+            .iter()
+            .map(|&v| wts_formats::token_text(v))
+            .collect();
         println!("{pmd}: variants {variants:?}, looks {}", m.desc.looks.len());
         for (p, &n) in m.part_names.iter().enumerate() {
             let shown: Vec<usize> = (0..variants.len()).filter(|&v| m.shows(v, p)).collect();
-            println!("  part {p} {}: shown in variants {shown:?}", wts_formats::token_text(n));
+            println!(
+                "  part {p} {}: shown in variants {shown:?}",
+                wts_formats::token_text(n)
+            );
         }
     }
 }

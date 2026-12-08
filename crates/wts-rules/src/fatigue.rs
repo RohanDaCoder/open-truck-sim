@@ -40,7 +40,19 @@ pub struct Fatigue {
 
 impl Fatigue {
     pub fn new(d: &RulesDefs) -> Self {
-        Fatigue { fatigue: 0, slept: 0, drive: 0, rest: 0, max: d.economy.maximum_driving_time as u32, sleep: d.economy.sleeping_time as u32, carry: 0.0, break_due: false, warn_s: 0.0, doze_s: 0.0, seed: 0x2545_F491_4F6C_DD1D }
+        Fatigue {
+            fatigue: 0,
+            slept: 0,
+            drive: 0,
+            rest: 0,
+            max: d.economy.maximum_driving_time as u32,
+            sleep: d.economy.sleeping_time as u32,
+            carry: 0.0,
+            break_due: false,
+            warn_s: 0.0,
+            doze_s: 0.0,
+            seed: 0x2545_F491_4F6C_DD1D,
+        }
     }
 
     pub fn minutes_until_break(&self) -> u32 {
@@ -58,7 +70,11 @@ impl Fatigue {
         let recover = |f: u32| {
             let f = f.min(max);
             let off = (u64::from(m) * u64::from(max) / u64::from(sleep.max(1))) as u32;
-            if off >= f || m >= f || m >= sleep { 0 } else { f - off }
+            if off >= f || m >= f || m >= sleep {
+                0
+            } else {
+                f - off
+            }
         };
         match activity {
             Activity::Sleeping => {
@@ -112,7 +128,9 @@ impl Fatigue {
         self.break_due = false;
         self.warn_s = 0.0;
         self.doze_s = 0.0;
-        events.push(RulesEvent::SleepEnded { game_minutes_slept: self.sleep });
+        events.push(RulesEvent::SleepEnded {
+            game_minutes_slept: self.sleep,
+        });
         self.sleep
     }
 
@@ -134,10 +152,15 @@ impl Fatigue {
         if m > 0 {
             self.carry -= m as f32;
             self.pass(m, Activity::Normal, resting);
-            self.break_due = i.break_checked_here && !resting && self.max > 0 && self.drive >= self.max;
+            self.break_due =
+                i.break_checked_here && !resting && self.max > 0 && self.drive >= self.max;
         }
         // Warnings and dozing (spec 4.2), on real seconds.
-        let r = if self.max > 0 { self.fatigue as f32 / self.max as f32 } else { 0.0 };
+        let r = if self.max > 0 {
+            self.fatigue as f32 / self.max as f32
+        } else {
+            0.0
+        };
         if r < 0.85 {
             self.warn_s = 0.0;
             self.doze_s = 0.0;
@@ -146,7 +169,11 @@ impl Fatigue {
         self.warn_s -= i.dt;
         if self.warn_s <= 0.0 {
             self.warn_s = self.countdown();
-            events.push(RulesEvent::Message(if r <= 1.0 { "@@you_are_getting_tired@@" } else { "@@you_are_tired@@" }));
+            events.push(RulesEvent::Message(if r <= 1.0 {
+                "@@you_are_getting_tired@@"
+            } else {
+                "@@you_are_tired@@"
+            }));
         }
         if r >= 1.2 {
             if self.doze_s <= 0.0 {
@@ -168,7 +195,13 @@ mod tests {
 
     /// One game minute a frame.
     fn drive() -> RulesInput {
-        RulesInput { dt: 1.0, time_scale: 60.0, engine_running: true, speed_mps: 20.0, ..Default::default() }
+        RulesInput {
+            dt: 1.0,
+            time_scale: 60.0,
+            engine_running: true,
+            speed_mps: 20.0,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -223,7 +256,11 @@ mod tests {
     fn a_long_park_resets_the_break_timer() {
         let mut f = Fatigue::new(&defs());
         f.drive = 500;
-        let parked = RulesInput { dt: 1.0, time_scale: 60.0, ..Default::default() };
+        let parked = RulesInput {
+            dt: 1.0,
+            time_scale: 60.0,
+            ..Default::default()
+        };
         for _ in 0..600 {
             f.step(&parked, &mut Vec::new());
         }
@@ -238,7 +275,13 @@ mod tests {
         f.drive = 840;
         f.step(&drive(), &mut Vec::new());
         assert!(!f.break_due);
-        f.step(&RulesInput { break_checked_here: true, ..drive() }, &mut Vec::new());
+        f.step(
+            &RulesInput {
+                break_checked_here: true,
+                ..drive()
+            },
+            &mut Vec::new(),
+        );
         assert!(f.break_due);
     }
 }

@@ -59,7 +59,11 @@ pub fn amount<W: std::fmt::Write>(out: &mut W, v: i64, sign: &str) {
 
 /// The money row's text: the currency sign and the balance with its thousands grouped ("$12,340").
 pub fn money(out: &mut TextBuf<24>, metric: bool) {
-    amount(out, BALANCE.load(Ordering::Relaxed), if metric { "\u{20ac}" } else { "$" });
+    amount(
+        out,
+        BALANCE.load(Ordering::Relaxed),
+        if metric { "\u{20ac}" } else { "$" },
+    );
 }
 
 /// The driver's time until the mandatory break.
@@ -195,5 +199,9 @@ mod tests {
 /// The money row's right string as the stock picture shows it: "/ 7d: $2,841".
 pub fn week(out: &mut String, metric: bool) {
     out.push_str("/ 7d: ");
-    amount(out, EARNED.load(Ordering::Relaxed), if metric { "\u{20ac}" } else { "$" });
+    amount(
+        out,
+        EARNED.load(Ordering::Relaxed),
+        if metric { "\u{20ac}" } else { "$" },
+    );
 }

@@ -287,7 +287,10 @@ impl Streamer {
 
     /// Sectors waiting for a load slot or for memory.
     pub fn queued_count(&self) -> usize {
-        self.active.iter().filter(|&&s| self.state[s as usize] == SectorState::Queued).count()
+        self.active
+            .iter()
+            .filter(|&&s| self.state[s as usize] == SectorState::Queued)
+            .count()
     }
 
     pub fn is_ready(&self, id: SectorId) -> bool {

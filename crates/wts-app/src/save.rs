@@ -138,14 +138,27 @@ pub const STOCK_QUICKSAVE: &str = "quicksave";
 pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState) -> Result<PathBuf> {
     use wts_save::game::Placement;
     let profile = wts_save::profile::Profile::open(dir).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let mut game = profile.load_game(source_slot).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut game = profile
+        .load_game(source_slot)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     let err = |e: wts_save::game::Error| anyhow::anyhow!("{e}");
     // Ours are glam (x, y, z, w); the save's are (w, x, y, z).
     let q = |r: [f32; 4]| [r[3], r[0], r[1], r[2]];
     let coupled = state.trailer.as_ref().is_some_and(|t| t.coupled);
-    game.move_truck(Placement { pos: state.truck.position, rot: q(state.truck.orientation) }).map_err(err)?;
+    game.move_truck(Placement {
+        pos: state.truck.position,
+        rot: q(state.truck.orientation),
+    })
+    .map_err(err)?;
     if let Some(t) = &state.trailer {
-        game.set_trailer(Placement { pos: t.position, rot: q(t.orientation) }, coupled).map_err(err)?;
+        game.set_trailer(
+            Placement {
+                pos: t.position,
+                rot: q(t.orientation),
+            },
+            coupled,
+        )
+        .map_err(err)?;
     }
     if let (Some(h), Ok(s)) = (state.clock.hours, game.summary()) {
         let day = s.game_time_min - s.game_time_min % 1440;
@@ -155,8 +168,12 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState) -> Result<P
         }
         game.set_game_time(minutes).map_err(err)?;
     }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    profile.write_game(STOCK_QUICKSAVE, source_slot, &game, "OTS quick save", now).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    profile
+        .write_game(STOCK_QUICKSAVE, source_slot, &game, "OTS quick save", now)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(dir.join("save").join(STOCK_QUICKSAVE))
 }
 
@@ -171,14 +188,20 @@ impl SaveHook {
     /// reading the save immediately.
     pub fn take(args: &mut Vec<String>) -> Result<Self> {
         let save_path = take(args, "--save").map(PathBuf::from);
-        let mut loaded = take(args, "--load").map(|p| load_file(Path::new(&p))).transpose()?;
+        let mut loaded = take(args, "--load")
+            .map(|p| load_file(Path::new(&p)))
+            .transpose()?;
         let mut stock = None;
         if let Some(dir) = take(args, "--profile") {
             let slot = take(args, "--save-slot").unwrap_or_else(|| "autosave".into());
             loaded = Some(load_stock(Path::new(&dir), &slot)?);
             stock = Some((PathBuf::from(dir), slot));
         }
-        Ok(Self { save_path, loaded, stock })
+        Ok(Self {
+            save_path,
+            loaded,
+            stock,
+        })
     }
 
     /// Writes `state` synchronously (used once on exit).
@@ -200,16 +223,23 @@ impl SaveHook {
     pub fn spawn_quick_save(&self, state: SaveState) {
         if let Some((dir, slot)) = self.stock.clone() {
             let st = state.clone();
-            let _ = std::thread::Builder::new().name("play-save-stock".into()).spawn(move || match write_stock(&dir, &slot, &st) {
-                Ok(p) => println!("save: quick-saved stock {}", p.display()),
-                Err(e) => eprintln!("save: stock quick-save failed: {e:#}"),
-            });
+            let _ = std::thread::Builder::new()
+                .name("play-save-stock".into())
+                .spawn(move || match write_stock(&dir, &slot, &st) {
+                    Ok(p) => println!("save: quick-saved stock {}", p.display()),
+                    Err(e) => eprintln!("save: stock quick-save failed: {e:#}"),
+                });
         }
-        let path = self.save_path.clone().unwrap_or_else(|| PathBuf::from(DEFAULT_SAVE));
-        let _ = std::thread::Builder::new().name("play-save".into()).spawn(move || match write_atomic(&path, &state) {
-            Ok(()) => println!("save: quick-saved {}", path.display()),
-            Err(e) => eprintln!("save: quick-save {} failed: {e:#}", path.display()),
-        });
+        let path = self
+            .save_path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_SAVE));
+        let _ = std::thread::Builder::new()
+            .name("play-save".into())
+            .spawn(move || match write_atomic(&path, &state) {
+                Ok(()) => println!("save: quick-saved {}", path.display()),
+                Err(e) => eprintln!("save: quick-save {} failed: {e:#}", path.display()),
+            });
     }
 }
 
@@ -285,9 +315,16 @@ pub fn snapshot(
             position: ts.position,
             orientation: ts.orientation,
         }),
-        clock: ClockSave { hours, rate: clock_rate },
+        clock: ClockSave {
+            hours,
+            rate: clock_rate,
+        },
         headlights,
-        view: if interior { "interior".into() } else { "chase".into() },
+        view: if interior {
+            "interior".into()
+        } else {
+            "chase".into()
+        },
         weather: Some(weather.to_string()),
         job,
         destination,
@@ -299,15 +336,22 @@ pub fn snapshot(
 /// idling in D (see the comment on `gear`).
 pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
     let profile = wts_save::profile::Profile::open(dir).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let game = profile.load_game(slot).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let s = game.summary().map_err(|e| anyhow::anyhow!("{}/save/{slot}: {e}", dir.display()))?;
+    let game = profile
+        .load_game(slot)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let s = game
+        .summary()
+        .map_err(|e| anyhow::anyhow!("{}/save/{slot}: {e}", dir.display()))?;
     let truck = s.truck.context("save has no assigned truck")?;
     // Save rotations are (w, x, y, z); ours are glam (x, y, z, w).
     let q = |r: [f32; 4]| [r[1], r[2], r[3], r[0]];
     let name = s
         .truck_def
         .as_deref()
-        .and_then(|p| p.strip_prefix("/def/vehicle/truck/")?.strip_suffix("/data.sii"))
+        .and_then(|p| {
+            p.strip_prefix("/def/vehicle/truck/")?
+                .strip_suffix("/data.sii")
+        })
         .unwrap_or("kenworth.w900")
         .to_string();
     let cargo_kg = s.job.as_ref().map_or(0.0, |j| j.cargo_mass_kg);
@@ -317,7 +361,10 @@ pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
         s.money,
         s.xp,
         s.game_time_min % 1440,
-        s.job.as_ref().map_or("none".into(), |j| format!("{} {} -> {}", j.cargo, j.source_company, j.target_company))
+        s.job.as_ref().map_or("none".into(), |j| format!(
+            "{} {} -> {}",
+            j.cargo, j.source_company, j.target_company
+        ))
     );
     Ok(SaveState {
         version: SAVE_VERSION,
@@ -340,8 +387,16 @@ pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
             parking_brake: false,
             odometer_m: 0.0,
         },
-        trailer: s.trailer.map(|t| TrailerSave { cargo_kg, coupled: s.trailer_attached, position: t.pos, orientation: q(t.rot) }),
-        clock: ClockSave { hours: Some((s.game_time_min % 1440) as f32 / 60.0), rate: 0.1 },
+        trailer: s.trailer.map(|t| TrailerSave {
+            cargo_kg,
+            coupled: s.trailer_attached,
+            position: t.pos,
+            orientation: q(t.rot),
+        }),
+        clock: ClockSave {
+            hours: Some((s.game_time_min % 1440) as f32 / 60.0),
+            rate: 0.1,
+        },
         headlights: false,
         view: "interior".into(),
         weather: None,
@@ -351,7 +406,12 @@ pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
             let mut parts = j.target_company.rsplit('.');
             let city = parts.next().map(str::to_string);
             let company = parts.next().map(str::to_string);
-            DestinationSave { name: company.clone().unwrap_or_default(), city, company, position: j.target.pos }
+            DestinationSave {
+                name: company.clone().unwrap_or_default(),
+                city,
+                company,
+                position: j.target.pos,
+            }
         }),
     })
 }
@@ -359,9 +419,15 @@ pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
 /// Reads and validates a saved state file (supports v1 and v2).
 pub fn load_file(path: &Path) -> Result<SaveState> {
     let bytes = std::fs::read(path).with_context(|| format!("read save {}", path.display()))?;
-    let s: SaveState = serde_json::from_slice(&bytes).with_context(|| format!("parse save {}", path.display()))?;
+    let s: SaveState =
+        serde_json::from_slice(&bytes).with_context(|| format!("parse save {}", path.display()))?;
     if s.version != 1 && s.version != SAVE_VERSION {
-        bail!("save {}: unsupported version {} (want 1 or {})", path.display(), s.version, SAVE_VERSION);
+        bail!(
+            "save {}: unsupported version {} (want 1 or {})",
+            path.display(),
+            s.version,
+            SAVE_VERSION
+        );
     }
     if !s.truck.position.iter().all(|v| v.is_finite()) {
         bail!("save {}: invalid truck position", path.display());
@@ -380,7 +446,8 @@ pub fn write_atomic(path: &Path, state: &SaveState) -> Result<()> {
     if path.exists() {
         let _ = std::fs::remove_file(path);
     }
-    std::fs::rename(&tmp, path).with_context(|| format!("rename {} -> {}", tmp.display(), path.display()))?;
+    std::fs::rename(&tmp, path)
+        .with_context(|| format!("rename {} -> {}", tmp.display(), path.display()))?;
     Ok(())
 }
 
@@ -424,10 +491,34 @@ mod tests {
             ..TrailerState::default()
         };
         let job = (
-            JobSave { city: "barstow".into(), seed: 0, offer: 9, stage: "driving".into(), driven_m: 312.0 },
-            DestinationSave { name: "American Lines".into(), city: Some("barstow".into()), company: Some("aml_rail_wrk".into()), position: [-95200.0, 23.0, 12100.0] },
+            JobSave {
+                city: "barstow".into(),
+                seed: 0,
+                offer: 9,
+                stage: "driving".into(),
+                driven_m: 312.0,
+            },
+            DestinationSave {
+                name: "American Lines".into(),
+                city: Some("barstow".into()),
+                company: Some("aml_rail_wrk".into()),
+                position: [-95200.0, 23.0, 12100.0],
+            },
         );
-        let s1 = snapshot("usa", "kenworth.w900", &cur, &resume, 421.5, Some((12_000.0, &ts, false)), Some(18.5), 0.1, true, true, "rain", Some(job));
+        let s1 = snapshot(
+            "usa",
+            "kenworth.w900",
+            &cur,
+            &resume,
+            421.5,
+            Some((12_000.0, &ts, false)),
+            Some(18.5),
+            0.1,
+            true,
+            true,
+            "rain",
+            Some(job),
+        );
         write_atomic(&p, &s1).unwrap();
         let s2 = load_file(&p).unwrap();
         assert_eq!(s1, s2);
@@ -441,8 +532,25 @@ mod tests {
         assert!((r2.steer + 0.18).abs() < 1e-4);
 
         // Overwrite atomically with coupled trailer, no job, stalled engine, and no clock.
-        let stalled = ResumeState { range: Range::Reverse, stalled: true, ..resume };
-        let s3 = snapshot("usa", "kenworth.w900", &cur, &stalled, 500.0, Some((0.0, &ts, true)), None, 0.1, false, false, "clear", None);
+        let stalled = ResumeState {
+            range: Range::Reverse,
+            stalled: true,
+            ..resume
+        };
+        let s3 = snapshot(
+            "usa",
+            "kenworth.w900",
+            &cur,
+            &stalled,
+            500.0,
+            Some((0.0, &ts, true)),
+            None,
+            0.1,
+            false,
+            false,
+            "clear",
+            None,
+        );
         write_atomic(&p, &s3).unwrap();
         let s4 = load_file(&p).unwrap();
         assert_eq!(s3, s4);
@@ -489,7 +597,20 @@ mod tests {
 
         let bad_ver = temp_path("badver");
         let cur = TruckState::default();
-        let mut s = snapshot("usa", "kenworth.w900", &cur, &ResumeState::default(), 0.0, None, None, 0.1, false, false, "clear", None);
+        let mut s = snapshot(
+            "usa",
+            "kenworth.w900",
+            &cur,
+            &ResumeState::default(),
+            0.0,
+            None,
+            None,
+            0.1,
+            false,
+            false,
+            "clear",
+            None,
+        );
         s.version = 99;
         write_atomic(&bad_ver, &s).unwrap();
         assert!(load_file(&bad_ver).is_err());

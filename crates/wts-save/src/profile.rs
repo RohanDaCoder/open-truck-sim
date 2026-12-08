@@ -31,7 +31,10 @@ fn read(p: &Path) -> Result<container::Decoded, Error> {
 /// Unescapes a quoted text string (`"..."`, `\"`, `\`, `\xNN`).
 pub fn unquote(s: &str) -> String {
     let s = s.trim();
-    let s = s.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(s);
+    let s = s
+        .strip_prefix('"')
+        .and_then(|x| x.strip_suffix('"'))
+        .unwrap_or(s);
     let mut out = Vec::with_capacity(s.len());
     let b = s.as_bytes();
     let mut i = 0;
@@ -84,14 +87,20 @@ impl Profile {
         let p = dir.join("profile.sii");
         let d = read(&p)?;
         let t = TextDoc::parse(&String::from_utf8_lossy(&d.bytes));
-        let u = t.unit("user_profile").ok_or(Error::Missing(p.clone(), "user_profile"))?;
+        let u = t
+            .unit("user_profile")
+            .ok_or(Error::Missing(p.clone(), "user_profile"))?;
         let get = |k| u.get(k).unwrap_or("");
         let map_path = unquote(get("map_path"));
         Ok(Profile {
             dir: dir.into(),
             name: unquote(get("profile_name")),
             company_name: unquote(get("company_name")),
-            map: if map_path.contains("usa") { "usa".into() } else { "europe".into() },
+            map: if map_path.contains("usa") {
+                "usa".into()
+            } else {
+                "europe".into()
+            },
             brand: get("brand").into(),
             experience: get("cached_experience").parse().unwrap_or(0),
             distance_km: get("cached_distance").parse().unwrap_or(0),
@@ -100,15 +109,22 @@ impl Profile {
 
     /// Every profile folder under `<home>/profiles`.
     pub fn list(profiles: &Path) -> Vec<Profile> {
-        let Ok(rd) = std::fs::read_dir(profiles) else { return vec![] };
-        let mut v: Vec<Profile> = rd.flatten().filter_map(|e| Profile::open(&e.path()).ok()).collect();
+        let Ok(rd) = std::fs::read_dir(profiles) else {
+            return vec![];
+        };
+        let mut v: Vec<Profile> = rd
+            .flatten()
+            .filter_map(|e| Profile::open(&e.path()).ok())
+            .collect();
         v.sort_by(|a, b| a.name.cmp(&b.name));
         v
     }
 
     /// Save slots, newest first.
     pub fn saves(&self) -> Vec<SaveSlot> {
-        let Ok(rd) = std::fs::read_dir(self.dir.join("save")) else { return vec![] };
+        let Ok(rd) = std::fs::read_dir(self.dir.join("save")) else {
+            return vec![];
+        };
         let mut v: Vec<SaveSlot> = rd
             .flatten()
             .filter_map(|e| {
@@ -134,21 +150,37 @@ impl Profile {
         if !d.bytes.starts_with(b"BSII") {
             return Err(Error::NotBinary(p));
         }
-        Ok(GameSave::new(Document::parse(&d.bytes).map_err(|e| Error::Bsii(p, e))?))
+        Ok(GameSave::new(
+            Document::parse(&d.bytes).map_err(|e| Error::Bsii(p, e))?,
+        ))
     }
 
     /// Writes `game` into `slot` (plain BSII) with an `info.sii` named `name`. Reuses the
     /// slot's existing `info.sii` (dependencies list) when there is one, else `template`'s.
-    pub fn write_game(&self, slot: &str, template: &str, game: &GameSave, name: &str, now_unix: u64) -> Result<(), Error> {
+    pub fn write_game(
+        &self,
+        slot: &str,
+        template: &str,
+        game: &GameSave,
+        name: &str,
+        now_unix: u64,
+    ) -> Result<(), Error> {
         let dir = self.dir.join("save").join(slot);
         std::fs::create_dir_all(&dir).map_err(|e| Error::Io(dir.clone(), e))?;
-        let src = [dir.join("info.sii"), self.dir.join("save").join(template).join("info.sii")]
-            .into_iter()
-            .find(|p| p.is_file())
-            .ok_or(Error::Missing(dir.join("info.sii"), "info.sii template"))?;
+        let src = [
+            dir.join("info.sii"),
+            self.dir.join("save").join(template).join("info.sii"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or(Error::Missing(dir.join("info.sii"), "info.sii template"))?;
         let d = read(&src)?;
         let mut info = TextDoc::parse(&String::from_utf8_lossy(&d.bytes));
-        let ui = info.units.iter().position(|u| u.kind == "save_container").ok_or(Error::Missing(src.clone(), "save_container"))?;
+        let ui = info
+            .units
+            .iter()
+            .position(|u| u.kind == "save_container")
+            .ok_or(Error::Missing(src.clone(), "save_container"))?;
         let game_time = game.summary().map(|s| s.game_time_min).unwrap_or(0);
         info.set(ui, "name", &crate::text::quote_str(name));
         info.set(ui, "time", &game_time.to_string());

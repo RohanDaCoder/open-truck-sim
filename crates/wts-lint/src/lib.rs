@@ -28,12 +28,21 @@ pub struct Violation {
 
 impl fmt::Display for Violation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}: [{}] {}", self.path, self.line, self.rule, self.message)
+        write!(
+            f,
+            "{}:{}: [{}] {}",
+            self.path, self.line, self.rule, self.message
+        )
     }
 }
 
 fn v(rule: &'static str, path: &str, line: usize, message: impl Into<String>) -> Violation {
-    Violation { rule, path: path.to_string(), line, message: message.into() }
+    Violation {
+        rule,
+        path: path.to_string(),
+        line,
+        message: message.into(),
+    }
 }
 
 /// Files that make up the root instructions every agent loads.
@@ -55,8 +64,8 @@ const PYTHON_EXT: [&str; 4] = ["py", "pyw", "pyc", "ipynb"];
 
 /// SCS game file extensions (same list as `.gitignore`, which `git add -f` can bypass).
 const SCS_EXT: [&str; 25] = [
-    "scs", "sii", "sui", "mbd", "base", "aux", "snd", "data", "desc", "layer", "sbd", "ppd", "pmg", "pmd", "pma",
-    "pmc", "pmp", "tobj", "dds", "mat", "bank", "fev", "fsb", "soundref", "font",
+    "scs", "sii", "sui", "mbd", "base", "aux", "snd", "data", "desc", "layer", "sbd", "ppd", "pmg",
+    "pmd", "pma", "pmc", "pmp", "tobj", "dds", "mat", "bank", "fev", "fsb", "soundref", "font",
 ];
 
 /// Decompiler databases and exports (Ghidra, IDA): they stay in the RE folder outside the repo.
@@ -66,7 +75,18 @@ const RE_EXT: [&str; 7] = ["gzf", "gpr", "rep", "idb", "i64", "til", "nam"];
 pub fn is_binary(path: &str) -> bool {
     matches!(
         ext(path).as_str(),
-        "gz" | "png" | "jpg" | "jpeg" | "ico" | "ttf" | "otf" | "setup" | "spv" | "zst" | "bin" | "wav" | "ogg"
+        "gz" | "png"
+            | "jpg"
+            | "jpeg"
+            | "ico"
+            | "ttf"
+            | "otf"
+            | "setup"
+            | "spv"
+            | "zst"
+            | "bin"
+            | "wav"
+            | "ogg"
     )
 }
 
@@ -75,7 +95,12 @@ pub fn check_path(path: &str) -> Vec<Violation> {
     let mut out = Vec::new();
     let e = ext(path);
     if PYTHON_EXT.contains(&e.as_str()) {
-        out.push(v("rust-only", path, 0, "Python file in the repo: every tool here is Rust (AGENTS.md). Port it to a Rust bin."));
+        out.push(v(
+            "rust-only",
+            path,
+            0,
+            "Python file in the repo: every tool here is Rust (AGENTS.md). Port it to a Rust bin.",
+        ));
     }
     if SCS_EXT.contains(&e.as_str()) {
         out.push(v(
@@ -86,15 +111,26 @@ pub fn check_path(path: &str) -> Vec<Violation> {
         ));
     }
     let lower = path.to_ascii_lowercase();
-    if RE_EXT.contains(&e.as_str()) || lower.split('/').any(|c| c.contains("decomp") || c == "wts-re") {
-        out.push(v("clean-room-files", path, 0, "decompiler output or notes: these live in A:/dev/wts-re, outside the repo."));
+    if RE_EXT.contains(&e.as_str())
+        || lower
+            .split('/')
+            .any(|c| c.contains("decomp") || c == "wts-re")
+    {
+        out.push(v(
+            "clean-room-files",
+            path,
+            0,
+            "decompiler output or notes: these live in A:/dev/wts-re, outside the repo.",
+        ));
     }
     out
 }
 
 fn is_script(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
-    name == "justfile" || name == "build.rs" || matches!(ext(path).as_str(), "sh" | "ps1" | "bat" | "cmd" | "nu")
+    name == "justfile"
+        || name == "build.rs"
+        || matches!(ext(path).as_str(), "sh" | "ps1" | "bat" | "cmd" | "nu")
 }
 
 /// `rust-only`: a script, build file or Rust `Command` that runs Python.
@@ -112,20 +148,39 @@ pub fn check_python_calls(path: &str, text: &str) -> Vec<Violation> {
         }
         let hit = if rust {
             // Only a spawned process: a tool that looks for Python in transcripts may name it.
-            l.contains("command::new(") && ["\"python\"", "\"python3\"", "\"python.exe\"", "\"py\"", "\"pip\""].iter().any(|s| l.contains(s))
+            l.contains("command::new(")
+                && [
+                    "\"python\"",
+                    "\"python3\"",
+                    "\"python.exe\"",
+                    "\"py\"",
+                    "\"pip\"",
+                ]
+                .iter()
+                .any(|s| l.contains(s))
         } else {
-            words(&l).any(|w| matches!(w, "python" | "python3" | "python.exe" | "pip" | "pip3" | "pipx"))
-                || l.contains("py -3")
+            words(&l).any(|w| {
+                matches!(
+                    w,
+                    "python" | "python3" | "python.exe" | "pip" | "pip3" | "pipx"
+                )
+            }) || l.contains("py -3")
         };
         if hit {
-            out.push(v("rust-only", path, i + 1, "runs Python: every tool here is Rust (AGENTS.md). Write it as a Rust bin."));
+            out.push(v(
+                "rust-only",
+                path,
+                i + 1,
+                "runs Python: every tool here is Rust (AGENTS.md). Write it as a Rust bin.",
+            ));
         }
     }
     out
 }
 
 fn words(l: &str) -> impl Iterator<Item = &str> {
-    l.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')).filter(|w| !w.is_empty())
+    l.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-'))
+        .filter(|w| !w.is_empty())
 }
 
 /// `user-path`: a user-profile path. The repo is public.
@@ -135,7 +190,12 @@ pub fn check_user_paths(path: &str, text: &str) -> Vec<Violation> {
         let l = line.to_ascii_lowercase().replace('\\', "/");
         let l = l.replace("//", "/");
         if l.contains("c:/users/") || l.contains("/c/users/") {
-            out.push(v("user-path", path, i + 1, "user-profile path in a public repo: use a repo-relative path or A:/dev/..."));
+            out.push(v(
+                "user-path",
+                path,
+                i + 1,
+                "user-profile path in a public repo: use a repo-relative path or A:/dev/...",
+            ));
         }
     }
     out
@@ -161,10 +221,14 @@ pub fn check_addresses(path: &str, text: &str) -> Vec<Violation> {
         while k < b.len() && !found {
             let word_start = k == 0 || !(b[k - 1].is_ascii_alphanumeric() || b[k - 1] == b'_');
             let mut start = None;
-            if word_start && b[k] == b'0' && b.get(k + 1).is_some_and(|c| *c == b'x' || *c == b'X') {
+            if word_start && b[k] == b'0' && b.get(k + 1).is_some_and(|c| *c == b'x' || *c == b'X')
+            {
                 start = Some(k + 2);
             } else if word_start {
-                for p in ["FUN_", "DAT_", "LAB_", "sub_", "PTR_", "off_", "unk_", "loc_", "byte_", "dword_", "qword_"] {
+                for p in [
+                    "FUN_", "DAT_", "LAB_", "sub_", "PTR_", "off_", "unk_", "loc_", "byte_",
+                    "dword_", "qword_",
+                ] {
                     if b[k..].starts_with(p.as_bytes()) {
                         start = Some(k + p.len());
                     }
@@ -198,11 +262,16 @@ pub fn check_addresses(path: &str, text: &str) -> Vec<Violation> {
 
 /// `parser-source`: a reader in `crates/wts-formats/src` must cite its public source.
 pub fn check_parser_source(path: &str, text: &str) -> Vec<Violation> {
-    let Some(name) = path.strip_prefix("crates/wts-formats/src/") else { return Vec::new() };
+    let Some(name) = path.strip_prefix("crates/wts-formats/src/") else {
+        return Vec::new();
+    };
     if ext(path) != "rs" || matches!(name, "lib.rs" | "stock.rs") {
         return Vec::new();
     }
-    let cites = text.lines().take_while(|l| l.starts_with("//!") || l.trim().is_empty()).any(|l| l.starts_with("//!") && l.to_ascii_lowercase().contains("source"));
+    let cites = text
+        .lines()
+        .take_while(|l| l.starts_with("//!") || l.trim().is_empty())
+        .any(|l| l.starts_with("//!") && l.to_ascii_lowercase().contains("source"));
     if cites {
         Vec::new()
     } else {
@@ -218,7 +287,9 @@ pub fn check_parser_source(path: &str, text: &str) -> Vec<Violation> {
 /// `native-cpu`: CPU-tuned builds are opt-in, never set in a checked-in config.
 pub fn check_native_cpu(path: &str, text: &str) -> Vec<Violation> {
     let name = path.rsplit('/').next().unwrap_or(path);
-    let config = name == "Cargo.toml" || (path.contains(".cargo/") && ext(path) == "toml") || name == "rust-toolchain.toml";
+    let config = name == "Cargo.toml"
+        || (path.contains(".cargo/") && ext(path) == "toml")
+        || name == "rust-toolchain.toml";
     if !config {
         return Vec::new();
     }
@@ -239,18 +310,34 @@ pub fn check_doc_links(path: &str, text: &str, exists: &dyn Fn(&str) -> bool) ->
             refs.push(rest.trim());
         }
         for r in refs {
-            let r = r.split(['#', ' ']).next().unwrap_or("").trim_end_matches(['/', ':', '.', ',']);
-            let repo_path = ["docs/", "crates/", "bench/", "tools/"].iter().any(|p| r.starts_with(p)) || (r.ends_with(".md") && !r.contains('/'));
+            let r = r
+                .split(['#', ' '])
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(['/', ':', '.', ',']);
+            let repo_path = ["docs/", "crates/", "bench/", "tools/"]
+                .iter()
+                .any(|p| r.starts_with(p))
+                || (r.ends_with(".md") && !r.contains('/'));
             if !repo_path || r.contains(['<', '>', '*', '{', '$', '\\']) {
                 continue;
             }
             // `crates/rw-runner/...` of another repo (Roadwright): only crates this repo has are checked.
             let top: Vec<&str> = r.splitn(3, '/').collect();
-            if matches!(top[0], "crates" | "tools") && top.len() > 1 && !exists(&format!("{}/{}", top[0], top[1])) && r.contains('.') {
+            if matches!(top[0], "crates" | "tools")
+                && top.len() > 1
+                && !exists(&format!("{}/{}", top[0], top[1]))
+                && r.contains('.')
+            {
                 continue;
             }
             if !exists(r) {
-                out.push(v("doc-link", path, i + 1, format!("`{r}` does not exist: fix the path or drop the line.")));
+                out.push(v(
+                    "doc-link",
+                    path,
+                    i + 1,
+                    format!("`{r}` does not exist: fix the path or drop the line."),
+                ));
             }
         }
     }
@@ -295,7 +382,11 @@ pub fn check_file(path: &str, text: &str, exists: &dyn Fn(&str) -> bool) -> Vec<
 /// Reads `pub const BUILDER_VERSION: u32 = N;` out of the text of sector.rs.
 pub fn parse_builder_version(text: &str) -> Option<u32> {
     let rest = text.split("pub const BUILDER_VERSION: u32 =").nth(1)?;
-    rest.trim_start().split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+    rest.trim_start()
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
 }
 
 /// The landing gate for the cook-cache version. `base` is the value before the branch's own newest
@@ -304,7 +395,10 @@ pub fn parse_builder_version(text: &str) -> Option<u32> {
 /// a new version and caches would go stale. Returns the failure message, if any.
 pub fn check_builder_version(base: u32, branch: u32, main: u32) -> Option<String> {
     (branch != base && branch <= main).then(|| {
-        format!("BUILDER_VERSION collision: main is already at {main}; set {}", main + 1)
+        format!(
+            "BUILDER_VERSION collision: main is already at {main}; set {}",
+            main + 1
+        )
     })
 }
 
@@ -324,19 +418,34 @@ mod tests {
         let got = check_python_calls("justfile", j);
         assert_eq!((got.len(), got[0].line), (1, 2));
         assert!(got[0].to_string().starts_with("justfile:2: [rust-only]"));
-        assert_eq!(check_python_calls("crates/x/build.rs", "Command::new(\"python\")").len(), 1);
+        assert_eq!(
+            check_python_calls("crates/x/build.rs", "Command::new(\"python\")").len(),
+            1
+        );
         assert!(check_python_calls("crates/x/src/a.rs", "// python is not used here").is_empty());
-        assert!(check_python_calls("tools/x/src/main.rs", "matches!(w, \"python\" | \"pip\")").is_empty());
+        assert!(
+            check_python_calls("tools/x/src/main.rs", "matches!(w, \"python\" | \"pip\")")
+                .is_empty()
+        );
         assert!(check_python_calls("docs/a.md", "python3 x.py").is_empty());
         assert!(check_python_calls("justfile", "cargo run -p pythonic-name").is_empty());
     }
 
     #[test]
     fn scs_and_decompiler_files_fail() {
-        assert_eq!(rules(&check_path("crates/wts-formats/tests/truck.pmg")), ["clean-room-files"]);
-        assert_eq!(rules(&check_path("bench/def/city.SII")), ["clean-room-files"]);
+        assert_eq!(
+            rules(&check_path("crates/wts-formats/tests/truck.pmg")),
+            ["clean-room-files"]
+        );
+        assert_eq!(
+            rules(&check_path("bench/def/city.SII")),
+            ["clean-room-files"]
+        );
         assert_eq!(rules(&check_path("re/amtrucks.gzf")), ["clean-room-files"]);
-        assert_eq!(rules(&check_path("docs/decomp/notes.md")), ["clean-room-files"]);
+        assert_eq!(
+            rules(&check_path("docs/decomp/notes.md")),
+            ["clean-room-files"]
+        );
         assert!(check_path("crates/wts-formats/src/model.rs").is_empty());
         assert!(check_path("docs/formats/models.md").is_empty());
         assert!(check_path(".gitignore").is_empty());
@@ -347,7 +456,11 @@ mod tests {
         let t = "ok 0x20\nbad 0x1401a2b3c here\nlabel FUN_14012abcd\nlong 0x000000014012abcd\nhash 0x14abcdef12345678\nsmall 0x14000\n";
         let got = check_addresses("docs/a.md", t);
         assert_eq!(got.iter().map(|v| v.line).collect::<Vec<_>>(), [2, 3, 4]);
-        assert!(got[0].to_string().contains("docs/a.md:2: [clean-room-address]"));
+        assert!(
+            got[0]
+                .to_string()
+                .contains("docs/a.md:2: [clean-room-address]")
+        );
         assert!(check_addresses("a.rs", "let x = myFUN_140001234;").is_empty());
     }
 
@@ -355,7 +468,10 @@ mod tests {
     fn user_paths_fail() {
         // Built at run time so the landing gate's name and path scan does not see a literal one.
         let (drive, users) = ("C:", ["Us", "ers"].concat());
-        let t = format!("ok A:/dev\nbad {drive}\\{users}\\someone\\x\nbad c:/{}/x\n", users.to_lowercase());
+        let t = format!(
+            "ok A:/dev\nbad {drive}\\{users}\\someone\\x\nbad c:/{}/x\n",
+            users.to_lowercase()
+        );
         let got = check_user_paths("AGENTS.md", &t);
         assert_eq!(got.iter().map(|v| v.line).collect::<Vec<_>>(), [2, 3]);
         assert!(check_user_paths("a.md", &format!("{drive}\\\\{users}\\\\x")).len() == 1);
@@ -365,7 +481,10 @@ mod tests {
     fn parser_without_source_fails() {
         let bad = "//! Reads the thing.\n\nuse x;\n";
         let good = "//! Reads the thing.\n//!\n//! Source (public): SCS modding wiki.\n\nuse x;\n";
-        assert_eq!(rules(&check_parser_source("crates/wts-formats/src/thing.rs", bad)), ["parser-source"]);
+        assert_eq!(
+            rules(&check_parser_source("crates/wts-formats/src/thing.rs", bad)),
+            ["parser-source"]
+        );
         assert!(check_parser_source("crates/wts-formats/src/thing.rs", good).is_empty());
         assert!(check_parser_source("crates/wts-formats/src/lib.rs", bad).is_empty());
         assert!(check_parser_source("crates/wts-app/src/thing.rs", bad).is_empty());
@@ -374,9 +493,16 @@ mod tests {
     #[test]
     fn native_cpu_in_config_fails() {
         let t = "[build]\nrustflags = [\"-C\", \"target-cpu = native\"]\n";
-        assert_eq!(check_native_cpu(".cargo/config.toml", t).len(), 1, "spaces are ignored");
+        assert_eq!(
+            check_native_cpu(".cargo/config.toml", t).len(),
+            1,
+            "spaces are ignored"
+        );
         let t = "[build]\nrustflags = [\"-Ctarget-cpu=native\"]\n";
-        assert_eq!(rules(&check_native_cpu(".cargo/config.toml", t)), ["native-cpu"]);
+        assert_eq!(
+            rules(&check_native_cpu(".cargo/config.toml", t)),
+            ["native-cpu"]
+        );
         assert!(check_native_cpu("docs/a.md", t).is_empty());
     }
 
@@ -386,8 +512,14 @@ mod tests {
         let t = "Read `docs/goal.md` first.\nSee `docs/gone.md` and `crates/wts-lint/`.\n@AGENTS.md\n`docs/<name>.md` is a placeholder\nRoadwright `crates/rw-runner/README.md`\nOurs `crates/wts-lint/src/gone.rs`\n";
         let got = check_doc_links("AGENTS.md", t, &exists);
         assert_eq!(got.iter().map(|v| v.line).collect::<Vec<_>>(), [2, 6]);
-        assert_eq!(got[0].to_string(), "AGENTS.md:2: [doc-link] `docs/gone.md` does not exist: fix the path or drop the line.");
-        assert_eq!(check_doc_links("CLAUDE.md", "@MISSING.md\n", &exists).len(), 1);
+        assert_eq!(
+            got[0].to_string(),
+            "AGENTS.md:2: [doc-link] `docs/gone.md` does not exist: fix the path or drop the line."
+        );
+        assert_eq!(
+            check_doc_links("CLAUDE.md", "@MISSING.md\n", &exists).len(),
+            1
+        );
     }
 
     #[test]
@@ -402,7 +534,10 @@ mod tests {
     fn builder_version_collision() {
         let src = "x\npub const BUILDER_VERSION: u32 = 53;\n";
         assert_eq!(parse_builder_version(src), Some(53));
-        assert_eq!(check_builder_version(52, 53, 53).unwrap(), "BUILDER_VERSION collision: main is already at 53; set 54");
+        assert_eq!(
+            check_builder_version(52, 53, 53).unwrap(),
+            "BUILDER_VERSION collision: main is already at 53; set 54"
+        );
         assert!(check_builder_version(52, 53, 52).is_none());
         assert!(check_builder_version(52, 54, 53).is_none());
         assert!(check_builder_version(53, 53, 55).is_none());

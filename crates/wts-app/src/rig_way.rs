@@ -55,19 +55,29 @@ impl Room {
                         if x < 0 || z < 0 || x >= n || z >= n {
                             continue;
                         }
-                        let e = ((dx.abs() as f64 - 0.5).max(0.0)).hypot((dz.abs() as f64 - 0.5).max(0.0)) * g.step;
+                        let e = ((dx.abs() as f64 - 0.5).max(0.0))
+                            .hypot((dz.abs() as f64 - 0.5).max(0.0))
+                            * g.step;
                         let c = &mut d[(z * n + x) as usize];
                         *c = c.min(e as f32);
                     }
                 }
             }
         }
-        Room { origin: g.origin_xz, step: g.step, n: g.n, d }
+        Room {
+            origin: g.origin_xz,
+            step: g.step,
+            n: g.n,
+            d,
+        }
     }
 
     /// Metres to the nearest blocked cell; none off the grid.
     pub fn at(&self, p: [f64; 2]) -> f64 {
-        let (x, z) = (((p[0] - self.origin[0]) / self.step).floor(), ((p[1] - self.origin[1]) / self.step).floor());
+        let (x, z) = (
+            ((p[0] - self.origin[0]) / self.step).floor(),
+            ((p[1] - self.origin[1]) / self.step).floor(),
+        );
         if x < 0.0 || z < 0.0 || x as usize >= self.n || z as usize >= self.n {
             return 0.0;
         }
@@ -106,7 +116,13 @@ struct Node {
 /// The way forwards from `from` until `goal` holds for the rig's pose, as the rear axles' places every 2 m
 /// (the first is where they stand), or why there is none. `toward` is where the search heads first (a point
 /// on the lane's axis). Ground within 1.5 m of where the trailer stands at the start does not count for it.
-pub fn plan(g: &YardGrid, rig: Rig, from: Pose, toward: [f64; 2], goal: &dyn Fn(&Room, Pose) -> bool) -> Result<Vec<[f64; 2]>, String> {
+pub fn plan(
+    g: &YardGrid,
+    rig: Rig,
+    from: Pose,
+    toward: [f64; 2],
+    goal: &dyn Fn(&Room, Pose) -> bool,
+) -> Result<Vec<[f64; 2]>, String> {
     let room = Room::new(g, 4.0);
     let (me, f, tail) = from;
     let q0 = [me[0] - f[0] * rig.rear, me[1] - f[1] * rig.rear];
@@ -118,7 +134,10 @@ pub fn plan(g: &YardGrid, rig: Rig, from: Pose, toward: [f64; 2], goal: &dyn Fn(
         (s[0] - q0[0] - sx * k).hypot(s[1] - q0[1] - sz * k) < 1.5
     };
     // Nor does ground within 1 m of where the truck stands: a rig the yard driver left against a post moves off it.
-    let nose0 = [q0[0] + f[0] * (rig.rear + rig.front), q0[1] + f[1] * (rig.rear + rig.front)];
+    let nose0 = [
+        q0[0] + f[0] * (rig.rear + rig.front),
+        q0[1] + f[1] * (rig.rear + rig.front),
+    ];
     let truck_start = |s: [f64; 2]| {
         let (sx, sz) = (nose0[0] - q0[0], nose0[1] - q0[1]);
         let l2 = (sx * sx + sz * sz).max(1e-6);
@@ -136,20 +155,27 @@ pub fn plan(g: &YardGrid, rig: Rig, from: Pose, toward: [f64; 2], goal: &dyn Fn(
         }
         let n = len.ceil() as usize;
         (0..=n).all(|k| {
-            let s = [q[0] + (t[0] - q[0]) * k as f64 / n as f64, q[1] + (t[1] - q[1]) * k as f64 / n as f64];
+            let s = [
+                q[0] + (t[0] - q[0]) * k as f64 / n as f64,
+                q[1] + (t[1] - q[1]) * k as f64 / n as f64,
+            ];
             at_start(s) || room.at(s) >= rig.trailer_clear
         })
     };
     let width = (g.n as f64 * g.step / CELL).ceil() as usize;
     let hitch_max = rig.hitch_cos.acos();
     let key = |q: [f64; 2], h: [f64; 2], t: [f64; 2]| {
-        let (x, z) = (((q[0] - g.origin_xz[0]) / CELL).floor(), ((q[1] - g.origin_xz[1]) / CELL).floor());
+        let (x, z) = (
+            ((q[0] - g.origin_xz[0]) / CELL).floor(),
+            ((q[1] - g.origin_xz[1]) / CELL).floor(),
+        );
         (x >= 0.0 && z >= 0.0 && (x as usize) < width && (z as usize) < width).then(|| {
             let a = h[0].atan2(h[1]).rem_euclid(TAU);
             let hd = (a / TAU * HEADINGS as f64).floor() as usize % HEADINGS;
             let (bx, bz) = (q[0] - t[0], q[1] - t[1]);
             let hitch = (h[0] * bz - h[1] * bx).atan2(h[0] * bx + h[1] * bz);
-            let hb = (((hitch + hitch_max) / (2.0 * hitch_max)).clamp(0.0, 0.999) * HITCHES as f64) as usize;
+            let hb = (((hitch + hitch_max) / (2.0 * hitch_max)).clamp(0.0, 0.999) * HITCHES as f64)
+                as usize;
             ((z as usize * width + x as usize) * HEADINGS + hd) * HITCHES + hb
         })
     };
@@ -159,7 +185,14 @@ pub fn plan(g: &YardGrid, rig: Rig, from: Pose, toward: [f64; 2], goal: &dyn Fn(
         (p[0] - toward[0]).hypot(p[1] - toward[1])
     };
     let mut best = vec![f32::MAX; width * width * HEADINGS * HITCHES];
-    let mut nodes = vec![Node { q: q0, h: f, t: tail, steer: 0, prev: u32::MAX, cost: 0.0 }];
+    let mut nodes = vec![Node {
+        q: q0,
+        h: f,
+        t: tail,
+        steer: 0,
+        prev: u32::MAX,
+        cost: 0.0,
+    }];
     let mut heap = BinaryHeap::new();
     heap.push((Reverse((left(q0, f) * 100.0) as u64), 0u32));
     let lock = rig.max_steer * 0.9;
@@ -193,7 +226,10 @@ pub fn plan(g: &YardGrid, rig: Rig, from: Pose, toward: [f64; 2], goal: &dyn Fn(
                 let was = h[0] * (q[0] - t[0]) + h[1] * (q[1] - t[1]);
                 // As `pursuit_path`: the truck turns about its rear axles, the trailer about its tandem.
                 h = [h[0] * cos - h[1] * sin, h[1] * cos + h[0] * sin];
-                let b = [q[0] + (t[0] - q[0]) / len * pivot, q[1] + (t[1] - q[1]) / len * pivot];
+                let b = [
+                    q[0] + (t[0] - q[0]) / len * pivot,
+                    q[1] + (t[1] - q[1]) / len * pivot,
+                ];
                 q = [q[0] + h[0] * SUB, q[1] + h[1] * SUB];
                 let (bx, bz) = (b[0] - q[0], b[1] - q[1]);
                 let bl = bx.hypot(bz).max(1e-6);
@@ -204,26 +240,58 @@ pub fn plan(g: &YardGrid, rig: Rig, from: Pose, toward: [f64; 2], goal: &dyn Fn(
                 }
             }
             let Some(k) = key(q, h, t) else { continue };
-            let g = cost + (SUB * SUBS as f64 + if s != steer { 0.4 } else { 0.0 } + 0.1 * f64::from(s.abs())) as f32;
+            let g = cost
+                + (SUB * SUBS as f64
+                    + if s != steer { 0.4 } else { 0.0 }
+                    + 0.1 * f64::from(s.abs())) as f32;
             if g < best[k] {
                 best[k] = g;
-                nodes.push(Node { q, h, t, steer: s, prev: i, cost: g });
-                heap.push((Reverse(((f64::from(g) + 1.3 * left(q, h)) * 100.0) as u64), (nodes.len() - 1) as u32));
+                nodes.push(Node {
+                    q,
+                    h,
+                    t,
+                    steer: s,
+                    prev: i,
+                    cost: g,
+                });
+                heap.push((
+                    Reverse(((f64::from(g) + 1.3 * left(q, h)) * 100.0) as u64),
+                    (nodes.len() - 1) as u32,
+                ));
             }
         }
     }
-    Err(format!("the search ran out after {} places{}", nodes.len(), if fits(q0, f, tail) { "" } else { " (the rig starts closer to something than the way may come)" }))
+    Err(format!(
+        "the search ran out after {} places{}",
+        nodes.len(),
+        if fits(q0, f, tail) {
+            ""
+        } else {
+            " (the rig starts closer to something than the way may come)"
+        }
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const RIG: Rig = Rig { rear: 3.5, front: 2.5, wb: 5.5, max_steer: 0.6, pivot: 9.0, truck_clear: 1.0, trailer_clear: 1.3, hitch_cos: 0.57 };
+    const RIG: Rig = Rig {
+        rear: 3.5,
+        front: 2.5,
+        wb: 5.5,
+        max_steer: 0.6,
+        pivot: 9.0,
+        truck_clear: 1.0,
+        trailer_clear: 1.3,
+        hitch_cos: 0.57,
+    };
 
     fn grid(blocked: impl Fn(f64, f64) -> bool) -> YardGrid {
         let n = 240;
-        let cells = (0..n * n).map(|i| blocked((i % n) as f64 * 0.5 + 0.25, (i / n) as f64 * 0.5 + 0.25)).collect();
+        let cells = (0..n * n)
+            .map(|i| blocked((i % n) as f64 * 0.5 + 0.25, (i / n) as f64 * 0.5 + 0.25))
+            .collect();
         YardGrid::new([0.0, 0.0], 0.5, n, cells)
     }
 
@@ -244,6 +312,15 @@ mod tests {
     fn finds_no_way_round_in_a_narrow_lane() {
         // Walls at x 33 and 47: 14 m between them, too narrow for the turn.
         let from = ([40.0, 60.0], [0.0, 1.0], [40.0, 60.0 - 3.5 - 12.0]);
-        assert!(plan(&grid(|x, _| !(33.0..47.0).contains(&x)), RIG, from, [40.0, 30.0], &turned_round).is_err());
+        assert!(
+            plan(
+                &grid(|x, _| !(33.0..47.0).contains(&x)),
+                RIG,
+                from,
+                [40.0, 30.0],
+                &turned_round
+            )
+            .is_err()
+        );
     }
 }

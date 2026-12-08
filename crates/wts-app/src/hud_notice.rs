@@ -38,11 +38,20 @@ pub struct Notices {
 }
 
 fn blend(a: [u8; 4], k: f32) -> [u8; 4] {
-    [a[0], a[1], a[2], (f32::from(a[3]) * k.clamp(0.0, 1.0)).round() as u8]
+    [
+        a[0],
+        a[1],
+        a[2],
+        (f32::from(a[3]) * k.clamp(0.0, 1.0)).round() as u8,
+    ]
 }
 
 fn step(v: f32, on: bool, dt: f32) -> f32 {
-    if on { (v + dt / FADE_IN).min(1.0) } else { (v - dt / FADE_OUT).max(0.0) }
+    if on {
+        (v + dt / FADE_IN).min(1.0)
+    } else {
+        (v - dt / FADE_OUT).max(0.0)
+    }
 }
 
 impl Notices {
@@ -78,10 +87,19 @@ impl Notices {
             let y = 40.0 * u;
             o.rect(x, y, ww, hh, blend(BG_DARK, self.centre));
             o.rect(x, y + hh - 4.0 * u, ww, 4.0 * u, blend(AMBER, self.centre));
-            for (i, line) in ["Engine off.", "Press E to start the engine."].iter().enumerate() {
+            for (i, line) in ["Engine off.", "Press E to start the engine."]
+                .iter()
+                .enumerate()
+            {
                 let face = if i == 0 { medium } else { small };
                 let tw = o.text_width(face, line);
-                o.text(face, x + (ww - tw) / 2.0, y + 8.0 * u + i as f32 * 26.0 * u, blend(TEXT, self.centre), line);
+                o.text(
+                    face,
+                    x + (ww - tw) / 2.0,
+                    y + 8.0 * u + i as f32 * 26.0 * u,
+                    blend(TEXT, self.centre),
+                    line,
+                );
             }
         }
         if self.tutorial > 0.0 {
@@ -91,15 +109,37 @@ impl Notices {
             o.rect(x, top, ww, 66.0 * u, blend(BG_MAIN, k));
             o.rect(x, top + 66.0 * u, ww, 114.0 * u, blend(BG_DARK, k));
             // The hint icon: a placeholder disc with an "i" (the real icon is a texture), amber as in the stock shot.
-            o.rect(27.0 * u, top + 15.0 * u, 36.0 * u, 36.0 * u, blend(AMBER, k));
+            o.rect(
+                27.0 * u,
+                top + 15.0 * u,
+                36.0 * u,
+                36.0 * u,
+                blend(AMBER, k),
+            );
             let iw = o.text_width(medium, "i");
-            o.text(medium, 27.0 * u + (36.0 * u - iw) / 2.0, top + 15.0 * u + 4.0 * u, blend(BG_MAIN, k), "i");
-            o.text(medium, 73.0 * u, top + 20.0 * u, blend(TEXT, k), "Start the ignition");
+            o.text(
+                medium,
+                27.0 * u + (36.0 * u - iw) / 2.0,
+                top + 15.0 * u + 4.0 * u,
+                blend(BG_MAIN, k),
+                "i",
+            );
+            o.text(
+                medium,
+                73.0 * u,
+                top + 20.0 * u,
+                blend(TEXT, k),
+                "Start the ignition",
+            );
             // Body: wrapped to 336 design units.
             let mut line = String::new();
             let mut y = top + 80.0 * u;
             for word in "Use E to start the ignition.".split(' ') {
-                let trial = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+                let trial = if line.is_empty() {
+                    word.to_string()
+                } else {
+                    format!("{line} {word}")
+                };
                 if o.text_width(small, &trial) > 336.0 * u && !line.is_empty() {
                     o.text(small, 27.0 * u, y, blend(TEXT, k), &line);
                     y += 22.0 * u;
@@ -110,8 +150,17 @@ impl Notices {
             }
             o.text(small, 27.0 * u, y, blend(TEXT, k), &line);
             // Progress bar on the seam: fills over the fade-out delay (direction is a placeholder).
-            let fill = self.done_for.map_or(0.0, |t| (t / LINGER) as f32).clamp(0.0, 1.0);
-            o.rect(x, top + 65.0 * u, ww * fill, 2.0 * u, blend([255, 255, 255, 255], k));
+            let fill = self
+                .done_for
+                .map_or(0.0, |t| (t / LINGER) as f32)
+                .clamp(0.0, 1.0);
+            o.rect(
+                x,
+                top + 65.0 * u,
+                ww * fill,
+                2.0 * u,
+                blend([255, 255, 255, 255], k),
+            );
         }
     }
 }

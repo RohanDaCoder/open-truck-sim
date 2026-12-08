@@ -15,10 +15,10 @@
 //! `WTS_FORCE_TRAIN=<x>,<z>` stands a consist at that spot whatever the area and the roll say, so stills can
 //! be compared; `WTS_TRAIN_DEBUG=1` prints what was chosen.
 
-use glam::{DVec3, Mat3, Vec3};
 use super::{Placer, Vehicle, chance};
 use crate::map::Loaded;
 use crate::rail::{Kind, RailLane, rail_lanes};
+use glam::{DVec3, Mat3, Vec3};
 
 /// `s_train_dp`: chance per area and at most one train alive per area.
 const DEPOT_FREQUENCY: f32 = 0.02;
@@ -89,7 +89,13 @@ fn track_to(lanes: &[RailLane], i: usize, s: f64, need: f64) -> Track {
         let before = lanes
             .iter()
             .enumerate()
-            .filter(|(k, l)| !used.contains(k) && l.points.last().is_some_and(|e| (*e - start).length() < JOIN_M) && l.points.len() >= 2)
+            .filter(|(k, l)| {
+                !used.contains(k)
+                    && l.points
+                        .last()
+                        .is_some_and(|e| (*e - start).length() < JOIN_M)
+                    && l.points.len() >= 2
+            })
             .map(|(k, l)| {
                 let n = l.points.len();
                 let d = (l.points[n - 1] - l.points[n - 2]).normalize_or_zero();
@@ -116,7 +122,11 @@ fn nearest(lanes: &[RailLane], x: f64, z: f64) -> Option<(usize, f64, f64)> {
             let (a, b) = (w[0], w[1]);
             let ab = b - a;
             let len2 = ab.x * ab.x + ab.z * ab.z;
-            let t = if len2 > 1e-9 { (((x - a.x) * ab.x + (z - a.z) * ab.z) / len2).clamp(0.0, 1.0) } else { 0.0 };
+            let t = if len2 > 1e-9 {
+                (((x - a.x) * ab.x + (z - a.z) * ab.z) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             let d = (a.x + ab.x * t - x).hypot(a.z + ab.z * t - z);
             if best.is_none_or(|b| d < b.2) {
                 best = Some((i, run + ab.length() * t, d));
@@ -131,10 +141,12 @@ fn nearest(lanes: &[RailLane], x: f64, z: f64) -> Option<(usize, f64, f64)> {
 /// else some condition whose parameters name an area tag, a leading `!` meaning none of the rest.
 fn car_allowed(v: &Vehicle, area: &[String]) -> bool {
     v.spawn_area.is_empty()
-        || v.spawn_area.iter().any(|params| match params.split_first() {
-            Some((first, rest)) if first == "!" => !rest.iter().any(|p| area.contains(p)),
-            _ => params.iter().any(|p| area.contains(p)),
-        })
+        || v.spawn_area
+            .iter()
+            .any(|params| match params.split_first() {
+                Some((first, rest)) if first == "!" => !rest.iter().any(|p| area.contains(p)),
+                _ => params.iter().any(|p| area.contains(p)),
+            })
 }
 
 /// Which rule makes a consist.
@@ -164,7 +176,11 @@ fn parse_chain(chain: &str) -> Vec<Group<'_>> {
                 Some((a, b)) => (a.parse().ok()?, b.parse().ok()?),
                 None => (n.parse().ok()?, n.parse().ok()?),
             };
-            Some(Group { name, lo, hi: hi.max(lo) })
+            Some(Group {
+                name,
+                lo,
+                hi: hi.max(lo),
+            })
         })
         .collect()
 }
@@ -172,20 +188,40 @@ fn parse_chain(chain: &str) -> Vec<Group<'_>> {
 impl Placer<'_> {
     /// The cars of a chain, front to back: for each group one design drawn at random from those that pass
     /// their area conditions, then a count in the group's range of that design.
-    fn chain_cars<'v>(&self, chain: &str, pool: &'v [Vehicle], cargo_pool: &'v [Vehicle], area: &[String], key: [f64; 3], salt: u64) -> Option<Vec<&'v Vehicle>> {
+    fn chain_cars<'v>(
+        &self,
+        chain: &str,
+        pool: &'v [Vehicle],
+        cargo_pool: &'v [Vehicle],
+        area: &[String],
+        key: [f64; 3],
+        salt: u64,
+    ) -> Option<Vec<&'v Vehicle>> {
         let mut out = Vec::new();
         for (gi, g) in parse_chain(chain).iter().enumerate() {
             let fit: Vec<&Vehicle> = if g.name == "train_cargo" {
-                cargo_pool.iter().filter(|v| !v.tags.last().is_some_and(|n| n.starts_with("train_car.cargo.rack")) && car_allowed(v, area)).collect()
+                cargo_pool
+                    .iter()
+                    .filter(|v| {
+                        !v.tags
+                            .last()
+                            .is_some_and(|n| n.starts_with("train_car.cargo.rack"))
+                            && car_allowed(v, area)
+                    })
+                    .collect()
             } else {
-                pool.iter().chain(cargo_pool).filter(|v| v.tags.last().is_some_and(|n| n == g.name) && car_allowed(v, area)).collect()
+                pool.iter()
+                    .chain(cargo_pool)
+                    .filter(|v| v.tags.last().is_some_and(|n| n == g.name) && car_allowed(v, area))
+                    .collect()
             };
             if fit.is_empty() {
                 return None;
             }
             let s = salt + 100 * gi as u64;
             let v = fit[(chance(key, s) * fit.len() as f32) as usize % fit.len()];
-            let n = g.lo + ((chance(key, s + 1) * (g.hi - g.lo + 1) as f32) as usize).min(g.hi - g.lo);
+            let n =
+                g.lo + ((chance(key, s + 1) * (g.hi - g.lo + 1) as f32) as usize).min(g.hi - g.lo);
             for _ in 0..n {
                 out.push(v);
             }
@@ -194,9 +230,20 @@ impl Placer<'_> {
     }
 
     /// Stands one consist, its locomotive's front at `s` meters along lane `i`, on the track behind.
-    fn stand_consist(&mut self, lanes: &[RailLane], i: usize, s: f64, area: &[String], key: [f64; 3], rule: Rule) {
+    fn stand_consist(
+        &mut self,
+        lanes: &[RailLane],
+        i: usize,
+        s: f64,
+        area: &[String],
+        key: [f64; 3],
+        rule: Rule,
+    ) {
         let loco_all = self.reg.vehicles(self.vfs, "train");
-        let locos: Vec<&Vehicle> = loco_all.iter().filter(|v| v.tags.iter().any(|t| t == "cargo")).collect();
+        let locos: Vec<&Vehicle> = loco_all
+            .iter()
+            .filter(|v| v.tags.iter().any(|t| t == "cargo"))
+            .collect();
         let car_all = self.reg.vehicles(self.vfs, "trailer_train");
         let cargo_all = self.reg.vehicles(self.vfs, "trailer_train_cargo");
         if locos.is_empty() {
@@ -207,18 +254,33 @@ impl Placer<'_> {
         match rule {
             Rule::Depot => {
                 // `depot 5-8` and `depot_short 2-3`: the group that has a car allowed here.
-                let groups: Vec<(&str, usize, usize)> = [("depot", 5, 8), ("depot_short", 2, 3)].into_iter().filter(|(tag, ..)| car_all.iter().any(|v| v.tags.iter().any(|t| t == tag) && car_allowed(v, area))).collect();
+                let groups: Vec<(&str, usize, usize)> = [("depot", 5, 8), ("depot_short", 2, 3)]
+                    .into_iter()
+                    .filter(|(tag, ..)| {
+                        car_all
+                            .iter()
+                            .any(|v| v.tags.iter().any(|t| t == tag) && car_allowed(v, area))
+                    })
+                    .collect();
                 if groups.is_empty() {
                     return self.count("train: no depot car allowed here");
                 }
-                let (tag, lo, hi) = groups[(chance(key, 11) * groups.len() as f32) as usize % groups.len()];
+                let (tag, lo, hi) =
+                    groups[(chance(key, 11) * groups.len() as f32) as usize % groups.len()];
                 let n = lo + ((chance(key, 12) * (hi - lo + 1) as f32) as usize).min(hi - lo);
-                let cars: Vec<&Vehicle> = car_all.iter().filter(|v| v.tags.iter().any(|t| t == tag) && car_allowed(v, area)).collect();
+                let cars: Vec<&Vehicle> = car_all
+                    .iter()
+                    .filter(|v| v.tags.iter().any(|t| t == tag) && car_allowed(v, area))
+                    .collect();
                 // One car design for the whole group.
                 let car = cars[(chance(key, 20) * cars.len() as f32) as usize % cars.len()];
                 for _ in 0..n {
                     units.push(car);
-                    if let Some(slave) = car.slave.as_deref().and_then(|name| car_all.iter().find(|v| v.tags.last().is_some_and(|t| t == name))) {
+                    if let Some(slave) = car.slave.as_deref().and_then(|name| {
+                        car_all
+                            .iter()
+                            .find(|v| v.tags.last().is_some_and(|t| t == name))
+                    }) {
                         units.push(slave);
                     }
                 }
@@ -230,7 +292,16 @@ impl Placer<'_> {
                     return self.count("train: locomotive has no chain");
                 }
                 let first = (chance(key, 14) * n as f32) as usize % n;
-                let Some(cars) = (0..n).find_map(|k| self.chain_cars(&loco.chains[(first + k) % n], &car_all, &cargo_all, area, key, 200 + 1000 * k as u64)) else {
+                let Some(cars) = (0..n).find_map(|k| {
+                    self.chain_cars(
+                        &loco.chains[(first + k) % n],
+                        &car_all,
+                        &cargo_all,
+                        area,
+                        key,
+                        200 + 1000 * k as u64,
+                    )
+                }) else {
                     return self.count("train: no chain could be built");
                 };
                 units.extend(cars);
@@ -243,9 +314,18 @@ impl Placer<'_> {
                 return self.count("train: model not in the cooked store, left out");
             }
             let m = self.reg.model(self.vfs, &v.chassis);
-            let Some(e) = self.reg.ends(self.vfs, &v.chassis) else { return self.count("train: model does not read") };
+            let Some(e) = self.reg.ends(self.vfs, &v.chassis) else {
+                return self.count("train: model does not read");
+            };
             // Where the data has none (`couplers` empty) the body ends stand in, with the guessed gap.
-            let (f, r) = if k == 0 { (e.0, m.couplers[2].unwrap_or(e.1)) } else { (m.couplers[0].unwrap_or(e.0 - COUPLER_GAP_M as f32 / 2.0), m.couplers[1].unwrap_or(e.1 + COUPLER_GAP_M as f32 / 2.0)) };
+            let (f, r) = if k == 0 {
+                (e.0, m.couplers[2].unwrap_or(e.1))
+            } else {
+                (
+                    m.couplers[0].unwrap_or(e.0 - COUPLER_GAP_M as f32 / 2.0),
+                    m.couplers[1].unwrap_or(e.1 + COUPLER_GAP_M as f32 / 2.0),
+                )
+            };
             hooks.push((f, r));
         }
         // Centers along the track measured back from the head: the locomotive's center is half its body
@@ -256,18 +336,41 @@ impl Placer<'_> {
             let prev = centers[k - 1] + f64::from(hooks[k - 1].1);
             centers.push(prev + f64::from(-hooks[k].0));
         }
-        let total = centers.last().copied().unwrap_or(0.0) + f64::from(hooks.last().map_or(0.0, |h| h.1));
+        let total =
+            centers.last().copied().unwrap_or(0.0) + f64::from(hooks.last().map_or(0.0, |h| h.1));
         let track = track_to(lanes, i, s, total);
         if track.length() < total * 0.5 {
             return self.count("train: not enough track behind the head");
         }
         if std::env::var_os("WTS_TRAIN_DEBUG").is_some() {
-            eprintln!("train track from {:?} to {:?}", track.pts[0], track.pts.last());
-            eprintln!("train: lane {i} {} at s {s:.1} head {:?} {} cars {} track {:.0} m of {total:.0} m: {}", lanes[i].lane_type, lanes[i].at(s).0, match rule { Rule::Depot => "depot", Rule::Cargo => "cargo" }, units.len() - 1, track.length(), units.iter().map(|v| v.tags.last().cloned().unwrap_or_default()).collect::<Vec<_>>().join(" + "));
+            eprintln!(
+                "train track from {:?} to {:?}",
+                track.pts[0],
+                track.pts.last()
+            );
+            eprintln!(
+                "train: lane {i} {} at s {s:.1} head {:?} {} cars {} track {:.0} m of {total:.0} m: {}",
+                lanes[i].lane_type,
+                lanes[i].at(s).0,
+                match rule {
+                    Rule::Depot => "depot",
+                    Rule::Cargo => "cargo",
+                },
+                units.len() - 1,
+                track.length(),
+                units
+                    .iter()
+                    .map(|v| v.tags.last().cloned().unwrap_or_default())
+                    .collect::<Vec<_>>()
+                    .join(" + ")
+            );
         }
         for (k, v) in units.iter().enumerate() {
             let (f, r) = hooks[k];
-            let (head, tail) = (track.back_from_end(centers[k] + f64::from(f)), track.back_from_end(centers[k] + f64::from(r)));
+            let (head, tail) = (
+                track.back_from_end(centers[k] + f64::from(f)),
+                track.back_from_end(centers[k] + f64::from(r)),
+            );
             let dir = (head - tail).normalize_or_zero();
             if dir == DVec3::ZERO {
                 continue;
@@ -286,15 +389,30 @@ impl Placer<'_> {
     /// Trains of one sector: the forced one (`WTS_FORCE_TRAIN`), and depot trains in company areas.
     pub(super) fn trains(&mut self, map: &Loaded, holds: &dyn Fn([f64; 3]) -> bool) {
         // `x,z` or `x,z,depot`: the default is a cargo consist from the locomotive's chains.
-        let forced: Option<(f64, f64, Rule)> = std::env::var("WTS_FORCE_TRAIN").ok().and_then(|v| {
-            let mut it = v.split(',');
-            let (x, z) = (it.next()?.trim().parse().ok()?, it.next()?.trim().parse().ok()?);
-            Some((x, z, if it.next().is_some_and(|r| r.trim() == "depot") { Rule::Depot } else { Rule::Cargo }))
-        });
+        let forced: Option<(f64, f64, Rule)> =
+            std::env::var("WTS_FORCE_TRAIN").ok().and_then(|v| {
+                let mut it = v.split(',');
+                let (x, z) = (
+                    it.next()?.trim().parse().ok()?,
+                    it.next()?.trim().parse().ok()?,
+                );
+                Some((
+                    x,
+                    z,
+                    if it.next().is_some_and(|r| r.trim() == "depot") {
+                        Rule::Depot
+                    } else {
+                        Rule::Cargo
+                    },
+                ))
+            });
         if std::env::var_os("WTS_NO_TRAINS").is_some() {
             return;
         }
-        let lanes: Vec<RailLane> = rail_lanes(self.defs, map).into_iter().filter(|l| l.kind == Kind::Cargo).collect();
+        let lanes: Vec<RailLane> = rail_lanes(self.defs, map)
+            .into_iter()
+            .filter(|l| l.kind == Kind::Cargo)
+            .collect();
         if lanes.is_empty() {
             return;
         }
@@ -310,15 +428,34 @@ impl Placer<'_> {
         }
         self.natural_cargo(&lanes, holds);
         // One depot consist per company area at most, rolled once at the area's center.
-        let areas: Vec<usize> = (0..self.zones.len()).filter(|k| self.zones[*k].tags.iter().any(|t| t == "company")).collect();
+        let areas: Vec<usize> = (0..self.zones.len())
+            .filter(|k| self.zones[*k].tags.iter().any(|t| t == "company"))
+            .collect();
         for k in areas {
             let (poly, range) = (self.zones[k].poly.clone(), self.zones[k].range);
-            let center = [poly.iter().map(|p| p[0]).sum::<f64>() / poly.len() as f64, 0.0, poly.iter().map(|p| p[1]).sum::<f64>() / poly.len() as f64];
+            let center = [
+                poly.iter().map(|p| p[0]).sum::<f64>() / poly.len() as f64,
+                0.0,
+                poly.iter().map(|p| p[1]).sum::<f64>() / poly.len() as f64,
+            ];
             if !holds(center) || chance(center, 30) >= DEPOT_FREQUENCY {
                 continue;
             }
-            let one = [super::Zone { poly, range, tags: vec!["x".into()] }];
-            let inside: Vec<usize> = lanes.iter().enumerate().filter(|(_, l)| l.points.first().is_some_and(|p| !super::zone_tags(&one, p.x, p.z).is_empty())).map(|(i, _)| i).collect();
+            let one = [super::Zone {
+                poly,
+                range,
+                tags: vec!["x".into()],
+            }];
+            let inside: Vec<usize> = lanes
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| {
+                    l.points
+                        .first()
+                        .is_some_and(|p| !super::zone_tags(&one, p.x, p.z).is_empty())
+                })
+                .map(|(i, _)| i)
+                .collect();
             if inside.is_empty() {
                 continue;
             }
@@ -337,13 +474,19 @@ impl Placer<'_> {
     /// spread over the rail sectors in view. The roll is a hash of the sector's first rail lane (stock rolls at
     /// spawn time and the train drives: `docs/world-content.md`, known differences).
     fn natural_cargo(&mut self, lanes: &[RailLane], holds: &dyn Fn([f64; 3]) -> bool) {
-        let mine: Vec<usize> = (0..lanes.len()).filter(|&i| lanes[i].points.first().is_some_and(|p| holds(p.to_array()))).collect();
+        let mine: Vec<usize> = (0..lanes.len())
+            .filter(|&i| lanes[i].points.first().is_some_and(|p| holds(p.to_array())))
+            .collect();
         let total: f64 = mine.iter().map(|&i| lanes[i].length).sum();
         if mine.is_empty() || total < 300.0 {
             return;
         }
         // `WTS_TRAIN_SEED=<n>` re-rolls every natural train, as stock does at each load.
-        let seed = std::env::var("WTS_TRAIN_SEED").ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0) * 7919;
+        let seed = std::env::var("WTS_TRAIN_SEED")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0)
+            * 7919;
         let key = lanes[mine[0]].points[0].to_array();
         let u = f64::from(chance(key, 43 + seed));
         let wait = (P_LO + (P_HI - P_LO) * u) / CARGO_FREQUENCY;

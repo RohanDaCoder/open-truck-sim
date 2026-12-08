@@ -40,34 +40,34 @@ use wts_jobs::Jobs;
 use wts_world::map::{self, MapIndex};
 use wts_world::{Area, SECTOR_SIZE, Scene};
 
-mod census;
-mod effect_cov;
-mod effect_flags;
-mod compare;
 mod brakes;
 mod cameras;
+mod census;
+mod compare;
 mod controls;
 mod cruise;
-mod sound_extra;
-mod truck_lights;
 mod daynight;
+mod effect_cov;
+mod effect_flags;
+mod flares;
 mod fly;
 mod gputimes;
 mod hud;
 mod hud_mirror; // the stock HUD mirror (row 13)
 mod hud_notice; // the stock notice cards (rows 14, 15)
-mod flares;
+mod logo;
 mod maplights;
 mod parity;
-mod reflection;
 mod parity_ids;
 mod pick;
+mod reflection;
 mod save;
 mod shot;
 mod sign_route;
+mod sound_extra;
 mod spikes;
+mod truck_lights;
 mod ui;
-mod logo;
 mod weather;
 mod worldmap;
 
@@ -211,7 +211,14 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             // A packed cube texture: size, format and the mean linear colour of each face's top and bottom half.
             let vfs = Vfs::open(&c.game)?;
             let t = vfs.cube(args.first().context("cube PATH.tobj")?)?;
-            println!("{}x{} {:?} srgb {} mips {}", t.size, t.size, t.format, t.srgb, t.faces[0].len());
+            println!(
+                "{}x{} {:?} srgb {} mips {}",
+                t.size,
+                t.size,
+                t.format,
+                t.srgb,
+                t.faces[0].len()
+            );
             for (f, mips) in t.faces.iter().enumerate() {
                 let n = t.size as usize;
                 let mut out = vec![0u8; n * n * 4];
@@ -220,10 +227,17 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                     let mut blk = [0u8; 64];
                     bcdec_rs::bc1(b, &mut blk, 16);
                     for y in 0..4 {
-                        out[((by * 4 + y) * n + bx * 4) * 4..][..16].copy_from_slice(&blk[y * 16..y * 16 + 16]);
+                        out[((by * 4 + y) * n + bx * 4) * 4..][..16]
+                            .copy_from_slice(&blk[y * 16..y * 16 + 16]);
                     }
                 }
-                let lin = |v: u8| if t.srgb { (f32::from(v) / 255.0).powf(2.2) } else { f32::from(v) / 255.0 };
+                let lin = |v: u8| {
+                    if t.srgb {
+                        (f32::from(v) / 255.0).powf(2.2)
+                    } else {
+                        f32::from(v) / 255.0
+                    }
+                };
                 let mean = |rows: std::ops::Range<usize>| {
                     let mut s = [0.0f32; 3];
                     for y in rows.clone() {
@@ -236,7 +250,11 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                     let c = (rows.len() * n) as f32;
                     s.map(|v| (v / c * 1000.0).round() / 1000.0)
                 };
-                println!("face {f}: top {:?} bottom {:?}", mean(0..n / 2), mean(n / 2..n));
+                println!(
+                    "face {f}: top {:?} bottom {:?}",
+                    mean(0..n / 2),
+                    mean(n / 2..n)
+                );
             }
         }
         "cat" => {
@@ -270,10 +288,28 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             println!("looks: {}", names(&m.desc.looks));
             // Where each piece lies: a model whose parts follow one another along Z is laid part by part.
             for p in &m.pieces {
-                let (lo, hi) = p.positions.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), v| (std::array::from_fn(|k| lo[k].min(v[k])), std::array::from_fn(|k| hi[k].max(v[k]))));
-                println!("  piece of part {}: material {}, {} triangles, box {lo:.2?} .. {hi:.2?}", wts_formats::token_text(m.part_names[p.part]), p.material, p.indices.len() / 3);
+                let (lo, hi) =
+                    p.positions
+                        .iter()
+                        .fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), v| {
+                            (
+                                std::array::from_fn(|k| lo[k].min(v[k])),
+                                std::array::from_fn(|k| hi[k].max(v[k])),
+                            )
+                        });
+                println!(
+                    "  piece of part {}: material {}, {} triangles, box {lo:.2?} .. {hi:.2?}",
+                    wts_formats::token_text(m.part_names[p.part]),
+                    p.material,
+                    p.indices.len() / 3
+                );
                 if !p.colors.is_empty() {
-                    let (lo, hi) = p.colors.iter().fold(([255u8; 4], [0u8; 4]), |(lo, hi), c| (std::array::from_fn(|k| lo[k].min(c[k])), std::array::from_fn(|k| hi[k].max(c[k]))));
+                    let (lo, hi) = p.colors.iter().fold(([255u8; 4], [0u8; 4]), |(lo, hi), c| {
+                        (
+                            std::array::from_fn(|k| lo[k].min(c[k])),
+                            std::array::from_fn(|k| hi[k].max(c[k])),
+                        )
+                    });
                     println!("    vertex colour rgba min {lo:?} max {hi:?}");
                 }
             }
@@ -1244,8 +1280,15 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         "rails" => {
             // Train lanes of the roads near a spot: type, length, first and last point.
-            let v: Vec<f64> = args.iter().take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("rails X Z R")?;
-            let [x, z, r] = v[..] else { bail!("rails X Z R") };
+            let v: Vec<f64> = args
+                .iter()
+                .take(3)
+                .map(|a| a.parse::<f64>())
+                .collect::<Result<_, _>>()
+                .context("rails X Z R")?;
+            let [x, z, r] = v[..] else {
+                bail!("rails X Z R")
+            };
             let vfs = Vfs::open(&c.game)?;
             let jobs = Jobs::new(c.jobs);
             let index = MapIndex::open(&vfs, &c.map);
@@ -1260,7 +1303,10 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                     continue;
                 }
                 n += 1;
-                println!("rail road {:016x} {} {:?} len {:.1} | {:.1},{:.1},{:.1} -> {:.1},{:.1},{:.1}", l.item, l.lane_type, l.kind, l.length, a.x, a.y, a.z, b.x, b.y, b.z);
+                println!(
+                    "rail road {:016x} {} {:?} len {:.1} | {:.1},{:.1},{:.1} -> {:.1},{:.1},{:.1}",
+                    l.item, l.lane_type, l.kind, l.length, a.x, a.y, a.z, b.x, b.y, b.z
+                );
             }
             println!("{n} rail lanes of {} in the loaded sectors", lanes.len());
         }

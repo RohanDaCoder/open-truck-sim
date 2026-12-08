@@ -82,7 +82,8 @@ pub mod spec {
             kept += part;
         }
         let l = sum / kept.max(1.0);
-        let l2 = 65504.0 * ((31.99 + (l / 65504.0).clamp((-32f32).exp2(), 1.0).log2()).max(0.0) - 32.0).exp2();
+        let l2 = 65504.0
+            * ((31.99 + (l / 65504.0).clamp((-32f32).exp2(), 1.0).log2()).max(0.0) - 32.0).exp2();
         (1.0 / l2.max(1e-4)).log2().clamp(LO, HI).exp2()
     }
 }
@@ -93,16 +94,41 @@ impl Meter {
         let regions = (0..GRID.0 * GRID.1)
             .map(|i| {
                 let (gx, gy) = (i % GRID.0, i / GRID.0);
-                let (x, y) = (((gx * 2 + 1) * w / (GRID.0 * 2)).min(w - 1), ((gy * 2 + 1) * h / (GRID.1 * 2)).min(h - 1));
+                let (x, y) = (
+                    ((gx * 2 + 1) * w / (GRID.0 * 2)).min(w - 1),
+                    ((gy * 2 + 1) * h / (GRID.1 * 2)).min(h - 1),
+                );
                 vk::BufferImageCopy::default()
                     .buffer_offset(u64::from(i) * 4)
-                    .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
-                    .image_offset(vk::Offset3D { x: x as i32, y: y as i32, z: 0 })
-                    .image_extent(vk::Extent3D { width: 1, height: 1, depth: 1 })
+                    .image_subresource(
+                        vk::ImageSubresourceLayers::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .layer_count(1),
+                    )
+                    .image_offset(vk::Offset3D {
+                        x: x as i32,
+                        y: y as i32,
+                        z: 0,
+                    })
+                    .image_extent(vk::Extent3D {
+                        width: 1,
+                        height: 1,
+                        depth: 1,
+                    })
             })
             .collect();
         let to_lin = std::array::from_fn(|i| crate::srgb_to_linear(i as f32 / 255.0));
-        Meter { buf, regions, to_lin, ln_level: None, ln_seen: 0.0, last: std::time::Instant::now(), snap: false, spec_target: 1.0, spec_adapted: None }
+        Meter {
+            buf,
+            regions,
+            to_lin,
+            ln_level: None,
+            ln_seen: 0.0,
+            last: std::time::Instant::now(),
+            snap: false,
+            spec_target: 1.0,
+            spec_adapted: None,
+        }
     }
 
     /// Reads the grid of the frame that was drawn with `exposure` and moves the adapted level.
@@ -124,7 +150,9 @@ impl Meter {
         let to_lin = &self.to_lin;
         self.spec_target = spec::target((0..n).map(|i| {
             let px = &mapped[i * 4..i * 4 + 3];
-            let shown = 0.2126 * to_lin[px[0] as usize] + 0.7152 * to_lin[px[1] as usize] + 0.0722 * to_lin[px[2] as usize];
+            let shown = 0.2126 * to_lin[px[0] as usize]
+                + 0.7152 * to_lin[px[1] as usize]
+                + 0.0722 * to_lin[px[2] as usize];
             untone(shown) / exposure.max(1e-6)
         }));
         self.spec_adapted = Some(match self.spec_adapted {
@@ -155,7 +183,8 @@ impl Meter {
 
     /// The exposure for the next frame inside `lo`..`hi`; `None` before the first reading.
     pub fn exposure(&self, lo: f32, hi: f32) -> Option<f32> {
-        self.ln_level.map(|l| (KEY * (-STRENGTH * l).exp()).clamp(lo, hi))
+        self.ln_level
+            .map(|l| (KEY * (-STRENGTH * l).exp()).clamp(lo, hi))
     }
 }
 

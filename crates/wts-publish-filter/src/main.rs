@@ -5,7 +5,7 @@
 //! strip script (only `s/literal/literal/[g]` lines are supported; anything else is an error).
 //! Everything else in each commit is copied byte for byte, so the result equals
 //! `git filter-branch --index-filter` hash for hash. The pattern and strip files are never printed.
-use flate2::{write::ZlibEncoder, Compression};
+use flate2::{Compression, write::ZlibEncoder};
 use regex::bytes::Regex;
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
@@ -16,7 +16,10 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 type R<T> = Result<T, String>;
 
 fn git_out(args: &[&str]) -> R<Vec<u8>> {
-    let o = Command::new("git").args(args).output().map_err(|e| e.to_string())?;
+    let o = Command::new("git")
+        .args(args)
+        .output()
+        .map_err(|e| e.to_string())?;
     if !o.status.success() {
         return Err(format!("git {:?} failed", args));
     }
@@ -65,7 +68,10 @@ impl Store {
     fn put(&self, kind: &str, data: &[u8]) -> R<String> {
         let mut full = format!("{kind} {}\0", data.len()).into_bytes();
         full.extend_from_slice(data);
-        let hex: String = Sha1::digest(&full).iter().map(|b| format!("{b:02x}")).collect();
+        let hex: String = Sha1::digest(&full)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let dir = self.objdir.join(&hex[..2]);
         let path = dir.join(&hex[2..]);
         if path.exists() {
@@ -166,7 +172,11 @@ fn parse_strip(text: &str) -> R<Vec<Sub>> {
         let (from, to, flags) = (parts[0], parts[1], parts[2]);
         // The regex part must be literal text: BRE metacharacters are rejected (| + ? ( ) { } are
         // literal in a BRE, so they are fine).
-        if from.is_empty() || from.iter().any(|x| matches!(x, b'\\' | b'.' | b'*' | b'[' | b']' | b'^' | b'$')) {
+        if from.is_empty()
+            || from
+                .iter()
+                .any(|x| matches!(x, b'\\' | b'.' | b'*' | b'[' | b']' | b'^' | b'$'))
+        {
             return Err(bad());
         }
         if to.iter().any(|x| matches!(x, b'\\' | b'&')) {
@@ -177,7 +187,11 @@ fn parse_strip(text: &str) -> R<Vec<Sub>> {
             b"g" => true,
             _ => return Err(bad()),
         };
-        subs.push(Sub { from: from.to_vec(), to: to.to_vec(), global });
+        subs.push(Sub {
+            from: from.to_vec(),
+            to: to.to_vec(),
+            global,
+        });
     }
     if subs.is_empty() {
         return Err("pii-strip is empty".into());
@@ -189,7 +203,10 @@ fn find(h: &[u8], n: &[u8], from: usize) -> Option<usize> {
     if from > h.len() || h.len() - from < n.len() {
         return None;
     }
-    h[from..].windows(n.len()).position(|w| w == n).map(|p| p + from)
+    h[from..]
+        .windows(n.len())
+        .position(|w| w == n)
+        .map(|p| p + from)
 }
 
 /// sed applied to a whole blob: per line, in script order; a missing final newline stays missing.
@@ -225,7 +242,9 @@ fn sed(subs: &[Sub], data: &[u8]) -> Vec<u8> {
 }
 
 fn hex_to_raw(h: &str) -> Vec<u8> {
-    (0..h.len() / 2).map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap()).collect()
+    (0..h.len() / 2)
+        .map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
 }
 fn raw_to_hex(r: &[u8]) -> String {
     r.iter().map(|b| format!("{b:02x}")).collect()
@@ -234,13 +253,18 @@ fn raw_to_hex(r: &[u8]) -> String {
 fn run() -> R<()> {
     let a: Vec<String> = std::env::args().collect();
     if a.len() != 5 {
-        return Err("usage: wts-publish-filter <src-ref> <dst-ref> <patterns-file> <strip-file>".into());
+        return Err(
+            "usage: wts-publish-filter <src-ref> <dst-ref> <patterns-file> <strip-file>".into(),
+        );
     }
     let pats_raw = std::fs::read(&a[3]).map_err(|e| format!("patterns: {e}"))?;
     let pats = String::from_utf8_lossy(&pats_raw);
     let mut res = Vec::new();
     for l in pats.lines().filter(|l| !l.is_empty()) {
-        res.push(Regex::new(&ere_to_rust(l)).map_err(|_| "a pattern line does not compile".to_string())?);
+        res.push(
+            Regex::new(&ere_to_rust(l))
+                .map_err(|_| "a pattern line does not compile".to_string())?,
+        );
     }
     if res.is_empty() {
         return Err("no patterns".into());
@@ -248,9 +272,20 @@ fn run() -> R<()> {
     let strip_text = std::fs::read_to_string(&a[4]).map_err(|e| format!("strip: {e}"))?;
     let subs = parse_strip(&strip_text)?;
 
-    let common = String::from_utf8_lossy(&git_out(&["rev-parse", "--git-common-dir"])?).trim().to_string();
-    let store = Store { objdir: PathBuf::from(common).join("objects") };
-    let list = git_out(&["rev-list", "--reverse", "--topo-order", "--parents", "--simplify-merges", &a[1]])?;
+    let common = String::from_utf8_lossy(&git_out(&["rev-parse", "--git-common-dir"])?)
+        .trim()
+        .to_string();
+    let store = Store {
+        objdir: PathBuf::from(common).join("objects"),
+    };
+    let list = git_out(&[
+        "rev-list",
+        "--reverse",
+        "--topo-order",
+        "--parents",
+        "--simplify-merges",
+        &a[1],
+    ])?;
     let mut cat = Cat::new()?;
 
     let mut commit_map: HashMap<String, String> = HashMap::new();
@@ -308,24 +343,37 @@ fn run() -> R<()> {
                     new_raw.pop();
                 }
             } else if hl.starts_with(b"mergetag") || hl.starts_with(b"gpgsig") {
-                return Err("signed commit: filter-branch would drop the signature; unsupported".into());
+                return Err(
+                    "signed commit: filter-branch would drop the signature; unsupported".into(),
+                );
             } else {
                 new_raw.extend_from_slice(hl);
             }
         }
         let _ = tree_new;
         new_raw.extend_from_slice(&raw[hdr_end..]);
-        let new = if new_raw == raw { old.to_string() } else { changed += 1; store.put("commit", &new_raw)? };
+        let new = if new_raw == raw {
+            old.to_string()
+        } else {
+            changed += 1;
+            store.put("commit", &new_raw)?
+        };
         commit_map.insert(old.to_string(), new.clone());
         tip = new;
     }
-    let st = Command::new("git").args(["update-ref", &a[2], &tip]).status().map_err(|e| e.to_string())?;
+    let st = Command::new("git")
+        .args(["update-ref", &a[2], &tip])
+        .status()
+        .map_err(|e| e.to_string())?;
     if !st.success() {
         return Err("update-ref failed".into());
     }
     let _ = cat.child.kill();
     let _ = cat.child.wait();
-    eprintln!("wts-publish-filter: {total} commits, {changed} rewritten, {} -> {tip}", a[2]);
+    eprintln!(
+        "wts-publish-filter: {total} commits, {changed} rewritten, {} -> {tip}",
+        a[2]
+    );
     Ok(())
 }
 
@@ -351,8 +399,14 @@ fn rewrite_tree(
                 Some(x) => x.clone(),
                 None => {
                     let data = cat.get(&blob)?;
-                    let hit = data.split(|b| *b == b'\n').any(|l| res.iter().any(|r| r.is_match(l)));
-                    let nb = if hit { Some(store.put("blob", &sed(subs, &data))?) } else { None };
+                    let hit = data
+                        .split(|b| *b == b'\n')
+                        .any(|l| res.iter().any(|r| r.is_match(l)));
+                    let nb = if hit {
+                        Some(store.put("blob", &sed(subs, &data))?)
+                    } else {
+                        None
+                    };
                     blob_map.insert(blob.clone(), nb.clone());
                     nb
                 }

@@ -41,12 +41,19 @@ struct Frame {
 }
 
 fn word(v: &str) -> String {
-    v.trim().trim_matches('"').trim_start_matches('/').to_string()
+    v.trim()
+        .trim_matches('"')
+        .trim_start_matches('/')
+        .to_string()
 }
 
 /// The digits and letters of a chain part after `single_`, joined.
 fn chain_key(chain: &str) -> String {
-    chain.trim_start_matches("single_").chars().filter(|c| *c != '_').collect()
+    chain
+        .trim_start_matches("single_")
+        .chars()
+        .filter(|c| *c != '_')
+        .collect()
 }
 
 fn frames_of(vfs: &Vfs, family: &str) -> Vec<Frame> {
@@ -55,11 +62,27 @@ fn frames_of(vfs: &Vfs, family: &str) -> Vec<Frame> {
     let mut out = Vec::new();
     for f in files.iter().filter(|f| f.ends_with(".sii")) {
         let path = format!("{dir}/{f}");
-        if let Some(u) = units(vfs, &path).into_iter().find(|u| u.kind == "accessory_chassis_data") {
-            let mass = u.get("trailer_mass").and_then(|v| v.trim().parse().ok()).unwrap_or(-1.0);
+        if let Some(u) = units(vfs, &path)
+            .into_iter()
+            .find(|u| u.kind == "accessory_chassis_data")
+        {
+            let mass = u
+                .get("trailer_mass")
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(-1.0);
             let axles = u.all("residual_travel").count() as u32;
-            let key = f.trim_end_matches(".sii").trim_start_matches("ch_").chars().filter(|c| *c != '_').collect();
-            out.push(Frame { path, mass, axles, key });
+            let key = f
+                .trim_end_matches(".sii")
+                .trim_start_matches("ch_")
+                .chars()
+                .filter(|c| *c != '_')
+                .collect();
+            out.push(Frame {
+                path,
+                mass,
+                axles,
+                key,
+            });
         }
     }
     out
@@ -74,11 +97,23 @@ pub const STOCK: [&str; 2] = ["scs.box.single_53.dryvan", "scs.box.single_3.dryv
 /// The files of the install's stock dry van ([`STOCK`]) and its name.
 pub fn stock(vfs: &Vfs) -> Option<(String, TrailerAssets)> {
     // Env `OTS_TRAILER_DEF=<definition name>`: a check of another trailer (a 3-axle box with a lift axle, say) in place of the stock van.
-    let wanted = std::env::var("OTS_TRAILER_DEF").ok().filter(|v| !v.trim().is_empty());
-    wanted.iter().map(String::as_str).chain(STOCK).find_map(|name| {
-        let defs: Vec<TrailerDef> = TrailerDef::read(vfs, &format!("{name}.sii")).into_iter().filter(|d| d.name == *name).collect();
-        Some((name.to_string(), resolve_all(vfs, &defs).into_iter().next()??))
-    })
+    let wanted = std::env::var("OTS_TRAILER_DEF")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    wanted
+        .iter()
+        .map(String::as_str)
+        .chain(STOCK)
+        .find_map(|name| {
+            let defs: Vec<TrailerDef> = TrailerDef::read(vfs, &format!("{name}.sii"))
+                .into_iter()
+                .filter(|d| d.name == *name)
+                .collect();
+            Some((
+                name.to_string(),
+                resolve_all(vfs, &defs).into_iter().next()??,
+            ))
+        })
 }
 
 /// Picks the frame for a definition among a family's frames (see the module doc).
@@ -86,9 +121,16 @@ fn pick<'a>(frames: &'a [Frame], def: &TrailerDef, chain: &str) -> Option<&'a Fr
     let key = chain_key(chain);
     frames
         .iter()
-        .filter(|f| (f.mass - def.chassis_mass).abs() < 1.0 && (def.axles == 0 || f.axles == def.axles))
+        .filter(|f| {
+            (f.mass - def.chassis_mass).abs() < 1.0 && (def.axles == 0 || f.axles == def.axles)
+        })
         .max_by_key(|f| {
-            let common = f.key.chars().zip(key.chars()).take_while(|(a, b)| a == b).count();
+            let common = f
+                .key
+                .chars()
+                .zip(key.chars())
+                .take_while(|(a, b)| a == b)
+                .count();
             // The longest shared start wins; a shorter file name breaks a tie.
             (common, usize::MAX - f.key.len())
         })
@@ -102,20 +144,41 @@ pub fn resolve_all(vfs: &Vfs, defs: &[TrailerDef]) -> Vec<Option<TrailerAssets>>
     defs.iter()
         .map(|def| {
             let parts: Vec<&str> = def.name.split('.').collect();
-            let [brand, series, chain, set] = parts[..] else { return None };
+            let [brand, series, chain, set] = parts[..] else {
+                return None;
+            };
             let family = format!("{brand}.{series}");
             let dir = format!("def/vehicle/trailer_owned/{family}/configurations/{chain}");
-            let files = folders.entry(dir.clone()).or_insert_with(|| vfs.list(&dir).0);
+            let files = folders
+                .entry(dir.clone())
+                .or_insert_with(|| vfs.list(&dir).0);
             // `<set>.sii` or `<set>.dlc_<x>.sii`.
-            let file = files.iter().find(|f| f.strip_prefix(set).is_some_and(|rest| rest == ".sii" || (rest.starts_with(".dlc") && rest.ends_with(".sii"))))?;
-            let config = units(vfs, &format!("{dir}/{file}")).into_iter().find(|u| u.kind == "trailer_body_set")?;
-            if config.get("trailer_definition").map(|v| word(v).trim_start_matches("trailer_def.").to_string()).as_deref() != Some(def.name.as_str()) {
+            let file = files.iter().find(|f| {
+                f.strip_prefix(set).is_some_and(|rest| {
+                    rest == ".sii" || (rest.starts_with(".dlc") && rest.ends_with(".sii"))
+                })
+            })?;
+            let config = units(vfs, &format!("{dir}/{file}"))
+                .into_iter()
+                .find(|u| u.kind == "trailer_body_set")?;
+            if config
+                .get("trailer_definition")
+                .map(|v| word(v).trim_start_matches("trailer_def.").to_string())
+                .as_deref()
+                != Some(def.name.as_str())
+            {
                 return None;
             }
             let body = word(config.all("body").next()?);
-            let list = frames.entry(family.clone()).or_insert_with(|| frames_of(vfs, &family));
+            let list = frames
+                .entry(family.clone())
+                .or_insert_with(|| frames_of(vfs, &family));
             let frame = pick(list, def, chain)?;
-            Some(TrailerAssets { definition: format!("def/vehicle/trailer_defs/{}", def.file), chassis: frame.path.clone(), body })
+            Some(TrailerAssets {
+                definition: format!("def/vehicle/trailer_defs/{}", def.file),
+                chassis: frame.path.clone(),
+                body,
+            })
         })
         .collect()
 }
@@ -125,17 +188,45 @@ mod tests {
     use super::*;
 
     fn frame(name: &str, mass: f32, axles: u32) -> Frame {
-        Frame { path: name.into(), mass, axles, key: name.trim_start_matches("ch_").chars().filter(|c| *c != '_').collect() }
+        Frame {
+            path: name.into(),
+            mass,
+            axles,
+            key: name
+                .trim_start_matches("ch_")
+                .chars()
+                .filter(|c| *c != '_')
+                .collect(),
+        }
     }
 
     fn def(chassis_mass: f32, axles: u32) -> TrailerDef {
-        TrailerDef { name: "x.y.single_48_3.z".into(), file: "x".into(), body_type: "flatbed".into(), chain_type: "single".into(), volume: 0.0, chassis_mass, body_mass: 0.0, gross_limit: 0.0, axles, length: 14.0 }
+        TrailerDef {
+            name: "x.y.single_48_3.z".into(),
+            file: "x".into(),
+            body_type: "flatbed".into(),
+            chain_type: "single".into(),
+            volume: 0.0,
+            chassis_mass,
+            body_mass: 0.0,
+            gross_limit: 0.0,
+            axles,
+            length: 14.0,
+        }
     }
 
     #[test]
     fn the_frame_shares_mass_axles_and_name_start() {
-        let frames = [frame("ch_48_2a_f", 6123.5, 2), frame("ch_48_3a", 6123.5, 3), frame("ch_53_3a", 6123.5, 3), frame("ch_45_3a", 5000.0, 3)];
-        assert_eq!(pick(&frames, &def(6123.5, 3), "single_48_3").map(|f| f.path.as_str()), Some("ch_48_3a"));
+        let frames = [
+            frame("ch_48_2a_f", 6123.5, 2),
+            frame("ch_48_3a", 6123.5, 3),
+            frame("ch_53_3a", 6123.5, 3),
+            frame("ch_45_3a", 5000.0, 3),
+        ];
+        assert_eq!(
+            pick(&frames, &def(6123.5, 3), "single_48_3").map(|f| f.path.as_str()),
+            Some("ch_48_3a")
+        );
         assert!(pick(&frames, &def(9999.0, 3), "single_48_3").is_none());
         assert_eq!(chain_key("single_48_3"), "483");
     }

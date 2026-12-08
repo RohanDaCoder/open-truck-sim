@@ -449,7 +449,10 @@ impl Inner {
             map_open = a.map_open();
         }
         self.mirror.draw(o, (w, h));
-        self.notices.update(dt, crate::brakes::engine_running() && std::env::var_os("OTS_NOTICE_TEST").is_none());
+        self.notices.update(
+            dt,
+            crate::brakes::engine_running() && std::env::var_os("OTS_NOTICE_TEST").is_none(),
+        );
         self.notices.draw(o, (w, h), SMALL, MEDIUM);
 
         // ---- the plain dashboard, bottom right, when the game's own did not load

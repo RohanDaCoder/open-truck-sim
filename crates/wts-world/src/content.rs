@@ -9,18 +9,69 @@ use wts_formats::map::items::ItemData;
 pub fn describe(d: &ItemData) -> String {
     match d {
         ItemData::Hookup(h) => format!(" hookup {}", h.name.to_string_lossy()),
-        ItemData::Mover(m) => format!(" model {} look {} variant {} speed {} count {} nodes {} tags {:?}", m.model, m.look, m.variant, m.speed, m.count, m.node_uids.len(), m.tags.iter().map(ToString::to_string).collect::<Vec<_>>()),
-        ItemData::Walker(w) => format!(" prefix {} speed {} count {} nodes {}", w.name_prefix, w.speed, w.count, w.node_uids.len()),
-        ItemData::AnimatedModel(a) => format!(" model {} tags {:?}", a.model, a.tags.iter().map(ToString::to_string).collect::<Vec<_>>()),
+        ItemData::Mover(m) => format!(
+            " model {} look {} variant {} speed {} count {} nodes {} tags {:?}",
+            m.model,
+            m.look,
+            m.variant,
+            m.speed,
+            m.count,
+            m.node_uids.len(),
+            m.tags.iter().map(ToString::to_string).collect::<Vec<_>>()
+        ),
+        ItemData::Walker(w) => format!(
+            " prefix {} speed {} count {} nodes {}",
+            w.name_prefix,
+            w.speed,
+            w.count,
+            w.node_uids.len()
+        ),
+        ItemData::AnimatedModel(a) => format!(
+            " model {} tags {:?}",
+            a.model,
+            a.tags.iter().map(ToString::to_string).collect::<Vec<_>>()
+        ),
         ItemData::Hinge(h) => format!(" model {} look {}", h.model, h.look),
-        ItemData::Company(c) => format!(" company {} city {} spawn nodes {} flags {:x?}", c.company, c.city, c.spawn_node_uids.len(), c.spawn_node_flags),
+        ItemData::Company(c) => format!(
+            " company {} city {} spawn nodes {} flags {:x?}",
+            c.company,
+            c.city,
+            c.spawn_node_uids.len(),
+            c.spawn_node_flags
+        ),
         ItemData::Gate(g) => format!(" model {}", g.model),
-        ItemData::TrafficArea(t) => format!(" rule {} range {} tags {:?}", t.rule, t.range, t.tags.iter().map(ToString::to_string).collect::<Vec<_>>()),
-        ItemData::Trajectory(t) => format!(" nodes {} access {} tags {:?}", t.node_uids.len(), t.access_rule, t.tags.iter().map(ToString::to_string).collect::<Vec<_>>()),
+        ItemData::TrafficArea(t) => format!(
+            " rule {} range {} tags {:?}",
+            t.rule,
+            t.range,
+            t.tags.iter().map(ToString::to_string).collect::<Vec<_>>()
+        ),
+        ItemData::Trajectory(t) => format!(
+            " nodes {} access {} tags {:?}",
+            t.node_uids.len(),
+            t.access_rule,
+            t.tags.iter().map(ToString::to_string).collect::<Vec<_>>()
+        ),
         ItemData::Cutscene(c) => format!(
             " tags {:?} actions {:?}",
             c.tags.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            c.actions.iter().filter_map(|a| a.params.as_ref()).map(|(n, p)| format!("{n:?} {:?} targets {:?} range {} flags {:#x}", p.strings.iter().map(|s| s.to_string_lossy().into_owned()).collect::<Vec<_>>(), p.target_tags.iter().map(ToString::to_string).collect::<Vec<_>>(), p.target_range, p.flags)).collect::<Vec<_>>()
+            c.actions
+                .iter()
+                .filter_map(|a| a.params.as_ref())
+                .map(|(n, p)| format!(
+                    "{n:?} {:?} targets {:?} range {} flags {:#x}",
+                    p.strings
+                        .iter()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .collect::<Vec<_>>(),
+                    p.target_tags
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>(),
+                    p.target_range,
+                    p.flags
+                ))
+                .collect::<Vec<_>>()
         ),
         _ => String::new(),
     }
@@ -62,7 +113,6 @@ mod train;
 /// Parked vehicles depend on the hour in stock; a sector here is built once and cached.
 const DRESS_MINUTE: f32 = 13.0 * 60.0;
 
-
 #[derive(Clone, Debug)]
 struct Vehicle {
     tags: Vec<String>,
@@ -83,16 +133,31 @@ struct Vehicle {
 
 #[derive(Debug)]
 enum Hook {
-    Model { model: String, looks: Vec<String> },
-    Parked { allowed: Vec<String>, conditions: Vec<String> },
+    Model {
+        model: String,
+        looks: Vec<String>,
+    },
+    Parked {
+        allowed: Vec<String>,
+        conditions: Vec<String>,
+    },
     /// A parked trailer: the `allowed_trailer[]` lines (a unit name `traffic.trailer.x`, or a type word and tags; none: any trailer), whether the locator is the
     /// trailer's rear end (else its middle), and the chance it stands there by day.
-    Trailer { allowed: Vec<String>, rear_align: bool, day: f32 },
+    Trailer {
+        allowed: Vec<String>,
+        rear_align: bool,
+        day: f32,
+    },
     /// A scene (`/map/scenes/prefab/*.sbd`) set down at the hookup: the cutscene tags it names.
-    Scene { names: Vec<String> },
+    Scene {
+        names: Vec<String>,
+    },
     /// A standing or sitting person (`mover_hookup.<suffix>`): the mover group is `mover.<suffix>` (keyed by the suffix); seated and leaning
     /// ones are off at night (`world-content-2.md` 2).
-    Mover { group: String, night: bool },
+    Mover {
+        group: String,
+        night: bool,
+    },
     /// A class this file does not place; the name is kept for the counts.
     Other(&'static str),
 }
@@ -151,15 +216,26 @@ fn read_scenes(vfs: &Vfs, defs: &WorldDefs) -> HashMap<String, Arc<Vec<ScenePiec
     let mut out = HashMap::new();
     let (files, _) = vfs.list("map/scenes/prefab");
     for f in files.iter().filter(|f| f.ends_with(".sbd")) {
-        let Ok(bytes) = vfs.read(&format!("map/scenes/prefab/{f}")) else { continue };
+        let Ok(bytes) = vfs.read(&format!("map/scenes/prefab/{f}")) else {
+            continue;
+        };
         // Rebuilt in the order of a sector file: header, item count, items, node count, nodes, and an
         // empty list of hidden items.
-        let nodes_len = bytes.get(68..72).map_or(usize::MAX, |n| u32::from_le_bytes(n.try_into().unwrap()) as usize * 56);
+        let nodes_len = bytes.get(68..72).map_or(usize::MAX, |n| {
+            u32::from_le_bytes(n.try_into().unwrap()) as usize * 56
+        });
         if bytes.len() < nodes_len.saturating_add(72 + 4 + 12) {
             continue;
         }
         let nodes_at = bytes.len() - 12 - nodes_len;
-        let bytes = [&bytes[..16], &bytes[72..nodes_at], &bytes[68..72], &bytes[nodes_at..bytes.len() - 12], &[0u8; 4][..]].concat();
+        let bytes = [
+            &bytes[..16],
+            &bytes[72..nodes_at],
+            &bytes[68..72],
+            &bytes[nodes_at..bytes.len() - 12],
+            &[0u8; 4][..],
+        ]
+        .concat();
         let sector = match Sector::parse(&bytes) {
             Ok(s) => s,
             Err(e) => {
@@ -185,32 +261,68 @@ fn read_scenes(vfs: &Vfs, defs: &WorldDefs) -> HashMap<String, Arc<Vec<ScenePiec
             for it in &items {
                 *kinds.entry(it.data.name()).or_default() += 1;
             }
-            let tags: Vec<String> = items.iter().filter_map(|it| if let ItemData::CameraPoint(c) = &it.data { Some(c.tags.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")) } else { None }).collect();
+            let tags: Vec<String> = items
+                .iter()
+                .filter_map(|it| {
+                    if let ItemData::CameraPoint(c) = &it.data {
+                        Some(
+                            c.tags
+                                .iter()
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                        )
+                    } else {
+                        None
+                    }
+                })
+                .collect();
             eprintln!("scene {f}: {kinds:?} tags {tags:?}");
         }
         for it in &items {
-            let ItemData::CameraPoint(c) = &it.data else { continue };
-            let Some(anchor) = nodes.get(&c.node_uid) else { continue };
-            let (origin, back) = (DVec3::from(node_position(anchor)), dquat(anchor.rotation).inverse());
+            let ItemData::CameraPoint(c) = &it.data else {
+                continue;
+            };
+            let Some(anchor) = nodes.get(&c.node_uid) else {
+                continue;
+            };
+            let (origin, back) = (
+                DVec3::from(node_position(anchor)),
+                dquat(anchor.rotation).inverse(),
+            );
             let mut pieces = Vec::new();
             for it in &items {
-                let ItemData::Model(m) = &it.data else { continue };
-                let Some(node) = nodes.get(&m.node_uid) else { continue };
-                let Some(lods) = defs.model_lods(&m.model.to_string()) else { continue };
+                let ItemData::Model(m) = &it.data else {
+                    continue;
+                };
+                let Some(node) = nodes.get(&m.node_uid) else {
+                    continue;
+                };
+                let Some(lods) = defs.model_lods(&m.model.to_string()) else {
+                    continue;
+                };
                 let s = Vec3::new(m.scale.x, m.scale.y, m.scale.z);
-                let s = if s.is_finite() && s.length_squared() > 1e-6 { s } else { Vec3::ONE };
+                let s = if s.is_finite() && s.length_squared() > 1e-6 {
+                    s
+                } else {
+                    Vec3::ONE
+                };
                 pieces.push(ScenePiece {
                     pmd: lods[0].1.clone(),
                     look: m.look.0,
                     variant: m.variant.0,
                     parts: m.additional_parts.iter().map(|t| t.0).collect(),
                     at: (back * (DVec3::from(node_position(node)) - origin)).as_vec3(),
-                    basis: Mat3::from_quat((back * dquat(node.rotation)).as_quat()) * Mat3::from_diagonal(s),
+                    basis: Mat3::from_quat((back * dquat(node.rotation)).as_quat())
+                        * Mat3::from_diagonal(s),
                 });
             }
             if std::env::var("WTS_SCENE_LIST").is_ok_and(|k| f.contains(&k)) {
                 for p in &pieces {
-                    eprintln!("piece {f}: {} look {} variant {} at {:.1?}", p.pmd, p.look, p.variant, p.at);
+                    eprintln!(
+                        "piece {f}: {} look {} variant {} at {:.1?}",
+                        p.pmd, p.look, p.variant, p.at
+                    );
                 }
             }
             let pieces = Arc::new(pieces);
@@ -238,7 +350,10 @@ struct Registry {
 }
 
 fn clean(v: &str) -> String {
-    v.trim().trim_matches('"').trim_start_matches('/').to_string()
+    v.trim()
+        .trim_matches('"')
+        .trim_start_matches('/')
+        .to_string()
 }
 
 fn short(name: &str) -> &str {
@@ -254,34 +369,76 @@ impl Registry {
         let mut dirs = vec!["unit/hookup".to_string()];
         while let Some(d) = dirs.pop() {
             let (files, subs) = vfs.list(&d);
-            paths.extend(files.iter().filter(|f| f.ends_with(".sii")).map(|f| format!("{d}/{f}")));
+            paths.extend(
+                files
+                    .iter()
+                    .filter(|f| f.ends_with(".sii"))
+                    .map(|f| format!("{d}/{f}")),
+            );
             dirs.extend(subs.iter().map(|s| format!("{d}/{}", s.trim_matches('/'))));
         }
         paths.sort();
         for f in &paths {
             for u in units(vfs, f) {
                 let hook = match u.kind.as_str() {
-                    "lod_model_hookup" => match u.all("model").map(clean).find(|m| m.ends_with(".pmd")) {
-                        Some(model) => Hook::Model { model, looks: u.all("model_look").map(|l| l.trim().trim_matches('"').to_ascii_lowercase()).collect() },
-                        None => continue,
+                    "lod_model_hookup" => {
+                        match u.all("model").map(clean).find(|m| m.ends_with(".pmd")) {
+                            Some(model) => Hook::Model {
+                                model,
+                                looks: u
+                                    .all("model_look")
+                                    .map(|l| l.trim().trim_matches('"').to_ascii_lowercase())
+                                    .collect(),
+                            },
+                            None => continue,
+                        }
+                    }
+                    "parked_vehicle" => Hook::Parked {
+                        allowed: u
+                            .all("allowed_vehicle")
+                            .map(|s| s.trim().trim_matches('"').to_string())
+                            .collect(),
+                        conditions: u
+                            .all("condition_data")
+                            .map(|s| s.trim().trim_matches('"').to_string())
+                            .collect(),
                     },
-                    "parked_vehicle" => Hook::Parked { allowed: u.all("allowed_vehicle").map(|s| s.trim().trim_matches('"').to_string()).collect(), conditions: u.all("condition_data").map(|s| s.trim().trim_matches('"').to_string()).collect() },
                     "parked_trailer" => Hook::Trailer {
-                        allowed: u.all("allowed_trailer").map(|s| s.trim().trim_matches('"').to_string()).collect(),
+                        allowed: u
+                            .all("allowed_trailer")
+                            .map(|s| s.trim().trim_matches('"').to_string())
+                            .collect(),
                         rear_align: u.get("rear_align").is_some_and(|v| v.trim() == "true"),
-                        day: u.get("probability_day").and_then(|v| v.trim().parse().ok()).unwrap_or(1.0),
+                        day: u
+                            .get("probability_day")
+                            .and_then(|v| v.trim().parse().ok())
+                            .unwrap_or(1.0),
                     },
                     "mover_hookup" => match u.get("mover_suffix") {
-                        Some(s) => Hook::Mover { group: s.trim().to_string(), night: u.get("active_during_night").is_none_or(|v| v.trim() != "false") },
+                        Some(s) => Hook::Mover {
+                            group: s.trim().to_string(),
+                            night: u
+                                .get("active_during_night")
+                                .is_none_or(|v| v.trim() != "false"),
+                        },
                         None => Hook::Other("mover_hookup"),
                     },
                     "passenger_hookup" => Hook::Other("passenger_hookup"),
                     // The scene file carries the unit name: `cutscene.instance.wy.railroad.construction` is
                     // `/map/scenes/prefab/wy_railroad_construction.sbd` (read off the two listings).
-                    "cutscene_instance" => Hook::Scene { names: u.name.strip_prefix("cutscene.instance.").map(|n| n.replace('.', "_")).into_iter().collect() },
+                    "cutscene_instance" => Hook::Scene {
+                        names: u
+                            .name
+                            .strip_prefix("cutscene.instance.")
+                            .map(|n| n.replace('.', "_"))
+                            .into_iter()
+                            .collect(),
+                    },
                     "cutscene_hookup" => Hook::Other("cutscene"),
                     "animated_gate" | "garage_door" | "tollgate" => Hook::Other("animated"),
-                    "particle_gen" | "model_particle" | "cargo_particle_hookup" => Hook::Other("particles"),
+                    "particle_gen" | "model_particle" | "cargo_particle_hookup" => {
+                        Hook::Other("particles")
+                    }
                     _ => continue,
                 };
                 hooks.insert(short(&u.name).to_string(), hook);
@@ -289,9 +446,20 @@ impl Registry {
         }
         let mut context: HashMap<String, Vec<String>> = HashMap::new();
         for u in units(vfs, "def/data_context.sii") {
-            let tags: Vec<String> = u.all("tags").map(|t| t.trim().trim_matches('"').to_string()).collect();
+            let tags: Vec<String> = u
+                .all("tags")
+                .map(|t| t.trim().trim_matches('"').to_string())
+                .collect();
             for rule in u.all("target_data") {
-                context.entry(rule.trim().trim_matches('"').trim_start_matches("traffic_rule.").to_string()).or_default().extend(tags.iter().cloned());
+                context
+                    .entry(
+                        rule.trim()
+                            .trim_matches('"')
+                            .trim_start_matches("traffic_rule.")
+                            .to_string(),
+                    )
+                    .or_default()
+                    .extend(tags.iter().cloned());
             }
         }
         let mut conds = HashMap::new();
@@ -300,28 +468,56 @@ impl Registry {
                 "condition_data_time" => Cond::Time(
                     u.all("interval")
                         .filter_map(|s| {
-                            let f: Vec<f32> = s.trim().trim_start_matches('(').trim_end_matches(')').split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                            let f: Vec<f32> = s
+                                .trim()
+                                .trim_start_matches('(')
+                                .trim_end_matches(')')
+                                .split(',')
+                                .filter_map(|x| x.trim().parse().ok())
+                                .collect();
                             (f.len() == 2).then(|| (f[0], f[1]))
                         })
                         .collect(),
                 ),
-                "condition_data_operator_not" => Cond::Not(u.get("operand").unwrap_or("").trim().to_string()),
-                "condition_data_area" => Cond::Area(u.all("local_area").map(|s| s.trim().to_string()).collect()),
-                "condition_data_probability" => Cond::Prob(u.get("probability").and_then(|p| p.trim().parse().ok()).unwrap_or(0.0)),
+                "condition_data_operator_not" => {
+                    Cond::Not(u.get("operand").unwrap_or("").trim().to_string())
+                }
+                "condition_data_area" => {
+                    Cond::Area(u.all("local_area").map(|s| s.trim().to_string()).collect())
+                }
+                "condition_data_probability" => Cond::Prob(
+                    u.get("probability")
+                        .and_then(|p| p.trim().parse().ok())
+                        .unwrap_or(0.0),
+                ),
                 _ => continue,
             };
             conds.insert(short(&u.name).to_string(), c);
         }
         let mut movers = HashMap::new();
         let (files, _) = vfs.list("def/world");
-        for f in files.iter().filter(|f| f.starts_with("mover.") && f.ends_with(".sii")) {
+        for f in files
+            .iter()
+            .filter(|f| f.starts_with("mover.") && f.ends_with(".sii"))
+        {
             for u in units(vfs, &format!("def/world/{f}")) {
                 if let (true, Some(m)) = (u.kind == "mover_model", u.get("model_desc").map(clean)) {
                     movers.insert(u.short_name().to_string(), m);
                 }
             }
         }
-        Self { hooks, conds, context, movers, trailer_files: Self::trailer_type_files(vfs), people: wts_cook::posed::People::load(vfs), types: Mutex::default(), ends: Mutex::default(), scenes: OnceLock::new(), models: Mutex::default() }
+        Self {
+            hooks,
+            conds,
+            context,
+            movers,
+            trailer_files: Self::trailer_type_files(vfs),
+            people: wts_cook::posed::People::load(vfs),
+            types: Mutex::default(),
+            ends: Mutex::default(),
+            scenes: OnceLock::new(),
+            models: Mutex::default(),
+        }
     }
 
     /// The storage file (`traffic_storage_trailer_semi.sii`) of each trailer type word (`truck_semi`), from the `storage_path`
@@ -330,8 +526,16 @@ impl Registry {
     fn trailer_type_files(vfs: &Vfs) -> HashMap<String, String> {
         let mut out = HashMap::new();
         for u in units(vfs, "def/vehicle/traffic_trailer_type.sii") {
-            let Some(path) = u.get("storage_path").map(clean) else { continue };
-            let Some(file) = path.rsplit('/').next().filter(|f| f.ends_with(".sii") && !f.contains('*')) else { continue };
+            let Some(path) = u.get("storage_path").map(clean) else {
+                continue;
+            };
+            let Some(file) = path
+                .rsplit('/')
+                .next()
+                .filter(|f| f.ends_with(".sii") && !f.contains('*'))
+            else {
+                continue;
+            };
             out.insert(u.short_name().to_string(), file.to_string());
         }
         out
@@ -344,32 +548,91 @@ impl Registry {
         }
         let mut out = Vec::new();
         let (files, _) = vfs.list("def/vehicle");
-        let mut files: Vec<&String> = files.iter().filter(|f| f.strip_prefix("traffic_storage_").and_then(|r| r.strip_suffix(".sii")).is_some_and(|r| kind == TRAILERS && r.starts_with("trailer") && !r.contains("train") && !r.contains("tram") || kind == ALL_TYPES && !r.starts_with("trailer") || r.split('.').next() == Some(kind))).collect();
+        let mut files: Vec<&String> = files
+            .iter()
+            .filter(|f| {
+                f.strip_prefix("traffic_storage_")
+                    .and_then(|r| r.strip_suffix(".sii"))
+                    .is_some_and(|r| {
+                        kind == TRAILERS
+                            && r.starts_with("trailer")
+                            && !r.contains("train")
+                            && !r.contains("tram")
+                            || kind == ALL_TYPES && !r.starts_with("trailer")
+                            || r.split('.').next() == Some(kind)
+                    })
+            })
+            .collect();
         files.sort();
         for f in files {
             let all = units(vfs, &format!("def/vehicle/{f}"));
-            for v in all.iter().filter(|u| u.kind == "traffic_vehicle" || u.kind == "traffic_trailer") {
-                let mut def = Vehicle { tags: v.all("tags").map(|t| t.trim().to_string()).collect(), chassis: String::new(), variant: "default".into(), look: "default".into(), front_wheel: None, rear_wheels: Vec::new(), colors: Vec::new(), spawn_area: Vec::new(), slave: v.get("slave_trailer").map(|s| s.trim().to_string()), chains: v.all("trailer_chains").map(|c| c.trim().trim_matches('"').to_string()).collect() };
+            for v in all
+                .iter()
+                .filter(|u| u.kind == "traffic_vehicle" || u.kind == "traffic_trailer")
+            {
+                let mut def = Vehicle {
+                    tags: v.all("tags").map(|t| t.trim().to_string()).collect(),
+                    chassis: String::new(),
+                    variant: "default".into(),
+                    look: "default".into(),
+                    front_wheel: None,
+                    rear_wheels: Vec::new(),
+                    colors: Vec::new(),
+                    spawn_area: Vec::new(),
+                    slave: v.get("slave_trailer").map(|s| s.trim().to_string()),
+                    chains: v
+                        .all("trailer_chains")
+                        .map(|c| c.trim().trim_matches('"').to_string())
+                        .collect(),
+                };
                 for cond in v.all("spawn_condition") {
-                    if let Some(c) = all.iter().find(|u| u.kind == "traffic_spawn_condition" && u.name == cond.trim()).filter(|u| u.get("type").is_some_and(|t| t.trim() == "area")) {
-                        def.spawn_area.push(c.all("str_param").map(|s| s.trim().trim_matches('"').to_string()).collect());
+                    if let Some(c) = all
+                        .iter()
+                        .find(|u| u.kind == "traffic_spawn_condition" && u.name == cond.trim())
+                        .filter(|u| u.get("type").is_some_and(|t| t.trim() == "area"))
+                    {
+                        def.spawn_area.push(
+                            c.all("str_param")
+                                .map(|s| s.trim().trim_matches('"').to_string())
+                                .collect(),
+                        );
                     }
                 }
                 def.tags.push(format!("file:{f}"));
                 def.tags.push(v.name.trim().to_string());
                 for c in v.all("color") {
-                    let f: Vec<f32> = c.trim().trim_start_matches('(').trim_end_matches(')').split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    let f: Vec<f32> = c
+                        .trim()
+                        .trim_start_matches('(')
+                        .trim_end_matches(')')
+                        .split(',')
+                        .filter_map(|x| x.trim().parse().ok())
+                        .collect();
                     if f.len() == 3 {
                         // The file's colours are linear; a tint is sRGB.
-                        def.colors.push([f[0], f[1], f[2]].map(|x| (x.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8));
+                        def.colors
+                            .push([f[0], f[1], f[2]].map(|x| {
+                                (x.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8
+                            }));
                     }
                 }
                 for name in v.all("accessories") {
                     let name = name.trim();
-                    let Some(acc) = all.iter().find(|u| u.name == name) else { continue };
-                    let Some(path) = acc.get("data_path").map(clean) else { continue };
-                    let Some(data) = units(vfs, &path).into_iter().find(|u| u.kind.starts_with("accessory_")) else { continue };
-                    let Some(model) = data.get("model").map(clean).filter(|m| !m.is_empty()) else { continue };
+                    let Some(acc) = all.iter().find(|u| u.name == name) else {
+                        continue;
+                    };
+                    let Some(path) = acc.get("data_path").map(clean) else {
+                        continue;
+                    };
+                    let Some(data) = units(vfs, &path)
+                        .into_iter()
+                        .find(|u| u.kind.starts_with("accessory_"))
+                    else {
+                        continue;
+                    };
+                    let Some(model) = data.get("model").map(clean).filter(|m| !m.is_empty()) else {
+                        continue;
+                    };
                     match (acc.kind.as_str(), data.kind.as_str()) {
                         ("vehicle_accessory", "accessory_chassis_data") => {
                             def.chassis = model;
@@ -377,7 +640,10 @@ impl Registry {
                             def.look = data.get("look").map_or("default".into(), clean);
                         }
                         ("vehicle_wheel_accessory", _) => {
-                            let offset = acc.get("offset").and_then(|o| o.trim().parse::<usize>().ok()).unwrap_or(0);
+                            let offset = acc
+                                .get("offset")
+                                .and_then(|o| o.trim().parse::<usize>().ok())
+                                .unwrap_or(0);
                             if name.rsplit('.').next().is_some_and(|n| n.starts_with('f')) {
                                 def.front_wheel = Some(model);
                             } else {
@@ -394,7 +660,10 @@ impl Registry {
             }
         }
         let out = Arc::new(out);
-        self.types.lock().unwrap().insert(kind.to_string(), out.clone());
+        self.types
+            .lock()
+            .unwrap()
+            .insert(kind.to_string(), out.clone());
         out
     }
 
@@ -404,11 +673,17 @@ impl Registry {
         if let Some(e) = self.ends.lock().unwrap().get(pmd) {
             return *e;
         }
-        let ends = wts_formats::model::Model::load(vfs, pmd).ok().and_then(|m| {
-            let z = m.pieces.iter().filter(|p| p.positions.iter().any(|v| v[1] > 0.5)).flat_map(|p| p.positions.iter().map(|v| v[2]));
-            let (lo, hi) = z.fold((f32::MAX, f32::MIN), |(lo, hi), z| (lo.min(z), hi.max(z)));
-            (lo <= hi).then_some((lo, hi))
-        });
+        let ends = wts_formats::model::Model::load(vfs, pmd)
+            .ok()
+            .and_then(|m| {
+                let z = m
+                    .pieces
+                    .iter()
+                    .filter(|p| p.positions.iter().any(|v| v[1] > 0.5))
+                    .flat_map(|p| p.positions.iter().map(|v| v[2]));
+                let (lo, hi) = z.fold((f32::MAX, f32::MIN), |(lo, hi), z| (lo.min(z), hi.max(z)));
+                (lo <= hi).then_some((lo, hi))
+            });
         self.ends.lock().unwrap().insert(pmd.to_string(), ends);
         ends
     }
@@ -421,12 +696,19 @@ impl Registry {
         let mut out = ModelHooks::default();
         let stem = pmd.trim_start_matches('/').trim_end_matches(".pmd");
         if let Ok(pmg) = vfs.read(&format!("{stem}.pmg"))
-            && let (Ok(locs), Ok(hooks)) = (wts_formats::locator::parse(&pmg), wts_formats::locator::hookups(&pmg))
+            && let (Ok(locs), Ok(hooks)) = (
+                wts_formats::locator::parse(&pmg),
+                wts_formats::locator::hookups(&pmg),
+            )
         {
             out.bones = wts_formats::model::skeleton(&pmg).map_or(0, |b| b.len());
             for (l, h) in locs.iter().zip(hooks) {
                 let rotation = Quat::from_array(l.rotation);
-                let rotation = if rotation.is_finite() && rotation.length_squared() > 1e-6 { rotation.normalize() } else { Quat::IDENTITY };
+                let rotation = if rotation.is_finite() && rotation.length_squared() > 1e-6 {
+                    rotation.normalize()
+                } else {
+                    Quat::IDENTITY
+                };
                 match l.name.as_str() {
                     "hook_f" => out.couplers[0] = Some(l.position[2]),
                     "s_hook" => out.couplers[1] = Some(l.position[2]),
@@ -434,7 +716,8 @@ impl Registry {
                     _ => {}
                 }
                 if l.name.starts_with("wheel_") {
-                    out.wheels.push((l.name.clone(), Vec3::from(l.position), rotation));
+                    out.wheels
+                        .push((l.name.clone(), Vec3::from(l.position), rotation));
                 }
                 let Some(h) = h else { continue };
                 // Debug (env WTS_CONTENT_LOCS=<path substring>): every hookup a model's locators name.
@@ -443,36 +726,65 @@ impl Registry {
                 }
                 let name = h.split('#').next().unwrap_or(&h).to_string();
                 if self.hooks.contains_key(&name) {
-                    out.locs.push(Loc { position: Vec3::from(l.position), rotation, part: l.part, hook: name });
+                    out.locs.push(Loc {
+                        position: Vec3::from(l.position),
+                        rotation,
+                        part: l.part,
+                        hook: name,
+                    });
                 }
             }
             // Part names: `pmg_part_t` starts with its name token; count at 8, table offset at 0x4c.
-            let u = |at: usize| pmg.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
+            let u = |at: usize| {
+                pmg.get(at..at + 4)
+                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
+            };
             if let (Some(n), Some(off)) = (u(8), u(0x4c)) {
-                out.part_names = (0..n).filter_map(|i| pmg.get(off + i * 24..off + i * 24 + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()))).collect();
+                out.part_names = (0..n)
+                    .filter_map(|i| {
+                        pmg.get(off + i * 24..off + i * 24 + 8)
+                            .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+                    })
+                    .collect();
             }
         }
         if (!out.locs.is_empty() || !out.wheels.is_empty())
-            && let Ok(d) = vfs.read(&format!("{stem}.pmd")).and_then(|b| wts_formats::model::Descriptor::parse(&b))
+            && let Ok(d) = vfs
+                .read(&format!("{stem}.pmd"))
+                .and_then(|b| wts_formats::model::Descriptor::parse(&b))
         {
             if !out.wheels.is_empty() {
-                let mut paint: Vec<String> = d.materials.iter().flatten().filter(|m| !m.is_empty()).cloned().collect();
+                let mut paint: Vec<String> = d
+                    .materials
+                    .iter()
+                    .flatten()
+                    .filter(|m| !m.is_empty())
+                    .cloned()
+                    .collect();
                 paint.sort();
                 paint.dedup();
-                paint.retain(|m| wts_formats::material::Material::load(vfs, m).is_ok_and(|m| m.effect.contains("paint")));
+                paint.retain(|m| {
+                    wts_formats::material::Material::load(vfs, m)
+                        .is_ok_and(|m| m.effect.contains("paint"))
+                });
                 out.paint = paint;
             }
             out.variants = d.variants;
             out.visible = d.visible;
         }
         let out = Arc::new(out);
-        self.models.lock().unwrap().insert(pmd.to_string(), out.clone());
+        self.models
+            .lock()
+            .unwrap()
+            .insert(pmd.to_string(), out.clone());
         out
     }
 
     fn holds(&self, cond: &str, area: &[String], roll: &dyn Fn(&str) -> f32) -> bool {
         match self.conds.get(cond) {
-            Some(Cond::Time(spans)) => spans.iter().any(|&(a, b)| DRESS_MINUTE >= a && DRESS_MINUTE < b),
+            Some(Cond::Time(spans)) => spans
+                .iter()
+                .any(|&(a, b)| DRESS_MINUTE >= a && DRESS_MINUTE < b),
             Some(Cond::Not(inner)) => !self.holds(inner, area, roll),
             Some(Cond::Area(names)) => names.iter().any(|n| area.iter().any(|a| a == n)),
             Some(Cond::Prob(p)) => roll(cond) * 100.0 < *p,
@@ -484,7 +796,10 @@ impl Registry {
     /// Each probability unit rolls on its own (`roll` takes the unit name), so a slot with two matching lines fills with
     /// about 1-(1-p1)(1-p2) (`world-content-2.md` 16a, inferred).
     fn shown(&self, conditions: &[String], area: &[String], roll: &dyn Fn(&str) -> f32) -> bool {
-        conditions.is_empty() || conditions.iter().any(|line| line.split('&').all(|t| self.holds(t.trim(), area, roll)))
+        conditions.is_empty()
+            || conditions
+                .iter()
+                .any(|line| line.split('&').all(|t| self.holds(t.trim(), area, roll)))
     }
 }
 
@@ -530,15 +845,47 @@ impl Placer<'_> {
     }
 
     /// A vehicle or trailer: its chassis, and a wheel model at each wheel locator.
-    fn vehicle(&mut self, v: &Vehicle, m: &ModelHooks, position: DVec3, rot: Mat3, tints: Vec<(String, [u8; 3])>) {
-        self.out.wants.push(ModelWant { hide: Vec::new(), pmd: v.chassis.clone(), look: wts_formats::token(&v.look), variant: wts_formats::token(&v.variant), parts: Vec::new(), tints, instance: Instance { position: position.to_array(), basis: rot.to_cols_array_2d() } });
+    fn vehicle(
+        &mut self,
+        v: &Vehicle,
+        m: &ModelHooks,
+        position: DVec3,
+        rot: Mat3,
+        tints: Vec<(String, [u8; 3])>,
+    ) {
+        self.out.wants.push(ModelWant {
+            hide: Vec::new(),
+            pmd: v.chassis.clone(),
+            look: wts_formats::token(&v.look),
+            variant: wts_formats::token(&v.variant),
+            parts: Vec::new(),
+            tints,
+            instance: Instance {
+                position: position.to_array(),
+                basis: rot.to_cols_array_2d(),
+            },
+        });
         if std::env::var_os("WTS_CONTENT_NOWHEELS").is_some() {
             return;
         }
         for (name, at, turn) in &m.wheels {
             let front = name.starts_with("wheel_f_");
-            let axle = name.rsplit('_').next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0) / 2;
-            let model = if front { v.front_wheel.as_deref() } else { v.rear_wheels.iter().rev().find(|w| w.0 <= axle).or(v.rear_wheels.first()).map(|w| w.1.as_str()) };
+            let axle = name
+                .rsplit('_')
+                .next()
+                .and_then(|n| n.parse::<usize>().ok())
+                .unwrap_or(0)
+                / 2;
+            let model = if front {
+                v.front_wheel.as_deref()
+            } else {
+                v.rear_wheels
+                    .iter()
+                    .rev()
+                    .find(|w| w.0 <= axle)
+                    .or(v.rear_wheels.first())
+                    .map(|w| w.1.as_str())
+            };
             let Some(model) = model else { continue };
             self.out.wants.push(ModelWant {
                 pmd: model.to_string(),
@@ -547,7 +894,10 @@ impl Placer<'_> {
                 parts: Vec::new(),
                 tints: Vec::new(),
                 hide: Vec::new(),
-                instance: Instance { position: (position + (rot * *at).as_dvec3()).to_array(), basis: (rot * Mat3::from_quat(*turn)).to_cols_array_2d() },
+                instance: Instance {
+                    position: (position + (rot * *at).as_dvec3()).to_array(),
+                    basis: (rot * Mat3::from_quat(*turn)).to_cols_array_2d(),
+                },
             });
         }
     }
@@ -557,13 +907,33 @@ impl Placer<'_> {
         let p = position.to_array();
         match self.reg.hooks.get(hook) {
             Some(Hook::Model { model, looks }) => {
-                let look = if looks.is_empty() { "default".to_string() } else { looks[(chance(p, 1) * looks.len() as f32) as usize % looks.len()].clone() };
-                self.out.wants.push(ModelWant { hide: Vec::new(), pmd: model.clone(), look: wts_formats::token(&look), variant: wts_formats::token("default"), parts: Vec::new(), tints: Vec::new(), instance: Instance { position: p, basis: rot.to_cols_array_2d() } });
+                let look = if looks.is_empty() {
+                    "default".to_string()
+                } else {
+                    looks[(chance(p, 1) * looks.len() as f32) as usize % looks.len()].clone()
+                };
+                self.out.wants.push(ModelWant {
+                    hide: Vec::new(),
+                    pmd: model.clone(),
+                    look: wts_formats::token(&look),
+                    variant: wts_formats::token("default"),
+                    parts: Vec::new(),
+                    tints: Vec::new(),
+                    instance: Instance {
+                        position: p,
+                        basis: rot.to_cols_array_2d(),
+                    },
+                });
                 self.count("hookup model placed");
             }
-            Some(Hook::Parked { allowed, conditions }) => {
+            Some(Hook::Parked {
+                allowed,
+                conditions,
+            }) => {
                 let tags = zone_tags(&self.zones, position.x, position.z);
-                if !self.reg.shown(conditions, &tags, &|unit| chance(p, 100 + xxhash_rust::xxh3::xxh3_64(unit.as_bytes()) % 1000)) {
+                if !self.reg.shown(conditions, &tags, &|unit| {
+                    chance(p, 100 + xxhash_rust::xxh3::xxh3_64(unit.as_bytes()) % 1000)
+                }) {
                     return self.count("parked vehicle: condition not met at 1 pm");
                 }
                 if allowed.is_empty() {
@@ -571,12 +941,28 @@ impl Placer<'_> {
                 }
                 let line = &allowed[(chance(p, 3) * allowed.len() as f32) as usize % allowed.len()];
                 let mut words = line.split_whitespace();
-                let Some(kind) = words.next() else { return self.count("parked vehicle: no allowed_vehicle line") };
+                let Some(kind) = words.next() else {
+                    return self.count("parked vehicle: no allowed_vehicle line");
+                };
                 let tags: Vec<&str> = words.collect();
                 // A line may name one vehicle (`traffic.box`) in place of a type and tags.
-                let (kind, tags) = if kind.starts_with("traffic.") { (ALL_TYPES, vec![kind]) } else { (kind, tags) };
+                let (kind, tags) = if kind.starts_with("traffic.") {
+                    (ALL_TYPES, vec![kind])
+                } else {
+                    (kind, tags)
+                };
                 let all = self.reg.vehicles(self.vfs, kind);
-                let fit: Vec<&Vehicle> = all.iter().filter(|v| tags.iter().all(|t| t.strip_prefix('!').map_or_else(|| v.tags.iter().any(|x| x == t), |no| v.tags.iter().all(|x| x != no)))).collect();
+                let fit: Vec<&Vehicle> = all
+                    .iter()
+                    .filter(|v| {
+                        tags.iter().all(|t| {
+                            t.strip_prefix('!').map_or_else(
+                                || v.tags.iter().any(|x| x == t),
+                                |no| v.tags.iter().all(|x| x != no),
+                            )
+                        })
+                    })
+                    .collect();
                 if fit.is_empty() {
                     return self.count(format!("parked vehicle: no vehicle fits \"{line}\""));
                 }
@@ -586,24 +972,41 @@ impl Placer<'_> {
                     0 => Vec::new(),
                     n => {
                         let c = v.colors[(chance(p, 5) * n as f32) as usize % n];
-                        m.paint.iter().map(|path| (format!("mat:{path}"), c)).collect()
+                        m.paint
+                            .iter()
+                            .map(|path| (format!("mat:{path}"), c))
+                            .collect()
                     }
                 };
                 self.vehicle(v, &m, position, rot, tints);
                 self.count("parked vehicle placed");
             }
-            Some(Hook::Trailer { allowed, rear_align, day }) => {
+            Some(Hook::Trailer {
+                allowed,
+                rear_align,
+                day,
+            }) => {
                 if chance(p, 2) >= *day {
                     return self.count("parked trailer: chance not met by day");
                 }
                 let all = self.reg.vehicles(self.vfs, TRAILERS);
                 let area = zone_tags(&self.zones, position.x, position.z);
-                let fit: Vec<&Vehicle> = all.iter().filter(|v| trailer_allowed(allowed, v, &self.reg.trailer_files) && spawn_area_holds(&v.spawn_area, &area)).collect();
+                let fit: Vec<&Vehicle> = all
+                    .iter()
+                    .filter(|v| {
+                        trailer_allowed(allowed, v, &self.reg.trailer_files)
+                            && spawn_area_holds(&v.spawn_area, &area)
+                    })
+                    .collect();
                 if fit.is_empty() {
                     return self.count("parked trailer: no trailer fits the area");
                 }
                 // A trailer on a skeleton (car transporter ramps) draws as loose parts without its pose.
-                let rigid: Vec<&Vehicle> = fit.iter().copied().filter(|v| self.reg.model(self.vfs, &v.chassis).bones <= 1).collect();
+                let rigid: Vec<&Vehicle> = fit
+                    .iter()
+                    .copied()
+                    .filter(|v| self.reg.model(self.vfs, &v.chassis).bones <= 1)
+                    .collect();
                 if rigid.is_empty() {
                     return self.count("parked trailer: needs a posed skeleton, not built");
                 }
@@ -611,19 +1014,36 @@ impl Placer<'_> {
                 if (self.sizes)(&v.chassis).is_none() {
                     return self.count("model not in the cooked store, left out");
                 }
-                let Some((front, rear)) = self.reg.ends(self.vfs, &v.chassis) else { return self.count("parked trailer: model does not read") };
+                let Some((front, rear)) = self.reg.ends(self.vfs, &v.chassis) else {
+                    return self.count("parked trailer: model does not read");
+                };
                 // The locator is the middle of the trailer, or its rear end (+Z is the back of a vehicle model).
-                let back = if *rear_align { rear } else { (front + rear) * 0.5 };
+                let back = if *rear_align {
+                    rear
+                } else {
+                    (front + rear) * 0.5
+                };
                 let position = position - (rot * Vec3::new(0.0, 0.0, back)).as_dvec3();
                 let m = self.reg.model(self.vfs, &v.chassis);
                 self.vehicle(v, &m, position, rot, Vec::new());
                 if std::env::var_os("WTS_CONTENT_DEBUG").is_some() {
-                    eprintln!("parked trailer: {hook} {} at {:.1} {:.1} {:.1} rear_align {rear_align} bones {} wheels {} ends {front:.2} {rear:.2}", v.chassis, p[0], p[1], p[2], m.bones, m.wheels.len());
+                    eprintln!(
+                        "parked trailer: {hook} {} at {:.1} {:.1} {:.1} rear_align {rear_align} bones {} wheels {} ends {front:.2} {rear:.2}",
+                        v.chassis,
+                        p[0],
+                        p[1],
+                        p[2],
+                        m.bones,
+                        m.wheels.len()
+                    );
                 }
                 self.count("parked trailer placed");
             }
             Some(Hook::Scene { names }) => {
-                let scenes = self.reg.scenes.get_or_init(|| read_scenes(self.vfs, self.defs));
+                let scenes = self
+                    .reg
+                    .scenes
+                    .get_or_init(|| read_scenes(self.vfs, self.defs));
                 for name in names {
                     let Some(pieces) = scenes.get(name) else {
                         self.count("scene: no scene file of that name");
@@ -637,24 +1057,44 @@ impl Placer<'_> {
                             parts: s.parts.clone(),
                             tints: Vec::new(),
                             hide: Vec::new(),
-                            instance: Instance { position: (position + (rot * s.at).as_dvec3()).to_array(), basis: (rot * s.basis).to_cols_array_2d() },
+                            instance: Instance {
+                                position: (position + (rot * s.at).as_dvec3()).to_array(),
+                                basis: (rot * s.basis).to_cols_array_2d(),
+                            },
                         });
                     }
                     self.count("scene placed");
-                    *self.out.counts.entry("scene models placed".into()).or_default() += pieces.len();
+                    *self
+                        .out
+                        .counts
+                        .entry("scene models placed".into())
+                        .or_default() += pieces.len();
                 }
             }
             Some(Hook::Mover { group, night }) => {
                 // The world is dressed for 1 pm: every person is active by day (`night` only matters after dark).
                 let _ = night;
-                let Some((pmd, variant)) = self.reg.people.pick(group, chance(p, 5), chance(p, 6)) else {
+                let Some((pmd, variant)) = self.reg.people.pick(group, chance(p, 5), chance(p, 6))
+                else {
                     if std::env::var_os("WTS_CONTENT_DEBUG").is_some() {
                         eprintln!("mover hookup: no body for {group}");
                     }
                     return self.count(format!("mover hookup: no body for {group}"));
                 };
-                let variant = variant.map_or_else(|| wts_formats::token("default"), wts_formats::token);
-                self.out.wants.push(ModelWant { hide: Vec::new(), pmd, look: wts_formats::token("default"), variant, parts: Vec::new(), tints: Vec::new(), instance: Instance { position: p, basis: rot.to_cols_array_2d() } });
+                let variant =
+                    variant.map_or_else(|| wts_formats::token("default"), wts_formats::token);
+                self.out.wants.push(ModelWant {
+                    hide: Vec::new(),
+                    pmd,
+                    look: wts_formats::token("default"),
+                    variant,
+                    parts: Vec::new(),
+                    tints: Vec::new(),
+                    instance: Instance {
+                        position: p,
+                        basis: rot.to_cols_array_2d(),
+                    },
+                });
                 self.count("mover hookup person placed");
             }
             Some(Hook::Other(kind)) => self.count(format!("{kind} hookup not built")),
@@ -665,27 +1105,49 @@ impl Placer<'_> {
 
 /// Everything that stands at a hookup of `region`: `Hookup` items, standing `Mover` items and the
 /// hookup locators of the models already wanted (`placed`).
-pub(crate) fn collect(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, region: Region, placed: &[ModelWant], sizes: crate::build::Sizes<'_>) -> Content {
+pub(crate) fn collect(
+    vfs: &Vfs,
+    defs: &WorldDefs,
+    map: &Loaded,
+    region: Region,
+    placed: &[ModelWant],
+    sizes: crate::build::Sizes<'_>,
+) -> Content {
     wts_trace::zone!("world content");
     if std::env::var_os("WTS_NO_CONTENT").is_some() {
         return Content::default();
     }
     let reg = REGISTRY.get_or_init(|| Registry::load(vfs));
     let zones = traffic_zones(reg, map);
-    let mut pl = Placer { vfs, reg, defs, sizes, out: Content::default(), zones };
+    let mut pl = Placer {
+        vfs,
+        reg,
+        defs,
+        sizes,
+        out: Content::default(),
+        zones,
+    };
     for item in &map.items {
         match &item.data {
             ItemData::Hookup(h) => {
-                let Some(node) = map.node(h.node_uid) else { continue };
+                let Some(node) = map.node(h.node_uid) else {
+                    continue;
+                };
                 let p = node_position(node);
                 if !region.holds(p) {
                     continue;
                 }
                 let name = h.name.to_string_lossy();
-                pl.place(name.split('#').next().unwrap_or(&name), DVec3::from(p), Mat3::from_quat(dquat(node.rotation).as_quat()));
+                pl.place(
+                    name.split('#').next().unwrap_or(&name),
+                    DVec3::from(p),
+                    Mat3::from_quat(dquat(node.rotation).as_quat()),
+                );
             }
             ItemData::Mover(m) => {
-                let Some(node) = m.node_uids.first().and_then(|u| map.node(*u)) else { continue };
+                let Some(node) = m.node_uids.first().and_then(|u| map.node(*u)) else {
+                    continue;
+                };
                 let p = node_position(node);
                 if !region.holds(p) {
                     continue;
@@ -709,14 +1171,31 @@ pub(crate) fn collect(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, region: Region,
                 }
                 let Some(pmd) = reg.movers.get(&name).cloned().or(picked.map(|x| x.0)) else {
                     if std::env::var_os("WTS_CONTENT_DEBUG").is_some() {
-                        eprintln!("standing mover: no unit {} at {:.1} {:.1} {:.1}", m.model, p[0], p[1], p[2]);
+                        eprintln!(
+                            "standing mover: no unit {} at {:.1} {:.1} {:.1}",
+                            m.model, p[0], p[1], p[2]
+                        );
                     }
                     pl.count("standing mover with no mover_model unit");
                     continue;
                 };
-                pl.out.wants.push(ModelWant { hide: Vec::new(), pmd: pmd.clone(), look: m.look.0, variant, parts: Vec::new(), tints: Vec::new(), instance: Instance { position: p, basis: basis(dquat(node.rotation).as_quat(), Vec3::ONE) } });
+                pl.out.wants.push(ModelWant {
+                    hide: Vec::new(),
+                    pmd: pmd.clone(),
+                    look: m.look.0,
+                    variant,
+                    parts: Vec::new(),
+                    tints: Vec::new(),
+                    instance: Instance {
+                        position: p,
+                        basis: basis(dquat(node.rotation).as_quat(), Vec3::ONE),
+                    },
+                });
                 if std::env::var_os("WTS_CONTENT_DEBUG").is_some() {
-                    eprintln!("standing mover {pmd} at {:.1} {:.1} {:.1}", p[0], p[1], p[2]);
+                    eprintln!(
+                        "standing mover {pmd} at {:.1} {:.1} {:.1}",
+                        p[0], p[1], p[2]
+                    );
                 }
                 pl.count("standing mover placed");
             }
@@ -734,8 +1213,16 @@ pub(crate) fn collect(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, region: Region,
         let variant = m.variants.iter().position(|&v| v == w.variant).unwrap_or(0);
         let parent = Mat3::from_cols_array_2d(&w.instance.basis);
         for l in &m.locs {
-            let extra = m.part_names.get(l.part).is_some_and(|n| w.parts.contains(n));
-            let shown = w.variant != crate::build::ONLY_PARTS && m.visible.get(variant).and_then(|r| r.get(l.part)).copied().unwrap_or(true);
+            let extra = m
+                .part_names
+                .get(l.part)
+                .is_some_and(|n| w.parts.contains(n));
+            let shown = w.variant != crate::build::ONLY_PARTS
+                && m.visible
+                    .get(variant)
+                    .and_then(|r| r.get(l.part))
+                    .copied()
+                    .unwrap_or(true);
             if !(shown || extra) {
                 continue;
             }
@@ -752,10 +1239,17 @@ pub(crate) fn collect(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, region: Region,
     // roots they are left out here and said once, so they do not count as missing world models.
     let mut known: HashMap<String, bool> = HashMap::new();
     let before = pl.out.wants.len();
-    pl.out.wants.retain(|w| *known.entry(w.pmd.clone()).or_insert_with(|| sizes(&w.pmd).is_some()));
+    pl.out.wants.retain(|w| {
+        *known
+            .entry(w.pmd.clone())
+            .or_insert_with(|| sizes(&w.pmd).is_some())
+    });
     let dropped = before - pl.out.wants.len();
     if dropped > 0 {
-        *pl.out.counts.entry("model not in the cooked store, left out".into()).or_default() += dropped;
+        *pl.out
+            .counts
+            .entry("model not in the cooked store, left out".into())
+            .or_default() += dropped;
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| eprintln!("world content: hookup and parked-vehicle models are not in the cooked store and are left out (first sector: {dropped} placements); run wts-cook all on the store"));
     }
@@ -781,8 +1275,18 @@ struct Zone {
 fn traffic_zones(reg: &Registry, map: &Loaded) -> Vec<Zone> {
     let mut out = Vec::new();
     for item in &map.items {
-        let ItemData::TrafficArea(t) = &item.data else { continue };
-        let poly: Vec<[f64; 2]> = t.node_uids.iter().filter_map(|u| map.node(*u)).map(|n| { let p = node_position(n); [p[0], p[2]] }).collect();
+        let ItemData::TrafficArea(t) = &item.data else {
+            continue;
+        };
+        let poly: Vec<[f64; 2]> = t
+            .node_uids
+            .iter()
+            .filter_map(|u| map.node(*u))
+            .map(|n| {
+                let p = node_position(n);
+                [p[0], p[2]]
+            })
+            .collect();
         if poly.is_empty() {
             continue;
         }
@@ -790,7 +1294,11 @@ fn traffic_zones(reg: &Registry, map: &Loaded) -> Vec<Zone> {
         if let Some(c) = reg.context.get(&t.rule.to_string()) {
             tags.extend(c.iter().cloned());
         }
-        out.push(Zone { poly, range: f64::from(t.range), tags });
+        out.push(Zone {
+            poly,
+            range: f64::from(t.range),
+            tags,
+        });
     }
     out
 }
@@ -800,13 +1308,16 @@ fn zone_tags(zones: &[Zone], x: f64, z: f64) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for zone in zones {
         let inside = if zone.range > 0.0 {
-            zone.poly.iter().any(|p| (p[0] - x).hypot(p[1] - z) <= zone.range)
+            zone.poly
+                .iter()
+                .any(|p| (p[0] - x).hypot(p[1] - z) <= zone.range)
         } else if zone.poly.len() >= 3 {
             let mut c = false;
             let mut j = zone.poly.len() - 1;
             for i in 0..zone.poly.len() {
                 let (a, b) = (zone.poly[i], zone.poly[j]);
-                if (a[1] > z) != (b[1] > z) && x < (b[0] - a[0]) * (z - a[1]) / (b[1] - a[1]) + a[0] {
+                if (a[1] > z) != (b[1] > z) && x < (b[0] - a[0]) * (z - a[1]) / (b[1] - a[1]) + a[0]
+                {
                     c = !c;
                 }
                 j = i;
@@ -831,7 +1342,9 @@ fn trailer_allowed(lines: &[String], v: &Vehicle, type_files: &HashMap<String, S
     let in_file = |f: &str| v.tags.iter().any(|t| t.strip_prefix("file:") == Some(f));
     let word_fits = |w: &str| match type_files.get(w) {
         Some(f) => in_file(f),
-        None if w == "truck" => !["truck_semi", "truck_long"].iter().any(|o| type_files.get(*o).is_some_and(|f| in_file(f))),
+        None if w == "truck" => !["truck_semi", "truck_long"]
+            .iter()
+            .any(|o| type_files.get(*o).is_some_and(|f| in_file(f))),
         None => true,
     };
     let has = |t: &str| v.tags.iter().any(|x| x == t);
@@ -843,7 +1356,11 @@ fn trailer_allowed(lines: &[String], v: &Vehicle, type_files: &HashMap<String, S
             return v.tags.last().is_some_and(|n| n == line);
         }
         let tags: Vec<&str> = line.split_whitespace().skip(1).collect();
-        line.split_whitespace().next().is_none_or(word_fits) && (tags.contains(&"context") || !has("context")) && tags.iter().all(|t| t.strip_prefix('!').map_or_else(|| has(t), |no| !has(no)))
+        line.split_whitespace().next().is_none_or(word_fits)
+            && (tags.contains(&"context") || !has("context"))
+            && tags
+                .iter()
+                .all(|t| t.strip_prefix('!').map_or_else(|| has(t), |no| !has(no)))
     })
 }
 

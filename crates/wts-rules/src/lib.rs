@@ -54,7 +54,14 @@ pub struct RulesView {
 impl Rules {
     pub fn new(defs: RulesDefs, fuel: FuelDefs, fuel_fraction: f32) -> Self {
         let fatigue = Fatigue::new(&defs);
-        Rules { fuel: Fuel::new(fuel, fuel_fraction), damage: DamageState::default(), offences: Offences::default(), fatigue, odometer_m: 0.0, defs }
+        Rules {
+            fuel: Fuel::new(fuel, fuel_fraction),
+            damage: DamageState::default(),
+            offences: Offences::default(),
+            fatigue,
+            odometer_m: 0.0,
+            defs,
+        }
     }
 
     /// One frame. `events` is appended to (the caller clears it), so no allocation once it has grown.

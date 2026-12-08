@@ -58,12 +58,27 @@ const GRID: (usize, usize) = (8, 6);
 type Box4 = [f64; 4];
 
 fn boxes(v: &Value) -> Result<Vec<Box4>> {
-    let Some(list) = v.as_array() else { return Ok(Vec::new()) };
+    let Some(list) = v.as_array() else {
+        return Ok(Vec::new());
+    };
     list.iter()
         .map(|b| {
-            let n: Vec<f64> = b.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
-            let b = <Box4>::try_from(n).map_err(|_| anyhow::anyhow!("box {b}: want [x0, y0, x1, y1] as fractions of the picture"))?;
-            ensure!(b[0] < b[2] && b[1] < b[3] && b[0] >= 0.0 && b[3] <= 1.0 && b[2] <= 1.0 && b[1] >= 0.0, "box {b:?} is not inside the picture");
+            let n: Vec<f64> = b
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_f64).collect())
+                .unwrap_or_default();
+            let b = <Box4>::try_from(n).map_err(|_| {
+                anyhow::anyhow!("box {b}: want [x0, y0, x1, y1] as fractions of the picture")
+            })?;
+            ensure!(
+                b[0] < b[2]
+                    && b[1] < b[3]
+                    && b[0] >= 0.0
+                    && b[3] <= 1.0
+                    && b[2] <= 1.0
+                    && b[1] >= 0.0,
+                "box {b:?} is not inside the picture"
+            );
             Ok(b)
         })
         .collect()
@@ -71,38 +86,115 @@ fn boxes(v: &Value) -> Result<Vec<Box4>> {
 
 fn pixels(b: Box4, w: u32, h: u32) -> [u32; 4] {
     let px = |v: f64, n: u32| ((v * f64::from(n)).round() as u32).min(n);
-    [px(b[0], w), px(b[1], h), px(b[2], w).max(px(b[0], w) + 1).min(w), px(b[3], h).max(px(b[1], h) + 1).min(h)]
+    [
+        px(b[0], w),
+        px(b[1], h),
+        px(b[2], w).max(px(b[0], w) + 1).min(w),
+        px(b[3], h).max(px(b[1], h) + 1).min(h),
+    ]
 }
 
 /// The game's own camera of a pose, from the measurement file (`slice-cameras.json`: position, forward and
 /// vertical field of view as the game reported them; no offsets). `cam` is `cam1` (seat) or `cam2` (chase).
 pub(crate) fn camera_exact(cams: &Value, id: &str, cam: &str) -> Result<Camera> {
-    let e = cams["poses"].as_array().context("cameras file: no poses")?.iter().find(|p| p["id"] == id && p["camera"] == cam).with_context(|| format!("cameras file: no {cam} for {id}"))?;
-    let v = |k: &str| -> Result<Vec<f64>> { Ok(e[k].as_array().with_context(|| k.to_string())?.iter().filter_map(Value::as_f64).collect()) };
+    let e = cams["poses"]
+        .as_array()
+        .context("cameras file: no poses")?
+        .iter()
+        .find(|p| p["id"] == id && p["camera"] == cam)
+        .with_context(|| format!("cameras file: no {cam} for {id}"))?;
+    let v = |k: &str| -> Result<Vec<f64>> {
+        Ok(e[k]
+            .as_array()
+            .with_context(|| k.to_string())?
+            .iter()
+            .filter_map(Value::as_f64)
+            .collect())
+    };
     let (p, f) = (v("camera_position")?, v("camera_forward")?);
-    ensure!(p.len() == 3 && f.len() == 3, "cameras file: {id} {cam} position or forward");
-    Ok(Camera { position: [p[0], p[1], p[2]], yaw: f[0].atan2(-f[2]).to_degrees().rem_euclid(360.0), pitch: -f[1].clamp(-1.0, 1.0).asin().to_degrees(), fov_y: e["fov_v_deg"].as_f64().context("fov_v_deg")? as f32, near: e["near_m"].as_f64().unwrap_or(0.1) as f32 })
+    ensure!(
+        p.len() == 3 && f.len() == 3,
+        "cameras file: {id} {cam} position or forward"
+    );
+    Ok(Camera {
+        position: [p[0], p[1], p[2]],
+        yaw: f[0].atan2(-f[2]).to_degrees().rem_euclid(360.0),
+        pitch: -f[1].clamp(-1.0, 1.0).asin().to_degrees(),
+        fov_y: e["fov_v_deg"].as_f64().context("fov_v_deg")? as f32,
+        near: e["near_m"].as_f64().unwrap_or(0.1) as f32,
+    })
 }
 
 /// The chase camera of the game for a truck at `pos` heading `turns` (0 north, 0.25 west): the rest pose of the
 /// unit's rig ([`crate::chase_cam`]), no fitted offsets. Pull-in is not applied (parity has no obstacle streamer).
 pub(crate) fn camera(_file: &Value, _spot: &Value, pose: &Value) -> Result<Camera> {
-    let p: Vec<f64> = pose["position"].as_array().context("pose without position")?.iter().filter_map(Value::as_f64).collect();
+    let p: Vec<f64> = pose["position"]
+        .as_array()
+        .context("pose without position")?
+        .iter()
+        .filter_map(Value::as_f64)
+        .collect();
     ensure!(p.len() == 3, "pose position");
     let turns = |k: &str| pose[k].as_f64().unwrap_or(0.0) * std::f64::consts::TAU;
     // Heading about +Y (0 north, 0.25 west), nose-up pitch about X, roll about Z: the game's turns as the truck's own frame.
-    let rot = glam::Quat::from_rotation_y(turns("heading_turns") as f32) * glam::Quat::from_rotation_x(turns("pitch_turns") as f32) * glam::Quat::from_rotation_z(turns("roll_turns") as f32);
-    let heading = crate::fly::play::chase_cam::heading_of(glam::Quat::from_rotation_y(turns("heading_turns") as f32));
-    let (position, yaw, pitch, fov_y) = crate::fly::play::chase_cam::rest_place(glam::DVec3::from_slice(&p), rot, heading, 18.0, 9.0);
-    ensure!(pose["heading_turns"].as_f64().is_some(), "pose without heading");
-    Ok(Camera { position, yaw: yaw.rem_euclid(360.0), pitch, fov_y, near: 0.1 })
+    let rot = glam::Quat::from_rotation_y(turns("heading_turns") as f32)
+        * glam::Quat::from_rotation_x(turns("pitch_turns") as f32)
+        * glam::Quat::from_rotation_z(turns("roll_turns") as f32);
+    let heading = crate::fly::play::chase_cam::heading_of(glam::Quat::from_rotation_y(turns(
+        "heading_turns",
+    )
+        as f32));
+    let (position, yaw, pitch, fov_y) = crate::fly::play::chase_cam::rest_place(
+        glam::DVec3::from_slice(&p),
+        rot,
+        heading,
+        18.0,
+        9.0,
+    );
+    ensure!(
+        pose["heading_turns"].as_f64().is_some(),
+        "pose without heading"
+    );
+    Ok(Camera {
+        position,
+        yaw: yaw.rem_euclid(360.0),
+        pitch,
+        fov_y,
+        near: 0.1,
+    })
 }
 
-fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, hours: Option<f32>, rain: bool, want_ids: bool, sky: Option<usize>, truck: Option<([f64; 3], f64, f64)>, cube_at: Option<[f64; 3]>) -> Result<(Vec<u8>, Option<crate::parity_ids::Ids>)> {
-    let (scene, _) = world.scene(&c.map, Area { center: cam.position, radius })?;
+fn render(
+    c: &Common,
+    world: &World,
+    cam: &Camera,
+    w: u32,
+    h: u32,
+    radius: f64,
+    hours: Option<f32>,
+    rain: bool,
+    want_ids: bool,
+    sky: Option<usize>,
+    truck: Option<([f64; 3], f64, f64)>,
+    cube_at: Option<[f64; 3]>,
+) -> Result<(Vec<u8>, Option<crate::parity_ids::Ids>)> {
+    let (scene, _) = world.scene(
+        &c.map,
+        Area {
+            center: cam.position,
+            radius,
+        },
+    )?;
     let flat = wts_render::scene::flatten(&scene, &world.vfs, &world.jobs, &world.cache);
-    let flat_ids = want_ids.then(|| wts_render::scene::flatten_ids(&scene, &world.vfs, &world.jobs, &world.cache));
-    let mut r = Renderer::new(Options { width: w, height: h, supersample: 2, mesh_shaders: None, lod_pixels: 1.0 })?;
+    let flat_ids = want_ids
+        .then(|| wts_render::scene::flatten_ids(&scene, &world.vfs, &world.jobs, &world.cache));
+    let mut r = Renderer::new(Options {
+        width: w,
+        height: h,
+        supersample: 2,
+        mesh_shaders: None,
+        lod_pixels: 1.0,
+    })?;
     let mut climate = wts_render::daylight::Climate::load(&world.vfs, "default");
     if let Some(n) = sky {
         climate.variant = n; // the sky entry both sides are pinned to (docs/slice-defects.md, spec sky-weather §6)
@@ -123,11 +215,17 @@ fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, 
             let s = climate.sky_at(13.0, 0.165);
             let sky = sky_cache.resolve(&world.vfs, &mut r, &s);
             r.set_sky(sky);
-            r.set_fixed_grade(Some(wts_render::daylight::Daylight::at(&climate, 13.0, lamps).grade));
+            r.set_fixed_grade(Some(
+                wts_render::daylight::Daylight::at(&climate, 13.0, lamps).grade,
+            ));
         }
         None => {}
     }
-    let mut weather_args = if rain { vec!["--weather".into(), "rain".into()] } else { Vec::new() };
+    let mut weather_args = if rain {
+        vec!["--weather".into(), "rain".into()]
+    } else {
+        Vec::new()
+    };
     let mut weather = crate::weather::Weather::take(&world.vfs, &mut weather_args)?;
     weather.init_gpu(&world.vfs, &mut r);
     weather.frame(&mut r, Some(hours.unwrap_or(13.0)), 0.25);
@@ -143,13 +241,20 @@ fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, 
     }
     // Lit signal lamps at the stills' delay after the teleport (parity_signals.rs); `WTS_NO_SIGNALS` leaves them out.
     if std::env::var_os("WTS_NO_SIGNALS").is_none() {
-        match crate::fly::play::parity_signals::add(world, &mut r, &c.map, glam::DVec3::from_array(cam.position)) {
+        match crate::fly::play::parity_signals::add(
+            world,
+            &mut r,
+            &c.map,
+            glam::DVec3::from_array(cam.position),
+        ) {
             Ok(n) => println!("  signals: {n} lit lamps"),
             Err(e) => eprintln!("  signals not read: {e:#}"),
         }
     }
     // The preview truck, at the pose the game reported (parity_truck.rs); the pictures wait for its chunk.
-    let truck_chunk = truck.map(|(p, hd, pt)| crate::fly::play::parity_truck::add(world, &mut r, p, hd, pt)).transpose()?;
+    let truck_chunk = truck
+        .map(|(p, hd, pt)| crate::fly::play::parity_truck::add(world, &mut r, p, hd, pt))
+        .transpose()?;
     // The first frame warms the pipelines and drains pending skybox uploads.
     for _ in 0..if truck_chunk.is_some() { 600 } else { 4 } {
         r.render(cam)?;
@@ -164,24 +269,45 @@ fn render(c: &Common, world: &World, cam: &Camera, w: u32, h: u32, radius: f64, 
     }
     let (level, exposure) = r.metered();
     let (target, spec_e) = r.metered_spec();
-    println!("  meter: level {level:.3}, exposure {exposure:.4}; stock metering: target {target:.4}, exposure {:.4}", spec_e.unwrap_or(0.0));
+    println!(
+        "  meter: level {level:.3}, exposure {exposure:.4}; stock metering: target {target:.4}, exposure {:.4}",
+        spec_e.unwrap_or(0.0)
+    );
     if let Some(s) = r.cube_stats() {
-        println!("  cube mean luminance +X -X +Y -Y +Z -Z: {:?}", s.map(|f| (f[0] * 1000.0).round() / 1000.0));
+        println!(
+            "  cube mean luminance +X -X +Y -Y +Z -Z: {:?}",
+            s.map(|f| (f[0] * 1000.0).round() / 1000.0)
+        );
         if let Some(rgb) = r.cube_stats_rgb() {
             for (n, f) in ["+X", "-X", "+Y", "-Y", "+Z", "-Z"].iter().zip(rgb) {
-                println!("  cube {n} lower half mean rgb {:.3} {:.3} {:.3}", f[0], f[1], f[2]);
+                println!(
+                    "  cube {n} lower half mean rgb {:.3} {:.3} {:.3}",
+                    f[0], f[1], f[2]
+                );
             }
         }
     }
     let rgba = r.read_rgba()?;
-    let ids = flat_ids.map(|(f, keys)| crate::parity_ids::capture(&mut r, cam, &scene, &flat, (&f, keys))).transpose()?;
+    let ids = flat_ids
+        .map(|(f, keys)| crate::parity_ids::capture(&mut r, cam, &scene, &flat, (&f, keys)))
+        .transpose()?;
     Ok((rgba, ids))
 }
 
 /// Where the game put its truck (`<id>.game.json`): position, heading and pitch in turns, for `parity_truck::add`.
 fn truck_pose(pose: &Value, off: bool) -> Option<([f64; 3], f64, f64)> {
-    let p: Vec<f64> = pose["position"].as_array()?.iter().filter_map(Value::as_f64).collect();
-    (!off && p.len() == 3).then(|| ([p[0], p[1], p[2]], pose["heading_turns"].as_f64().unwrap_or(0.0), pose["pitch_turns"].as_f64().unwrap_or(0.0)))
+    let p: Vec<f64> = pose["position"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_f64)
+        .collect();
+    (!off && p.len() == 3).then(|| {
+        (
+            [p[0], p[1], p[2]],
+            pose["heading_turns"].as_f64().unwrap_or(0.0),
+            pose["pitch_turns"].as_f64().unwrap_or(0.0),
+        )
+    })
 }
 
 // ---------------------------------------------------------------- scores
@@ -238,7 +364,9 @@ fn edges(img: &Rgba, mask: &[bool]) -> (usize, usize, Vec<bool>, Vec<bool>) {
             for y in 0..CELL as usize {
                 for x in 0..CELL as usize {
                     let i = (cy * CELL as usize + y) * img.w as usize + cx * CELL as usize + x;
-                    s += 0.2126 * f32::from(img.px[i * 4]) + 0.7152 * f32::from(img.px[i * 4 + 1]) + 0.0722 * f32::from(img.px[i * 4 + 2]);
+                    s += 0.2126 * f32::from(img.px[i * 4])
+                        + 0.7152 * f32::from(img.px[i * 4 + 1])
+                        + 0.0722 * f32::from(img.px[i * 4 + 2]);
                     dead[cy * w + cx] |= mask[i];
                 }
             }
@@ -248,7 +376,9 @@ fn edges(img: &Rgba, mask: &[bool]) -> (usize, usize, Vec<bool>, Vec<bool>) {
     let mut e = vec![false; w * h];
     for y in 1..h.saturating_sub(1) {
         for x in 1..w.saturating_sub(1) {
-            let p = |dx: isize, dy: isize| l[(y as isize + dy) as usize * w + (x as isize + dx) as usize];
+            let p = |dx: isize, dy: isize| {
+                l[(y as isize + dy) as usize * w + (x as isize + dx) as usize]
+            };
             let gx = p(1, -1) + 2.0 * p(1, 0) + p(1, 1) - p(-1, -1) - 2.0 * p(-1, 0) - p(-1, 1);
             let gy = p(-1, 1) + 2.0 * p(0, 1) + p(1, 1) - p(-1, -1) - 2.0 * p(0, -1) - p(1, -1);
             e[y * w + x] = gx.hypot(gy) > EDGE;
@@ -261,20 +391,37 @@ fn dilate(e: &[bool], w: usize, h: usize, r: i32) -> Vec<bool> {
     let mut row = vec![false; w * h];
     for y in 0..h {
         for x in 0..w {
-            row[y * w + x] = (-r..=r).any(|d| (x as i32 + d).clamp(0, w as i32 - 1) as usize == (x as i32 + d) as usize && e[y * w + (x as i32 + d) as usize]);
+            row[y * w + x] = (-r..=r).any(|d| {
+                (x as i32 + d).clamp(0, w as i32 - 1) as usize == (x as i32 + d) as usize
+                    && e[y * w + (x as i32 + d) as usize]
+            });
         }
     }
     let mut out = vec![false; w * h];
     for y in 0..h {
         for x in 0..w {
-            out[y * w + x] = (-r..=r).any(|d| (0..h as i32).contains(&(y as i32 + d)) && row[(y as i32 + d) as usize * w + x]);
+            out[y * w + x] = (-r..=r).any(|d| {
+                (0..h as i32).contains(&(y as i32 + d)) && row[(y as i32 + d) as usize * w + x]
+            });
         }
     }
     out
 }
 
-pub fn score(game: &Rgba, ours: &Rgba, mask: &[bool], regions: &[(String, Vec<Box4>)]) -> Result<Score> {
-    ensure!((game.w, game.h) == (ours.w, ours.h), "the game picture is {}x{}, ours {}x{}", game.w, game.h, ours.w, ours.h);
+pub fn score(
+    game: &Rgba,
+    ours: &Rgba,
+    mask: &[bool],
+    regions: &[(String, Vec<Box4>)],
+) -> Result<Score> {
+    ensure!(
+        (game.w, game.h) == (ours.w, ours.h),
+        "the game picture is {}x{}, ours {}x{}",
+        game.w,
+        game.h,
+        ours.w,
+        ours.h
+    );
     let (w, h) = (game.w, game.h);
 
     // Colour, on block means.
@@ -283,7 +430,9 @@ pub fn score(game: &Rgba, ours: &Rgba, mask: &[bool], regions: &[(String, Vec<Bo
     for by in 0..h / BLOCK {
         for bx in 0..w / BLOCK {
             let b = [bx * BLOCK, by * BLOCK, (bx + 1) * BLOCK, (by + 1) * BLOCK];
-            let (Some(g), Some(o)) = (mean(game, mask, b), mean(ours, mask, b)) else { continue };
+            let (Some(g), Some(o)) = (mean(game, mask, b), mean(ours, mask, b)) else {
+                continue;
+            };
             let (a, c) = (lab(g), lab(o));
             let e = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
             let one = (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt();
@@ -303,7 +452,9 @@ pub fn score(game: &Rgba, ours: &Rgba, mask: &[bool], regions: &[(String, Vec<Bo
         let (mut sum, mut dl, mut k) = (0.0, 0.0, 0usize);
         for b in list {
             let b = pixels(*b, w, h);
-            let (Some(g), Some(o)) = (mean(game, mask, b), mean(ours, mask, b)) else { continue };
+            let (Some(g), Some(o)) = (mean(game, mask, b), mean(ours, mask, b)) else {
+                continue;
+            };
             let (a, c) = (lab(g), lab(o));
             sum += ((c[0] - a[0]).powi(2) + (c[1] - a[1]).powi(2) + (c[2] - a[2]).powi(2)).sqrt();
             dl += c[0] - a[0];
@@ -322,7 +473,10 @@ pub fn score(game: &Rgba, ours: &Rgba, mask: &[bool], regions: &[(String, Vec<Bo
     let eo: Vec<bool> = eo.iter().zip(&dead).map(|(e, d)| *e && !*d).collect();
     let (dg, dox) = (dilate(&eg, ew, eh, NEAR), dilate(&eo, ew, eh, NEAR));
     let (dg1, dox1) = (dilate(&eg, ew, eh, 1), dilate(&eo, ew, eh, 1));
-    let (ng, no) = (eg.iter().filter(|e| **e).count(), eo.iter().filter(|e| **e).count());
+    let (ng, no) = (
+        eg.iter().filter(|e| **e).count(),
+        eo.iter().filter(|e| **e).count(),
+    );
     // Ours slid by (sx, sy) cells: game cell (x, y) meets our cell (x - sx, y - sy).
     let matched = |sx: i32, sy: i32, dg: &[bool], dox: &[bool]| -> (usize, usize) {
         let (mut hit_g, mut hit_o) = (0, 0);
@@ -353,7 +507,8 @@ pub fn score(game: &Rgba, ours: &Rgba, mask: &[bool], regions: &[(String, Vec<Bo
     for sy in -SHIFT..=SHIFT {
         for sx in -SHIFT..=SHIFT {
             // A small pull to zero, so a featureless pair does not wander.
-            let v = f1(matched(sx, sy, &eg, &eo)) + f1(matched(sx, sy, &dg1, &dox1)) - 1e-4 * f64::from(sx.abs() + sy.abs());
+            let v = f1(matched(sx, sy, &eg, &eo)) + f1(matched(sx, sy, &dg1, &dox1))
+                - 1e-4 * f64::from(sx.abs() + sy.abs());
             if v > best.2 {
                 best = (sx, sy, v);
             }
@@ -372,12 +527,21 @@ pub fn score(game: &Rgba, ours: &Rgba, mask: &[bool], regions: &[(String, Vec<Bo
                     }
                     total += 1;
                     let (ox, oy) = (x as i32 - sx, y as i32 - sy);
-                    let hit = ox >= 0 && oy >= 0 && ox < ew as i32 && oy < eh as i32 && dox[oy as usize * ew + ox as usize];
+                    let hit = ox >= 0
+                        && oy >= 0
+                        && ox < ew as i32
+                        && oy < eh as i32
+                        && dox[oy as usize * ew + ox as usize];
                     miss += usize::from(!hit);
                 }
             }
             if total >= 40 {
-                cells.push(((gx as f64 + 0.5) / GRID.0 as f64, (gy as f64 + 0.5) / GRID.1 as f64, 100.0 * miss as f64 / total as f64, miss));
+                cells.push((
+                    (gx as f64 + 0.5) / GRID.0 as f64,
+                    (gy as f64 + 0.5) / GRID.1 as f64,
+                    100.0 * miss as f64 / total as f64,
+                    miss,
+                ));
             }
         }
     }
@@ -418,14 +582,24 @@ fn side(game: &Rgba, ours: &Rgba, mask: &[bool], out: &Path) -> Result<()> {
     for (img, x0) in [(game, 0), (ours, game.w + gap)] {
         for y in 0..img.h {
             let at = ((y * w + x0) * 4) as usize;
-            px[at..at + (img.w * 4) as usize].copy_from_slice(&img.px[(y * img.w * 4) as usize..((y + 1) * img.w * 4) as usize]);
+            px[at..at + (img.w * 4) as usize]
+                .copy_from_slice(&img.px[(y * img.w * 4) as usize..((y + 1) * img.w * 4) as usize]);
         }
     }
     // A thin frame around each masked box of the game picture.
     for y in 0..game.h {
         for x in 0..game.w {
             let m = |x: u32, y: u32| mask[(y * game.w + x) as usize];
-            if m(x, y) && (x == 0 || y == 0 || x + 1 == game.w || y + 1 == game.h || !m(x - 1, y) || !m(x + 1, y) || !m(x, y - 1) || !m(x, y + 1)) {
+            if m(x, y)
+                && (x == 0
+                    || y == 0
+                    || x + 1 == game.w
+                    || y + 1 == game.h
+                    || !m(x - 1, y)
+                    || !m(x + 1, y)
+                    || !m(x, y - 1)
+                    || !m(x, y + 1))
+            {
                 let at = ((y * w + x) * 4) as usize;
                 px[at..at + 3].copy_from_slice(&[255, 0, 255]);
             }
@@ -455,45 +629,90 @@ fn score_json(id: &str, cam: &Camera, s: &Score) -> Value {
 /// `DIR/<id>.png` (`ots play --stand POSE --cam seat --preview-truck --still DIR --still-name ID`). The game's HUD
 /// stands in the right of the still (x 0.62 to 1.0, y 0.1 to 0.65) and is left out of both sides; nothing else is masked.
 fn cab_pairs(args: &mut Vec<String>, dir: &Path) -> Result<()> {
-    let out = PathBuf::from(take(args, "--out").context("--out DIR (holds the <id>.also1.game.png stills)")?);
+    let out = PathBuf::from(
+        take(args, "--out").context("--out DIR (holds the <id>.also1.game.png stills)")?,
+    );
     let mut rows: Vec<(String, Score)> = Vec::new();
-    let mut ids: Vec<String> = std::fs::read_dir(&out)?.filter_map(|e| e.ok()).filter_map(|e| e.file_name().to_str()?.strip_suffix(".also1.game.png").map(str::to_string)).collect();
+    let mut ids: Vec<String> = std::fs::read_dir(&out)?
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            e.file_name()
+                .to_str()?
+                .strip_suffix(".also1.game.png")
+                .map(str::to_string)
+        })
+        .collect();
     ids.sort();
     for id in ids {
         let ours = dir.join(format!("{id}.png"));
         if !ours.is_file() {
             continue;
         }
-        let (game, o) = (read(&out.join(format!("{id}.also1.game.png")))?, read(&ours)?);
+        let (game, o) = (
+            read(&out.join(format!("{id}.also1.game.png")))?,
+            read(&ours)?,
+        );
         let mask = mask_of(game.w, game.h, &[[0.62, 0.1, 1.0, 0.65]]);
         let s = score(&game, &o, &mask, &[])?;
         side(&game, &o, &mask, &out.join(format!("{id}.cab.side.png")))?;
-        println!("{id}	de {:.1}	dL {:+.1}	db {:+.1}	stops {:+.2}	edges missing {:.0}%	extra {:.0}%	shift {},{}", s.de, s.dl, s.db, s.stops, s.edge_missing, s.edge_extra, s.shift.0, s.shift.1);
+        println!(
+            "{id}	de {:.1}	dL {:+.1}	db {:+.1}	stops {:+.2}	edges missing {:.0}%	extra {:.0}%	shift {},{}",
+            s.de, s.dl, s.db, s.stops, s.edge_missing, s.edge_extra, s.shift.0, s.shift.1
+        );
         rows.push((id, s));
     }
-    ensure!(!rows.is_empty(), "no pairs: want {}/<id>.png next to {}/<id>.also1.game.png", dir.display(), out.display());
+    ensure!(
+        !rows.is_empty(),
+        "no pairs: want {}/<id>.png next to {}/<id>.also1.game.png",
+        dir.display(),
+        out.display()
+    );
     let n = rows.len() as f64;
-    println!("mean of {}	de {:.1}	edges missing {:.0}%	extra {:.0}%", rows.len(), rows.iter().map(|r| r.1.de).sum::<f64>() / n, rows.iter().map(|r| r.1.edge_missing).sum::<f64>() / n, rows.iter().map(|r| r.1.edge_extra).sum::<f64>() / n);
+    println!(
+        "mean of {}	de {:.1}	edges missing {:.0}%	extra {:.0}%",
+        rows.len(),
+        rows.iter().map(|r| r.1.de).sum::<f64>() / n,
+        rows.iter().map(|r| r.1.edge_missing).sum::<f64>() / n,
+        rows.iter().map(|r| r.1.edge_extra).sum::<f64>() / n
+    );
     Ok(())
 }
 
 /// `--camera-delta slice-cameras.json --out DIR [--only ID,ID]`: our default chase camera against the game's own, for
 /// every `<id>.game.json` in DIR. Prints metres and degrees apart.
 fn camera_delta(cams: &str, args: &mut Vec<String>) -> Result<()> {
-    let cams: Value = serde_json::from_str(&std::fs::read_to_string(cams).with_context(|| cams.to_string())?)?;
-    let dir = PathBuf::from(take(args, "--out").context("--out DIR with the <id>.game.json files")?);
-    let only: Option<Vec<String>> = take(args, "--only").map(|s| s.split(',').map(str::to_string).collect());
+    let cams: Value =
+        serde_json::from_str(&std::fs::read_to_string(cams).with_context(|| cams.to_string())?)?;
+    let dir =
+        PathBuf::from(take(args, "--out").context("--out DIR with the <id>.game.json files")?);
+    let only: Option<Vec<String>> =
+        take(args, "--only").map(|s| s.split(',').map(str::to_string).collect());
     for e in std::fs::read_dir(&dir)?.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let Some(id) = name.strip_suffix(".game.json") else { continue };
+        let Some(id) = name.strip_suffix(".game.json") else {
+            continue;
+        };
         if only.as_ref().is_some_and(|o| !o.iter().any(|x| x == id)) {
             continue;
         }
-        let Ok(game) = camera_exact(&cams, id, "cam2") else { continue };
+        let Ok(game) = camera_exact(&cams, id, "cam2") else {
+            continue;
+        };
         let pose: Value = serde_json::from_str(&std::fs::read_to_string(e.path())?)?;
         let ours = camera(&Value::Null, &Value::Null, &pose)?;
-        let d: Vec<f64> = (0..3).map(|i| ours.position[i] - game.position[i]).collect();
-        println!("{id}: position off {:.3} m (x {:+.3} y {:+.3} z {:+.3}), yaw {:+.3} deg, pitch {:+.3} deg, fov {:+.4}", d.iter().map(|v| v * v).sum::<f64>().sqrt(), d[0], d[1], d[2], (ours.yaw - game.yaw + 540.0).rem_euclid(360.0) - 180.0, ours.pitch - game.pitch, ours.fov_y - game.fov_y);
+        let d: Vec<f64> = (0..3)
+            .map(|i| ours.position[i] - game.position[i])
+            .collect();
+        println!(
+            "{id}: position off {:.3} m (x {:+.3} y {:+.3} z {:+.3}), yaw {:+.3} deg, pitch {:+.3} deg, fov {:+.4}",
+            d.iter().map(|v| v * v).sum::<f64>().sqrt(),
+            d[0],
+            d[1],
+            d[2],
+            (ours.yaw - game.yaw + 540.0).rem_euclid(360.0) - 180.0,
+            ours.pitch - game.pitch,
+            ours.fov_y - game.fov_y
+        );
     }
     Ok(())
 }
@@ -506,30 +725,71 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
         return camera_delta(&file, &mut args);
     }
     let spots_path = take(&mut args, "--spots").unwrap_or_else(|| "bench/parity-spots.json".into());
-    let out = PathBuf::from(take(&mut args, "--out").context("--out DIR (outside the repository: it holds game pictures)")?);
-    let flag = |args: &mut Vec<String>, name: &str| args.iter().position(|a| a == name).map(|i| args.remove(i)).is_some();
+    let out = PathBuf::from(
+        take(&mut args, "--out")
+            .context("--out DIR (outside the repository: it holds game pictures)")?,
+    );
+    let flag = |args: &mut Vec<String>, name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .map(|i| args.remove(i))
+            .is_some()
+    };
     let score_only = flag(&mut args, "--score-only");
     let ours_only = flag(&mut args, "--ours-only") || score_only;
     let rain = take(&mut args, "--weather").as_deref() == Some("rain");
     let want_ids = flag(&mut args, "--ids");
-    let cams: Option<Value> = take(&mut args, "--cameras").map(|p| -> Result<Value> { Ok(serde_json::from_str(&std::fs::read_to_string(&p).with_context(|| p.clone())?)?) }).transpose()?;
+    let cams: Option<Value> = take(&mut args, "--cameras")
+        .map(|p| -> Result<Value> {
+            Ok(serde_json::from_str(
+                &std::fs::read_to_string(&p).with_context(|| p.clone())?,
+            )?)
+        })
+        .transpose()?;
     let no_truck = flag(&mut args, "--no-truck");
-    let only: Option<Vec<String>> = take(&mut args, "--only").map(|s| s.split(',').map(str::to_string).collect());
-    let sky_all: Option<usize> = take(&mut args, "--sky").map(|s| s.parse().with_context(|| format!("--sky {s}: want a sky entry number"))).transpose()?;
-    let hours = take(&mut args, "--time").map(|s| wts_render::daylight::Clock::parse(&s).with_context(|| format!("--time {s}: want HH:MM"))).transpose()?;
-    let file: Value = serde_json::from_str(&std::fs::read_to_string(&spots_path).with_context(|| spots_path.clone())?).with_context(|| spots_path.clone())?;
+    let only: Option<Vec<String>> =
+        take(&mut args, "--only").map(|s| s.split(',').map(str::to_string).collect());
+    let sky_all: Option<usize> = take(&mut args, "--sky")
+        .map(|s| {
+            s.parse()
+                .with_context(|| format!("--sky {s}: want a sky entry number"))
+        })
+        .transpose()?;
+    let hours = take(&mut args, "--time")
+        .map(|s| {
+            wts_render::daylight::Clock::parse(&s)
+                .with_context(|| format!("--time {s}: want HH:MM"))
+        })
+        .transpose()?;
+    let file: Value = serde_json::from_str(
+        &std::fs::read_to_string(&spots_path).with_context(|| spots_path.clone())?,
+    )
+    .with_context(|| spots_path.clone())?;
     let size = file["size"].as_str().unwrap_or("1920x1080").to_string();
     let (w, h) = size.split_once('x').context("size WxH")?;
     let (w, h): (u32, u32) = (w.parse()?, h.parse()?);
     std::fs::create_dir_all(&out)?;
 
     if !ours_only {
-        let exe = std::env::current_exe()?.with_file_name(if cfg!(windows) { "wts-baseline.exe" } else { "wts-baseline" });
-        ensure!(exe.is_file(), "{} is not built (cargo build --release -p wts-baseline)", exe.display());
+        let exe = std::env::current_exe()?.with_file_name(if cfg!(windows) {
+            "wts-baseline.exe"
+        } else {
+            "wts-baseline"
+        });
+        ensure!(
+            exe.is_file(),
+            "{} is not built (cargo build --release -p wts-baseline)",
+            exe.display()
+        );
         let mut cmd = Command::new(&exe);
-        cmd.args(["shots", "--spots", &spots_path, "--size", &size]).arg("--out").arg(&out);
+        cmd.args(["shots", "--spots", &spots_path, "--size", &size])
+            .arg("--out")
+            .arg(&out);
         for name in ["--runner", "--repo", "--mod", "--run-dir"] {
-            cmd.args([name, &take(&mut args, name).with_context(|| format!("{name} (or --ours-only)"))?]);
+            cmd.args([
+                name,
+                &take(&mut args, name).with_context(|| format!("{name} (or --ours-only)"))?,
+            ]);
         }
         for (name, key) in [("--time", "time"), ("--weather", "weather")] {
             if let Some(v) = file[key].as_str() {
@@ -557,8 +817,18 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
 
     // The sky entry per spot: the spot's own `"sky"`, else `--sky`, else the file's `"sky"`, else the
     // climate's clear pick. Pin the stock side to the same index (`g_set_weather 0 i`, `g_set_skybox N`).
-    let sky_of = |spot: &Value| spot["sky"].as_u64().map(|n| n as usize).or(sky_all).or(file["sky"].as_u64().map(|n| n as usize));
-    let world = if score_only { None } else { Some(World::open(c)?) };
+    let sky_of = |spot: &Value| {
+        spot["sky"]
+            .as_u64()
+            .map(|n| n as usize)
+            .or(sky_all)
+            .or(file["sky"].as_u64().map(|n| n as usize))
+    };
+    let world = if score_only {
+        None
+    } else {
+        Some(World::open(c)?)
+    };
     let file_mask = boxes(&file["mask"])?;
     let mut rows: Vec<(String, String, Option<Score>)> = Vec::new();
     for spot in file["spots"].as_array().context("spots")? {
@@ -570,14 +840,37 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
         let path = |ext: &str| out.join(format!("{id}.{ext}"));
         let one = || -> Result<Score> {
             let mut id_pic = None;
-            let pose: Value = serde_json::from_str(&std::fs::read_to_string(path("game.json")).with_context(|| format!("{} (run without --ours-only first)", path("game.json").display()))?)?;
+            let pose: Value = serde_json::from_str(
+                &std::fs::read_to_string(path("game.json")).with_context(|| {
+                    format!(
+                        "{} (run without --ours-only first)",
+                        path("game.json").display()
+                    )
+                })?,
+            )?;
             let cam = match &cams {
                 Some(cams) => camera_exact(cams, &id, "cam2")?,
                 None => camera(&file, spot, &pose)?,
             };
             if let Some(world) = &world {
                 let t = Instant::now();
-                let (rgba, ids) = render(c, world, &cam, w, h, spot["radius"].as_f64().or(file["radius"].as_f64()).unwrap_or(1500.0), hours, rain, want_ids, sky_of(spot), truck_pose(&pose, no_truck), truck_pose(&pose, false).map(|t| t.0))?;
+                let (rgba, ids) = render(
+                    c,
+                    world,
+                    &cam,
+                    w,
+                    h,
+                    spot["radius"]
+                        .as_f64()
+                        .or(file["radius"].as_f64())
+                        .unwrap_or(1500.0),
+                    hours,
+                    rain,
+                    want_ids,
+                    sky_of(spot),
+                    truck_pose(&pose, no_truck),
+                    truck_pose(&pose, false).map(|t| t.0),
+                )?;
                 id_pic = ids;
                 crate::shot::write_png(&path("ours.png"), w, h, &rgba)?;
                 eprintln!("{id}: rendered in {:.1} s", t.elapsed().as_secs_f64());
@@ -586,13 +879,19 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
             let mut m = file_mask.clone();
             m.extend(boxes(&spot["mask"])?);
             let mask = mask_of(game.w, game.h, &m);
-            let regions: Vec<(String, Vec<Box4>)> = REGIONS.iter().map(|r| Ok((r.to_string(), boxes(&spot["regions"][r])?))).collect::<Result<_>>()?;
+            let regions: Vec<(String, Vec<Box4>)> = REGIONS
+                .iter()
+                .map(|r| Ok((r.to_string(), boxes(&spot["regions"][r])?)))
+                .collect::<Result<_>>()?;
             let s = score(&game, &ours, &mask, &regions)?;
             side(&game, &ours, &mask, &path("side.png"))?;
             if let (Some(ids), Some(world)) = (&id_pic, &world) {
                 crate::parity_ids::attribute(&id, &game, &ours, &mask, ids, &world.vfs, &out)?;
             }
-            std::fs::write(path("score.json"), serde_json::to_string_pretty(&score_json(&id, &cam, &s))?)?;
+            std::fs::write(
+                path("score.json"),
+                serde_json::to_string_pretty(&score_json(&id, &cam, &s))?,
+            )?;
             Ok(s)
         };
         match one() {
@@ -604,16 +903,52 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
     }
 
-    let mut md = String::from("| Spot | Kind | dE all | sky | road | terrain | vegetation | buildings | dL | da | db | stops | edges missing % | edges extra % | shift px |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
-    let mut tsv = String::from("id\tkind\tde\tsky\troad\tterrain\tvegetation\tbuildings\tdl\tda\tdb\tstops\tedge_missing\tedge_extra\tshift_x\tshift_y\n");
+    let mut md = String::from(
+        "| Spot | Kind | dE all | sky | road | terrain | vegetation | buildings | dL | da | db | stops | edges missing % | edges extra % | shift px |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+    );
+    let mut tsv = String::from(
+        "id\tkind\tde\tsky\troad\tterrain\tvegetation\tbuildings\tdl\tda\tdb\tstops\tedge_missing\tedge_extra\tshift_x\tshift_y\n",
+    );
     for (id, kind, s) in &rows {
         let Some(s) = s else {
             md += &format!("| `{id}` | {kind} | no picture |\n");
             continue;
         };
-        let reg: Vec<String> = REGIONS.iter().map(|r| s.regions.iter().find(|x| x.0 == *r).map_or("-".into(), |x| format!("{:.1}", x.1))).collect();
-        md += &format!("| `{id}` | {kind} | {:.1} | {} | {:+.1} | {:+.1} | {:+.1} | {:+.2} | {:.0} | {:.0} | {},{} |\n", s.de, reg.join(" | "), s.dl, s.da, s.db, s.stops, s.edge_missing, s.edge_extra, s.shift.0, s.shift.1);
-        tsv += &format!("{id}\t{kind}\t{:.1}\t{}\t{:.1}\t{:.1}\t{:.1}\t{:.2}\t{:.1}\t{:.1}\t{}\t{}\n", s.de, reg.join("\t"), s.dl, s.da, s.db, s.stops, s.edge_missing, s.edge_extra, s.shift.0, s.shift.1);
+        let reg: Vec<String> = REGIONS
+            .iter()
+            .map(|r| {
+                s.regions
+                    .iter()
+                    .find(|x| x.0 == *r)
+                    .map_or("-".into(), |x| format!("{:.1}", x.1))
+            })
+            .collect();
+        md += &format!(
+            "| `{id}` | {kind} | {:.1} | {} | {:+.1} | {:+.1} | {:+.1} | {:+.2} | {:.0} | {:.0} | {},{} |\n",
+            s.de,
+            reg.join(" | "),
+            s.dl,
+            s.da,
+            s.db,
+            s.stops,
+            s.edge_missing,
+            s.edge_extra,
+            s.shift.0,
+            s.shift.1
+        );
+        tsv += &format!(
+            "{id}\t{kind}\t{:.1}\t{}\t{:.1}\t{:.1}\t{:.1}\t{:.2}\t{:.1}\t{:.1}\t{}\t{}\n",
+            s.de,
+            reg.join("\t"),
+            s.dl,
+            s.da,
+            s.db,
+            s.stops,
+            s.edge_missing,
+            s.edge_extra,
+            s.shift.0,
+            s.shift.1
+        );
     }
     let have: Vec<&Score> = rows.iter().filter_map(|r| r.2.as_ref()).collect();
     if !have.is_empty() {
@@ -622,11 +957,29 @@ pub fn parity(c: &Common, mut args: Vec<String>) -> Result<()> {
         let reg: Vec<String> = REGIONS
             .iter()
             .map(|r| {
-                let v: Vec<f64> = have.iter().filter_map(|s| s.regions.iter().find(|x| x.0 == *r).map(|x| x.1)).collect();
-                if v.is_empty() { "-".into() } else { format!("{:.1}", v.iter().sum::<f64>() / v.len() as f64) }
+                let v: Vec<f64> = have
+                    .iter()
+                    .filter_map(|s| s.regions.iter().find(|x| x.0 == *r).map(|x| x.1))
+                    .collect();
+                if v.is_empty() {
+                    "-".into()
+                } else {
+                    format!("{:.1}", v.iter().sum::<f64>() / v.len() as f64)
+                }
             })
             .collect();
-        md += &format!("| **mean of {}** | | {:.1} | {} | {:+.1} | {:+.1} | {:+.1} | {:+.2} | {:.0} | {:.0} | |\n", have.len(), avg(&|s| s.de), reg.join(" | "), avg(&|s| s.dl), avg(&|s| s.da), avg(&|s| s.db), avg(&|s| s.stops), avg(&|s| s.edge_missing), avg(&|s| s.edge_extra));
+        md += &format!(
+            "| **mean of {}** | | {:.1} | {} | {:+.1} | {:+.1} | {:+.1} | {:+.2} | {:.0} | {:.0} | |\n",
+            have.len(),
+            avg(&|s| s.de),
+            reg.join(" | "),
+            avg(&|s| s.dl),
+            avg(&|s| s.da),
+            avg(&|s| s.db),
+            avg(&|s| s.stops),
+            avg(&|s| s.edge_missing),
+            avg(&|s| s.edge_extra)
+        );
     }
     if only.is_none() {
         std::fs::write(out.join("scores.md"), &md)?;
@@ -648,7 +1001,11 @@ mod tests {
     use super::*;
 
     fn flat(w: u32, h: u32, c: [u8; 3]) -> Rgba {
-        Rgba { w, h, px: (0..w * h).flat_map(|_| [c[0], c[1], c[2], 255]).collect() }
+        Rgba {
+            w,
+            h,
+            px: (0..w * h).flat_map(|_| [c[0], c[1], c[2], 255]).collect(),
+        }
     }
 
     fn square(img: &mut Rgba, x0: u32, y0: u32, n: u32, c: [u8; 3]) {
@@ -664,7 +1021,13 @@ mod tests {
     fn same_picture_scores_zero() {
         let mut a = flat(320, 240, [90, 120, 60]);
         square(&mut a, 100, 80, 60, [230, 230, 230]);
-        let s = score(&a, &a, &vec![false; 320 * 240], &[("road".into(), vec![[0.0, 0.5, 1.0, 1.0]])]).unwrap();
+        let s = score(
+            &a,
+            &a,
+            &vec![false; 320 * 240],
+            &[("road".into(), vec![[0.0, 0.5, 1.0, 1.0]])],
+        )
+        .unwrap();
         assert!(s.de < 1e-9 && s.edge_missing < 1e-9 && s.edge_extra < 1e-9 && s.shift == (0, 0));
         assert!(s.regions[0].1 < 1e-9);
     }

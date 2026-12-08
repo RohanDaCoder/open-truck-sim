@@ -59,7 +59,8 @@ const TRUCK_ACCEL: f32 = 0.8;
 const PLAYER_HALF_WIDTH: f32 = 1.3;
 /// The trailer's nose ahead of the tractor's last axle, meters.
 const TRAILER_NOSE: f32 = 2.2;
-pub(super) const LENS_COLORS: [[f32; 3]; 3] = [[1.0, 0.07, 0.04], [1.0, 0.70, 0.04], [0.08, 1.0, 0.42]];
+pub(super) const LENS_COLORS: [[f32; 3]; 3] =
+    [[1.0, 0.07, 0.04], [1.0, 0.70, 0.04], [0.08, 1.0, 0.42]];
 
 /// One model instance of a pool slot's vehicle.
 struct PartInst {
@@ -126,24 +127,54 @@ struct Cooked {
 
 fn cook(vfs: &Vfs, pmd: &str) -> Result<Cooked> {
     let stem = pmd.trim_end_matches(".pmd");
-    let pmg = vfs.read(&format!("{stem}.pmg")).with_context(|| format!("{stem}.pmg"))?;
+    let pmg = vfs
+        .read(&format!("{stem}.pmg"))
+        .with_context(|| format!("{stem}.pmg"))?;
     let model = Model::parse(pmd, &vfs.read(pmd).with_context(|| pmd.to_string())?, &pmg)?;
-    let inputs: Vec<MeshInput<'_>> = model.pieces.iter().map(|p| MeshInput { material: p.material as u32, part: p.part as u32, positions: &p.positions, normals: &p.normals, uvs: &p.uvs, indices: &p.indices }).collect();
-    let extras: Vec<PieceExtra<'_>> = model.pieces.iter().map(|p| PieceExtra { colors: &p.colors, uv1: &p.uv1, uv2: &p.uv2 }).collect();
+    let inputs: Vec<MeshInput<'_>> = model
+        .pieces
+        .iter()
+        .map(|p| MeshInput {
+            material: p.material as u32,
+            part: p.part as u32,
+            positions: &p.positions,
+            normals: &p.normals,
+            uvs: &p.uvs,
+            indices: &p.indices,
+        })
+        .collect();
+    let extras: Vec<PieceExtra<'_>> = model
+        .pieces
+        .iter()
+        .map(|p| PieceExtra {
+            colors: &p.colors,
+            uv1: &p.uv1,
+            uv2: &p.uv2,
+        })
+        .collect();
     let abs = format!("/{}", pmd.trim_start_matches('/'));
     Ok(Cooked {
         mesh: Arc::new(cook_mesh_ex(&inputs, &extras)),
         looks: model.desc.looks.clone(),
         variants: model.desc.variants.clone(),
         visible: model.desc.visible.clone(),
-        materials: model.desc.materials.iter().map(|row| row.iter().map(|m| resolve_material(&abs, m)).collect()).collect(),
+        materials: model
+            .desc
+            .materials
+            .iter()
+            .map(|row| row.iter().map(|m| resolve_material(&abs, m)).collect())
+            .collect(),
         locators: locator::parse(&pmg)?,
     })
 }
 
 fn texture(vfs: &Vfs, tobj: &str) -> Result<CookedTexture> {
     let t = vfs.texture(tobj, 16384)?;
-    Ok(if !t.format.is_bc() && !t.rg16.is_empty() { wts_cook::texture::rg16_as_it_is(&t) } else { wts_cook::texture::as_it_is(&t) })
+    Ok(if !t.format.is_bc() && !t.rg16.is_empty() {
+        wts_cook::texture::rg16_as_it_is(&t)
+    } else {
+        wts_cook::texture::as_it_is(&t)
+    })
 }
 
 /// A flat disc of radius 1 around the origin, facing +Z and -Z.
@@ -161,7 +192,17 @@ pub(super) fn disc() -> CookedMesh {
         let (a, b) = (1 + k, 1 + (k + 1) % N as u32);
         indices.extend([0, a, b, 0, b, a]);
     }
-    cook_mesh_ex(&[MeshInput { material: 0, part: 0, positions: &positions, normals: &normals, uvs: &uvs, indices: &indices }], &[])
+    cook_mesh_ex(
+        &[MeshInput {
+            material: 0,
+            part: 0,
+            positions: &positions,
+            normals: &normals,
+            uvs: &uvs,
+            indices: &indices,
+        }],
+        &[],
+    )
 }
 
 /// One vehicle model to put in pool slots.
@@ -175,19 +216,43 @@ struct Choice {
 /// Reads the vehicles and the signals around `at`, puts them in the renderer
 /// and starts the simulation. `at` is the player's start.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: Arc<Graph>, renderer: &mut Renderer, map: &str, at: [f64; 3], spec: &TruckSpec, script: bool, park: bool) -> Result<TrafficDraw> {
+pub(super) fn start(
+    vfs: &Arc<Vfs>,
+    defs: &Arc<WorldDefs>,
+    jobs: &Jobs,
+    graph: Arc<Graph>,
+    renderer: &mut Renderer,
+    map: &str,
+    at: [f64; 3],
+    spec: &TruckSpec,
+    script: bool,
+    park: bool,
+) -> Result<TrafficDraw> {
     let t0 = Instant::now();
-    let signals = Arc::new(SignalSet::build(vfs, defs, jobs, map, [at[0], at[2]], SIGNAL_RADIUS)?);
+    let signals = Arc::new(SignalSet::build(
+        vfs,
+        defs,
+        jobs,
+        map,
+        [at[0], at[2]],
+        SIGNAL_RADIUS,
+    )?);
     let t_signals = t0.elapsed().as_secs_f64();
 
     // ---- which vehicles: a spread over the car list, and the first trucks that have a chassis
     let cars = vehicles::load(vfs, "def/vehicle/traffic_storage_car.sii", false);
     let mut trucks = Vec::new();
     let (files, _) = vfs.list("def/vehicle");
-    let mut truck_files: Vec<&String> = files.iter().filter(|f| f.starts_with("traffic_storage_truck") && f.ends_with(".sii")).collect();
+    let mut truck_files: Vec<&String> = files
+        .iter()
+        .filter(|f| f.starts_with("traffic_storage_truck") && f.ends_with(".sii"))
+        .collect();
     truck_files.sort();
     for f in truck_files {
-        if let Some(d) = vehicles::load(vfs, &format!("def/vehicle/{f}"), true).into_iter().next() {
+        if let Some(d) = vehicles::load(vfs, &format!("def/vehicle/{f}"), true)
+            .into_iter()
+            .next()
+        {
             trucks.push(d);
         }
     }
@@ -195,13 +260,21 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
         bail!("def/vehicle/traffic_storage_car.sii: no vehicle with a chassis model");
     }
     let stride = (cars.len() / CAR_MODELS).max(1);
-    let mut wanted: Vec<vehicles::VehicleDef> = cars.into_iter().step_by(stride).take(CAR_MODELS).collect();
+    let mut wanted: Vec<vehicles::VehicleDef> =
+        cars.into_iter().step_by(stride).take(CAR_MODELS).collect();
     let car_count = wanted.len();
     let truck_stride = (trucks.len() / TRUCK_MODELS).max(1);
     wanted.extend(trucks.into_iter().step_by(truck_stride).take(TRUCK_MODELS));
 
     // ---- every model, cooked on the jobs
-    let mut paths: Vec<String> = wanted.iter().flat_map(|d| std::iter::once(d.chassis.clone()).chain(d.front_wheel.clone()).chain(d.rear_wheels.iter().map(|w| w.1.clone()))).collect();
+    let mut paths: Vec<String> = wanted
+        .iter()
+        .flat_map(|d| {
+            std::iter::once(d.chassis.clone())
+                .chain(d.front_wheel.clone())
+                .chain(d.rear_wheels.iter().map(|w| w.1.clone()))
+        })
+        .collect();
     paths.sort();
     paths.dedup();
     let cooked: Vec<Result<Cooked>> = jobs.map(&paths, 1, &|p| cook(vfs, p));
@@ -214,34 +287,77 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
             Ok(c) => {
                 model_at.insert(path, models.len());
                 models.push(c);
-                meshes.push(SharedMesh { key: path_hash(&format!("/play/traffic/{path}")), data: c.mesh.clone() });
+                meshes.push(SharedMesh {
+                    key: path_hash(&format!("/play/traffic/{path}")),
+                    data: c.mesh.clone(),
+                });
             }
             Err(e) => notes.push(format!("{path}: not loaded ({e:#})")),
         }
     }
     let lens_mesh = meshes.len() as u32;
-    meshes.push(SharedMesh { key: path_hash("/play/traffic/lens disc"), data: Arc::new(disc()) });
+    meshes.push(SharedMesh {
+        key: path_hash("/play/traffic/lens disc"),
+        data: Arc::new(disc()),
+    });
 
     let mut choices: Vec<Choice> = Vec::new();
     for def in wanted {
-        let Some(&chassis) = model_at.get(def.chassis.as_str()) else { continue };
+        let Some(&chassis) = model_at.get(def.chassis.as_str()) else {
+            continue;
+        };
         let mut wheels = Vec::new();
-        for l in models[chassis].locators.iter().filter(|l| l.name.starts_with("wheel_")) {
+        for l in models[chassis]
+            .locators
+            .iter()
+            .filter(|l| l.name.starts_with("wheel_"))
+        {
             let front = l.name.starts_with("wheel_f_");
             // `wheel_r_2` and `wheel_r_3` are the second rear axle.
-            let axle = l.name.rsplit('_').next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0) / 2;
-            let model = if front { def.front_wheel.as_deref() } else { def.rear_wheels.iter().rev().find(|w| w.0 <= axle).or(def.rear_wheels.first()).map(|w| w.1.as_str()) };
+            let axle = l
+                .name
+                .rsplit('_')
+                .next()
+                .and_then(|n| n.parse::<usize>().ok())
+                .unwrap_or(0)
+                / 2;
+            let model = if front {
+                def.front_wheel.as_deref()
+            } else {
+                def.rear_wheels
+                    .iter()
+                    .rev()
+                    .find(|w| w.0 <= axle)
+                    .or(def.rear_wheels.first())
+                    .map(|w| w.1.as_str())
+            };
             if let Some(&m) = model.and_then(|m| model_at.get(m)) {
-                wheels.push((Vec3::from_array(l.position), Quat::from_array(l.rotation).normalize(), m, l.position[0] < 0.0));
+                wheels.push((
+                    Vec3::from_array(l.position),
+                    Quat::from_array(l.rotation).normalize(),
+                    m,
+                    l.position[0] < 0.0,
+                ));
             }
         }
         if wheels.is_empty() {
-            notes.push(format!("{}: no wheel placed (no wheel_* locator or no wheel model)", def.name));
+            notes.push(format!(
+                "{}: no wheel placed (no wheel_* locator or no wheel model)",
+                def.name
+            ));
         }
-        choices.push(Choice { def, chassis, wheels });
+        choices.push(Choice {
+            def,
+            chassis,
+            wheels,
+        });
     }
-    let cars: Vec<usize> = (0..choices.len()).filter(|&i| !choices[i].def.truck).collect();
-    let trucks: Vec<usize> = (0..choices.len()).filter(|&i| choices[i].def.truck).collect();
+    let cars: Vec<usize> = (0..choices.len())
+        .filter(|&i| !choices[i].def.truck)
+        .collect();
+    let trucks: Vec<usize> = (0..choices.len())
+        .filter(|&i| choices[i].def.truck)
+        .collect();
     if cars.is_empty() {
         bail!("no AI car model could be loaded");
     }
@@ -252,14 +368,27 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
     let mut texture_of: Vec<Option<String>> = Vec::new();
     let mut material = |path: &str, paint: [f32; 3]| -> u32 {
         let info = material_info(vfs, path);
-        let painted = Material::load(vfs, path).map(|m| m.effect.contains("paint")).unwrap_or(false);
+        let painted = Material::load(vfs, path)
+            .map(|m| m.effect.contains("paint"))
+            .unwrap_or(false);
         let paint = if painted { paint } else { [1.0; 3] };
         let key = (path.to_string(), paint.map(f32::to_bits));
         if let Some(i) = material_at.get(&key) {
             return *i;
         }
-        let tint = [info.tint[0] * paint[0], info.tint[1] * paint[1], info.tint[2] * paint[2]];
-        materials.push(SharedMaterial { key: path_hash(&format!("{path}#traffic{paint:?}")), flags: info.flags, tint, texture: None, hidden: info.hidden, shading: Default::default() });
+        let tint = [
+            info.tint[0] * paint[0],
+            info.tint[1] * paint[1],
+            info.tint[2] * paint[2],
+        ];
+        materials.push(SharedMaterial {
+            key: path_hash(&format!("{path}#traffic{paint:?}")),
+            flags: info.flags,
+            tint,
+            texture: None,
+            hidden: info.hidden,
+            shading: Default::default(),
+        });
         texture_of.push(if info.hidden { None } else { info.texture });
         material_at.insert(key, materials.len() as u32 - 1);
         materials.len() as u32 - 1
@@ -274,46 +403,107 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
     let mut slots: Vec<Vec<PartInst>> = Vec::new();
     let mut kinds: Vec<Kind> = Vec::new();
     for slot in 0..MAX_VEHICLES {
-        let which = if slot % 5 == 4 && !trucks.is_empty() { trucks[(slot / 5) % trucks.len()] } else { cars[slot % cars.len()] };
+        let which = if slot % 5 == 4 && !trucks.is_empty() {
+            trucks[(slot / 5) % trucks.len()]
+        } else {
+            cars[slot % cars.len()]
+        };
         let c = &choices[which];
-        let paint = if c.def.colors.is_empty() { [1.0; 3] } else { c.def.colors[(slot * 7 + 3) % c.def.colors.len()] };
+        let paint = if c.def.colors.is_empty() {
+            [1.0; 3]
+        } else {
+            c.def.colors[(slot * 7 + 3) % c.def.colors.len()]
+        };
         let mut draws_of = |model: usize, variant: &str, look: &str| -> Vec<(u32, u32)> {
             let m = models[model];
-            let v = m.variants.iter().position(|&t| t == wts_formats::token(variant)).unwrap_or(0);
-            let l = m.looks.iter().position(|&t| t == wts_formats::token(look)).unwrap_or(0);
+            let v = m
+                .variants
+                .iter()
+                .position(|&t| t == wts_formats::token(variant))
+                .unwrap_or(0);
+            let l = m
+                .looks
+                .iter()
+                .position(|&t| t == wts_formats::token(look))
+                .unwrap_or(0);
             let mut out = Vec::new();
             for (si, s) in m.mesh.submeshes.iter().enumerate() {
-                let shown = m.visible.get(v).and_then(|r| r.get(s.part as usize)).copied().unwrap_or(true);
-                if let (true, Some(path)) = (shown, m.materials.get(l).and_then(|r| r.get(s.material as usize)).filter(|p| !p.is_empty())) {
+                let shown = m
+                    .visible
+                    .get(v)
+                    .and_then(|r| r.get(s.part as usize))
+                    .copied()
+                    .unwrap_or(true);
+                if let (true, Some(path)) = (
+                    shown,
+                    m.materials
+                        .get(l)
+                        .and_then(|r| r.get(s.material as usize))
+                        .filter(|p| !p.is_empty()),
+                ) {
                     out.push((si as u32, material(path, paint)));
                 }
             }
             out
         };
         let mut parts = Vec::new();
-        parts.push(PartInst { instance: placed.len(), pos: Vec3::ZERO, basis: Mat3::IDENTITY, radius: 0.0 });
-        placed.push(Placed { mesh: c.chassis as u32, draws: draws_of(c.chassis, &c.def.variant, &c.def.look) });
+        parts.push(PartInst {
+            instance: placed.len(),
+            pos: Vec3::ZERO,
+            basis: Mat3::IDENTITY,
+            radius: 0.0,
+        });
+        placed.push(Placed {
+            mesh: c.chassis as u32,
+            draws: draws_of(c.chassis, &c.def.variant, &c.def.look),
+        });
         for &(pos, rot, model, left) in &c.wheels {
             let mesh = &models[model].mesh;
             let radius = ((mesh.max[1] - mesh.min[1]) * 0.5).max(0.15);
-            parts.push(PartInst { instance: placed.len(), pos, basis: Mat3::from_quat(rot), radius });
-            placed.push(Placed { mesh: model as u32, draws: draws_of(model, if left { "left" } else { "right" }, "default") });
+            parts.push(PartInst {
+                instance: placed.len(),
+                pos,
+                basis: Mat3::from_quat(rot),
+                radius,
+            });
+            placed.push(Placed {
+                mesh: model as u32,
+                draws: draws_of(model, if left { "left" } else { "right" }, "default"),
+            });
         }
         slots.push(parts);
         let body = &models[c.chassis].mesh;
         // Models look along -Z: the front bumper is the smallest z.
-        kinds.push(Kind { front: (-body.min[2]).max(1.0), back: body.max[2].max(1.0), half_width: body.max[0].max(-body.min[0]).clamp(0.7, 1.4), truck: c.def.truck, max_speed: (c.def.max_speed_kph / 3.6).max(8.0), accel: if c.def.truck { TRUCK_ACCEL } else { CAR_ACCEL } });
+        kinds.push(Kind {
+            front: (-body.min[2]).max(1.0),
+            back: body.max[2].max(1.0),
+            half_width: body.max[0].max(-body.min[0]).clamp(0.7, 1.4),
+            truck: c.def.truck,
+            max_speed: (c.def.max_speed_kph / 3.6).max(8.0),
+            accel: if c.def.truck { TRUCK_ACCEL } else { CAR_ACCEL },
+        });
     }
     drop(material);
 
     // ---- the lamp materials and the lens pool
     let lamp_material = materials.len() as u32;
     for (k, color) in LENS_COLORS.iter().enumerate() {
-        materials.push(SharedMaterial { key: path_hash(&format!("/play/traffic/lamp {k}")), flags: MAT_LAMP, tint: *color, texture: None, hidden: false, shading: Default::default() });
+        materials.push(SharedMaterial {
+            key: path_hash(&format!("/play/traffic/lamp {k}")),
+            flags: MAT_LAMP,
+            tint: *color,
+            texture: None,
+            hidden: false,
+            shading: Default::default(),
+        });
         texture_of.push(None);
     }
     let vehicle_instances = placed.len();
-    let lens_first = [vehicle_instances, vehicle_instances + LENS_POOL, vehicle_instances + 2 * LENS_POOL];
+    let lens_first = [
+        vehicle_instances,
+        vehicle_instances + LENS_POOL,
+        vehicle_instances + 2 * LENS_POOL,
+    ];
 
     // ---- textures, read on the jobs
     let mut tobjs: Vec<String> = texture_of.iter().flatten().cloned().collect();
@@ -326,7 +516,13 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
         match t {
             Ok(t) => {
                 texture_bytes += t.bytes();
-                textures.insert(path, SharedTexture { key: path_hash(path), tex: Arc::new(t) });
+                textures.insert(
+                    path,
+                    SharedTexture {
+                        key: path_hash(path),
+                        tex: Arc::new(t),
+                    },
+                );
             }
             Err(e) => notes.push(format!("{path}: texture not loaded ({e:#})")),
         }
@@ -338,7 +534,12 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
     // ---- the chunk
     let (mesh_count, material_count) = (meshes.len(), materials.len());
     let draw_count: usize = placed.iter().map(|p| p.draws.len()).sum::<usize>() + 3 * LENS_POOL;
-    let mut chunk = SharedChunk::new(meshes, materials, vehicle_instances + 3 * LENS_POOL, draw_count);
+    let mut chunk = SharedChunk::new(
+        meshes,
+        materials,
+        vehicle_instances + 3 * LENS_POOL,
+        draw_count,
+    );
     let mut draws = 0usize;
     for p in &placed {
         let i = chunk.instance([0.0; 3], Mat3::IDENTITY.to_cols_array_2d());
@@ -354,7 +555,11 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
     }
     renderer.add_movers(chunk)?;
 
-    let models_text = choices.iter().map(|c| c.def.name.as_str()).collect::<Vec<_>>().join(", ");
+    let models_text = choices
+        .iter()
+        .map(|c| c.def.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
     println!(
         "traffic: {} signals with {} lenses within {SIGNAL_RADIUS:.0} m (read in {t_signals:.2} s); {car_count} car and {} truck models ({models_text}), {mesh_count} meshes, {material_count} materials, {} textures ({:.0} MiB), {} vehicle instances, {draws} draws; read and cooked in {:.2} s",
         signals.signals.len(),
@@ -370,9 +575,21 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
     }
 
     // The player's truck as traffic sees it: bumper to the end of the frame (no trailer yet).
-    let (first, last) = spec.axles.iter().fold((0.0f32, 0.0f32), |(a, b), x| (a.min(x.z), b.max(x.z)));
-    let boxes = kinds.iter().map(|k| [k.front, k.back, k.half_width]).collect(); // spawn_sweep.rs: the bodies a job trailer may not be made in
-    let sim = Sim::new(graph, signals.clone(), kinds, TARGET, vehicles::stop_rule_params(vfs));
+    let (first, last) = spec
+        .axles
+        .iter()
+        .fold((0.0f32, 0.0f32), |(a, b), x| (a.min(x.z), b.max(x.z)));
+    let boxes = kinds
+        .iter()
+        .map(|k| [k.front, k.back, k.half_width])
+        .collect(); // spawn_sweep.rs: the bodies a job trailer may not be made in
+    let sim = Sim::new(
+        graph,
+        signals.clone(),
+        kinds,
+        TARGET,
+        vehicles::stop_rule_params(vfs),
+    );
     Ok(TrafficDraw {
         traffic: Traffic::new(sim),
         boxes,
@@ -417,7 +634,16 @@ impl TrafficDraw {
     /// behind the truck's origin when they stand in line; it stays an obstacle
     /// when it is left standing uncoupled.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn frame(&mut self, jobs: &Jobs, renderer: &mut Renderer, dt: f64, pos: DVec3, rot: Quat, speed: f32, trailer: Option<([f64; 3], [f32; 4], f32)>) {
+    pub(super) fn frame(
+        &mut self,
+        jobs: &Jobs,
+        renderer: &mut Renderer,
+        dt: f64,
+        pos: DVec3,
+        rot: Quat,
+        speed: f32,
+        trailer: Option<([f64; 3], [f32; 4], f32)>,
+    ) {
         wts_trace::zone!("traffic frame");
         let flat = |q: Quat| {
             let f = q * Vec3::NEG_Z;
@@ -429,23 +655,55 @@ impl TrafficDraw {
         self.clock += dt;
         if dt * 1e3 > SLOW_MS && self.clock > 1.0 {
             // The slowest SLOW_KEPT are kept.
-            let entry = (self.clock as f32, (dt * 1e3) as f32, !self.pending.is_empty() || self.held_frames > 0);
-            if let Some(least) = self.slow.iter_mut().min_by(|a, b| a.1.total_cmp(&b.1)).filter(|l| l.1 < entry.1) {
+            let entry = (
+                self.clock as f32,
+                (dt * 1e3) as f32,
+                !self.pending.is_empty() || self.held_frames > 0,
+            );
+            if let Some(least) = self
+                .slow
+                .iter_mut()
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .filter(|l| l.1 < entry.1)
+            {
                 *least = entry;
             }
             self.slow_count += 1;
         }
-        let mut player = Player { position: pos.to_array(), speed, parts: [Part { position: pos.to_array(), forward: [h.x, h.y], front: self.front, back: self.back, half_width: PLAYER_HALF_WIDTH }; 2], count: 1 };
+        let mut player = Player {
+            position: pos.to_array(),
+            speed,
+            parts: [Part {
+                position: pos.to_array(),
+                forward: [h.x, h.y],
+                front: self.front,
+                back: self.back,
+                half_width: PLAYER_HALF_WIDTH,
+            }; 2],
+            count: 1,
+        };
         if let Some((at, turned, reach)) = trailer {
             let (at, th) = (DVec3::from_array(at), flat(Quat::from_array(turned)));
             // The run starts coupled and in line: the tail is `reach` behind the truck's origin, and
             // the nose is taken as TRAILER_NOSE ahead of the truck's last axle (the trailer's own
             // box is not handed to this file).
-            let along = |p: DVec3| ((p.x - at.x) * f64::from(th.x) + (p.z - at.z) * f64::from(th.y)) as f32;
+            let along =
+                |p: DVec3| ((p.x - at.x) * f64::from(th.x) + (p.z - at.z) * f64::from(th.y)) as f32;
             let tf = DVec3::new(f64::from(h.x), 0.0, f64::from(h.y));
             let fifth = pos - tf * f64::from(self.back - 1.5);
-            let (front, back) = *self.trailer_ends.get_or_insert_with(|| (along(fifth) + TRAILER_NOSE, (reach - (self.back - 1.5) - along(fifth)).max(1.0)));
-            player.parts[1] = Part { position: at.to_array(), forward: [th.x, th.y], front, back, half_width: PLAYER_HALF_WIDTH };
+            let (front, back) = *self.trailer_ends.get_or_insert_with(|| {
+                (
+                    along(fifth) + TRAILER_NOSE,
+                    (reach - (self.back - 1.5) - along(fifth)).max(1.0),
+                )
+            });
+            player.parts[1] = Part {
+                position: at.to_array(),
+                forward: [th.x, th.y],
+                front,
+                back,
+                half_width: PLAYER_HALF_WIDTH,
+            };
             player.count = 2;
         }
         self.traffic.frame(jobs, dt, player, &mut self.poses);
@@ -461,12 +719,18 @@ impl TrafficDraw {
                 continue;
             }
             alive += 1;
-            let f = Vec3::from_array(pose.forward).try_normalize().unwrap_or(Vec3::NEG_Z);
+            let f = Vec3::from_array(pose.forward)
+                .try_normalize()
+                .unwrap_or(Vec3::NEG_Z);
             let x = f.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
             let b = Mat3::from_cols(x, (-f).cross(x), -f);
             let at = (DVec3::from_array(pose.position) - origin).as_vec3();
             for p in slot {
-                let basis = if p.radius > 0.0 { b * p.basis * Mat3::from_rotation_x(-pose.travelled / p.radius) } else { b };
+                let basis = if p.radius > 0.0 {
+                    b * p.basis * Mat3::from_rotation_x(-pose.travelled / p.radius)
+                } else {
+                    b
+                };
                 renderer.set_mover(p.instance, at + b * p.pos, basis);
             }
         }
@@ -478,9 +742,21 @@ impl TrafficDraw {
             self.traffic.set_signals(self.signals.clone());
             self.reads += 1;
         }
-        let from_center = DVec2::new(pos.x - self.signals.center[0], pos.z - self.signals.center[1]).length();
-        if from_center > SIGNAL_RADIUS - SIGNAL_MARGIN && !self.reading.swap(true, Ordering::AcqRel) {
-            let (vfs, defs, map, out, reading, inner) = (self.vfs.clone(), self.defs.clone(), self.map.clone(), self.incoming.clone(), self.reading.clone(), jobs.clone());
+        let from_center = DVec2::new(
+            pos.x - self.signals.center[0],
+            pos.z - self.signals.center[1],
+        )
+        .length();
+        if from_center > SIGNAL_RADIUS - SIGNAL_MARGIN && !self.reading.swap(true, Ordering::AcqRel)
+        {
+            let (vfs, defs, map, out, reading, inner) = (
+                self.vfs.clone(),
+                self.defs.clone(),
+                self.map.clone(),
+                self.incoming.clone(),
+                self.reading.clone(),
+                jobs.clone(),
+            );
             let (center, prev, now) = ([pos.x, pos.z], self.signals.clone(), self.traffic.time());
             jobs.spawn_at(Priority::Background, "traffic signals", move || {
                 match SignalSet::build(&vfs, &defs, &inner, &map, center, SIGNAL_RADIUS) {
@@ -502,14 +778,23 @@ impl TrafficDraw {
                 Lamp::RedYellow => continue,
             };
             let p = DVec3::from_array(lens.position);
-            if used[k] >= LENS_POOL || (p - pos).length_squared() > LENS_RANGE * LENS_RANGE || !self.signals.lamp(lens.signal, t).lights(lens.lamp) {
+            if used[k] >= LENS_POOL
+                || (p - pos).length_squared() > LENS_RANGE * LENS_RANGE
+                || !self.signals.lamp(lens.signal, t).lights(lens.lamp)
+            {
                 continue;
             }
-            let n = Vec3::from_array(lens.normal).try_normalize().unwrap_or(Vec3::Z);
+            let n = Vec3::from_array(lens.normal)
+                .try_normalize()
+                .unwrap_or(Vec3::Z);
             let x = Vec3::Y.cross(n).try_normalize().unwrap_or(Vec3::X);
             let r = lens.radius.clamp(0.04, 0.2);
             // 2 cm in front of the model's own lens, so the two do not fight for depth.
-            renderer.set_mover(self.lens_first[k] + used[k], (p - origin).as_vec3() + n * 0.02, Mat3::from_cols(x * r, n.cross(x) * r, n * r));
+            renderer.set_mover(
+                self.lens_first[k] + used[k],
+                (p - origin).as_vec3() + n * 0.02,
+                Mat3::from_cols(x * r, n.cross(x) * r, n * r),
+            );
             used[k] += 1;
         }
         for k in 0..3 {
@@ -533,7 +818,11 @@ impl TrafficDraw {
         if self.queue_stage > 1 {
             return;
         }
-        let queued = self.poses.iter().filter(|p| p.alive && p.queued && p.speed < 0.1).count();
+        let queued = self
+            .poses
+            .iter()
+            .filter(|p| p.alive && p.queued && p.speed < 0.1)
+            .count();
         if queued < 2 {
             self.queue_stage = 0;
             return;
@@ -548,16 +837,47 @@ impl TrafficDraw {
         let f = DVec3::new(f64::from(h.x), 0.0, f64::from(h.y));
         let right = f.cross(DVec3::Y).normalize_or_zero();
         // The last vehicle of the queue: the one farthest behind the truck.
-        let far = self.poses.iter().filter(|p| p.alive && p.queued).map(|p| (self.player - DVec3::from_array(p.position)).dot(f)).fold(0.0f64, f64::max);
+        let far = self
+            .poses
+            .iter()
+            .filter(|p| p.alive && p.queued)
+            .map(|p| (self.player - DVec3::from_array(p.position)).dot(f))
+            .fold(0.0f64, f64::max);
         let view = |eye: DVec3, at: DVec3, fov_y: f32| {
             let look = at - eye;
-            Camera { position: eye.to_array(), yaw: look.x.atan2(-look.z).to_degrees(), pitch: (-look.y).atan2(look.x.hypot(look.z)).to_degrees(), fov_y, near: 0.1 }
+            Camera {
+                position: eye.to_array(),
+                yaw: look.x.atan2(-look.z).to_degrees(),
+                pitch: (-look.y).atan2(look.x.hypot(look.z)).to_degrees(),
+                fov_y,
+                near: 0.1,
+            }
         };
         let mid = self.player - f * (far * 0.5);
-        self.pending.push_back((view(self.player - f * (far + 14.0) + right * 6.0 + DVec3::Y * 5.0, self.player - f * (far * 0.4) + DVec3::Y * 1.5, 45.0), "traffic-queue.png"));
-        self.pending.push_back((view(mid + right * (far * 0.75 + 16.0) + DVec3::Y * 3.0, mid + DVec3::Y * 1.2, 50.0), "traffic-queue-side.png"));
-        self.pending.push_back((view(mid + DVec3::Y * (far * 1.1 + 30.0) + f * 0.01, mid, 50.0), "traffic-queue-top.png"));
-        println!("traffic: {queued} vehicles stand behind the parked truck, the last {far:.1} m behind its origin (t {:.1} s)", self.traffic.time());
+        self.pending.push_back((
+            view(
+                self.player - f * (far + 14.0) + right * 6.0 + DVec3::Y * 5.0,
+                self.player - f * (far * 0.4) + DVec3::Y * 1.5,
+                45.0,
+            ),
+            "traffic-queue.png",
+        ));
+        self.pending.push_back((
+            view(
+                mid + right * (far * 0.75 + 16.0) + DVec3::Y * 3.0,
+                mid + DVec3::Y * 1.2,
+                50.0,
+            ),
+            "traffic-queue-side.png",
+        ));
+        self.pending.push_back((
+            view(mid + DVec3::Y * (far * 1.1 + 30.0) + f * 0.01, mid, 50.0),
+            "traffic-queue-top.png",
+        ));
+        println!(
+            "traffic: {queued} vehicles stand behind the parked truck, the last {far:.1} m behind its origin (t {:.1} s)",
+            self.traffic.time()
+        );
         self.queue_stage = 2;
     }
 
@@ -568,13 +888,23 @@ impl TrafficDraw {
         match self.stage {
             0 => {
                 let mut best = (0usize, 0usize);
-                for (i, p) in self.poses.iter().enumerate().filter(|(_, p)| p.alive && p.held && p.speed < 0.3) {
+                for (i, p) in self
+                    .poses
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.alive && p.held && p.speed < 0.3)
+                {
                     let (at, f) = (DVec3::from_array(p.position), dir(p).as_dvec3());
-                    let row = self.poses.iter().filter(|q| q.alive && q.speed < 0.5 && dir(q).dot(dir(p)) > 0.8).filter(|q| {
-                        let d = DVec3::from_array(q.position) - at;
-                        let along = d.dot(f);
-                        (-45.0..=0.5).contains(&along) && (d - f * along).length() < 5.0
-                    }).count();
+                    let row = self
+                        .poses
+                        .iter()
+                        .filter(|q| q.alive && q.speed < 0.5 && dir(q).dot(dir(p)) > 0.8)
+                        .filter(|q| {
+                            let d = DVec3::from_array(q.position) - at;
+                            let along = d.dot(f);
+                            (-45.0..=0.5).contains(&along) && (d - f * along).length() < 5.0
+                        })
+                        .count();
                     if row > best.1 {
                         best = (i, row);
                     }
@@ -588,15 +918,40 @@ impl TrafficDraw {
                 // Behind and beside the row, looking along it to the signal.
                 let eye = at - f * 30.0 + right * 5.5 + DVec3::Y * 5.0;
                 let look = at + f * 12.0 + DVec3::Y * 2.0 - eye;
-                let row_view = Camera { position: eye.to_array(), yaw: look.x.atan2(-look.z).to_degrees(), pitch: (-look.y).atan2(look.x.hypot(look.z)).to_degrees(), fov_y: 45.0, near: 0.1 };
+                let row_view = Camera {
+                    position: eye.to_array(),
+                    yaw: look.x.atan2(-look.z).to_degrees(),
+                    pitch: (-look.y).atan2(look.x.hypot(look.z)).to_degrees(),
+                    fov_y: 45.0,
+                    near: 0.1,
+                };
                 // The lit red lens that faces the row and is nearest ahead of it.
                 let t = self.traffic.time();
-                let head = self.signals.lenses.iter().filter(|l| l.lamp == Lamp::Red && self.signals.lamp(l.signal, t).lights(Lamp::Red)).filter(|l| Vec3::from_array(l.normal).as_dvec3().dot(f) < -0.5).map(|l| (l, DVec3::from_array(l.position) - at)).filter(|(_, d)| d.dot(f) > 0.0 && d.length() < 90.0).min_by(|a, b| a.1.length().total_cmp(&b.1.length()));
+                let head = self
+                    .signals
+                    .lenses
+                    .iter()
+                    .filter(|l| {
+                        l.lamp == Lamp::Red && self.signals.lamp(l.signal, t).lights(Lamp::Red)
+                    })
+                    .filter(|l| Vec3::from_array(l.normal).as_dvec3().dot(f) < -0.5)
+                    .map(|l| (l, DVec3::from_array(l.position) - at))
+                    .filter(|(_, d)| d.dot(f) > 0.0 && d.length() < 90.0)
+                    .min_by(|a, b| a.1.length().total_cmp(&b.1.length()));
                 let head_view = head.map(|(l, _)| {
-                    let (c, n) = (DVec3::from_array(l.position), Vec3::from_array(l.normal).as_dvec3());
+                    let (c, n) = (
+                        DVec3::from_array(l.position),
+                        Vec3::from_array(l.normal).as_dvec3(),
+                    );
                     let eye = c + n * 9.0 - DVec3::Y * 1.2;
                     let look = c - DVec3::Y * 0.3 - eye;
-                    Camera { position: eye.to_array(), yaw: look.x.atan2(-look.z).to_degrees(), pitch: (-look.y).atan2(look.x.hypot(look.z)).to_degrees(), fov_y: 30.0, near: 0.1 }
+                    Camera {
+                        position: eye.to_array(),
+                        yaw: look.x.atan2(-look.z).to_degrees(),
+                        pitch: (-look.y).atan2(look.x.hypot(look.z)).to_degrees(),
+                        fov_y: 30.0,
+                        near: 0.1,
+                    }
                 });
                 self.leader = best.0;
                 self.views = [Some(row_view), head_view];
@@ -604,7 +959,10 @@ impl TrafficDraw {
                 if let Some(v) = head_view {
                     self.pending.push_back((v, "traffic-red-head.png"));
                 }
-                println!("traffic: {} vehicles in a row at a red light at {:.1}, {:.1}, {:.1} (t {:.1} s)", best.1, p.position[0], p.position[1], p.position[2], t);
+                println!(
+                    "traffic: {} vehicles in a row at a red light at {:.1}, {:.1}, {:.1} (t {:.1} s)",
+                    best.1, p.position[0], p.position[1], p.position[2], t
+                );
                 self.stage = 1;
             }
             1 if self.pending.is_empty() => {
@@ -618,7 +976,10 @@ impl TrafficDraw {
                     if let Some(v) = self.views[1] {
                         self.pending.push_back((v, "traffic-green-head.png"));
                     }
-                    println!("traffic: the row drives on (t {:.1} s)", self.traffic.time());
+                    println!(
+                        "traffic: the row drives on (t {:.1} s)",
+                        self.traffic.time()
+                    );
                     self.stage = 2;
                 }
             }
@@ -631,7 +992,14 @@ impl TrafficDraw {
     /// Every live vehicle's body box, for the test before a job trailer is made (spawn_sweep.rs).
     pub(super) fn bodies(&self, out: &mut Vec<super::spawn_sweep::Body>) {
         for (p, b) in self.poses.iter().zip(&self.boxes).filter(|(p, _)| p.alive) {
-            out.push(super::spawn_sweep::Body::upright(p.position, [f64::from(p.forward[0]), f64::from(p.forward[2])], f64::from(b[0]), f64::from(b[1]), f64::from(b[2]), super::spawn_sweep::TRAFFIC_HEIGHT_M));
+            out.push(super::spawn_sweep::Body::upright(
+                p.position,
+                [f64::from(p.forward[0]), f64::from(p.forward[2])],
+                f64::from(b[0]),
+                f64::from(b[1]),
+                f64::from(b[2]),
+                super::spawn_sweep::TRAFFIC_HEIGHT_M,
+            ));
         }
     }
 
@@ -659,25 +1027,57 @@ impl TrafficDraw {
         let s = r.stats;
         println!(
             "traffic: {} vehicles at the end, most {} at once (pool {MAX_VEHICLES}, wanted {TARGET}); spawned {}, taken out: far {}, lane end {}, stuck {}; most standing at a signal {}; smallest bumper gap {:.2} m; {} steps in {} jobs, {:.1} us per step, slowest job {} us; signals {} with {} lenses, read again {} times; lit lenses now red {} yellow {} green {}; pictures {}",
-            s.alive, s.peak_alive, s.spawned, s.despawned_far, s.despawned_end, s.despawned_stuck, s.peak_at_red, s.min_gap, s.steps, r.jobs, r.step_us_mean, r.job_us_max, self.signals.signals.len(), self.signals.lenses.len(), self.reads, self.lens_used[0], self.lens_used[1], self.lens_used[2], self.pictures
+            s.alive,
+            s.peak_alive,
+            s.spawned,
+            s.despawned_far,
+            s.despawned_end,
+            s.despawned_stuck,
+            s.peak_at_red,
+            s.min_gap,
+            s.steps,
+            r.jobs,
+            r.step_us_mean,
+            r.job_us_max,
+            self.signals.signals.len(),
+            self.signals.lenses.len(),
+            self.reads,
+            self.lens_used[0],
+            self.lens_used[1],
+            self.lens_used[2],
+            self.pictures
         );
         println!("traffic: models {}", self.models);
         println!(
             "traffic and the player: most standing behind it {}, smallest room to it while parked {:.2} m, rectangles came to overlap {} times, of them a vehicle drove into the parked player {} times (last at {:.1}, {:.1})",
-            s.peak_queued, s.min_player_gap, s.touches, s.drove_into_player, s.drove_into_at[0], s.drove_into_at[2]
+            s.peak_queued,
+            s.min_player_gap,
+            s.touches,
+            s.drove_into_player,
+            s.drove_into_at[0],
+            s.drove_into_at[2]
         );
         let mut slow = self.slow;
         slow.sort_by(|a, b| a.0.total_cmp(&b.0));
-        print!("traffic: {} frames over {SLOW_MS:.0} ms after the first second; the slowest (time s, ms, * = one of the traffic pictures):", self.slow_count);
+        print!(
+            "traffic: {} frames over {SLOW_MS:.0} ms after the first second; the slowest (time s, ms, * = one of the traffic pictures):",
+            self.slow_count
+        );
         for (t, ms, picture) in slow.iter().filter(|e| e.1 > 0.0) {
             print!(" {t:.1}: {ms:.0}{}", if *picture { "*" } else { "" });
         }
         println!();
         if self.script && s.drove_into_player > 0 {
-            failures.push(format!("traffic: a vehicle drove into the parked player {} times (last at {:.1}, {:.1})", s.drove_into_player, s.drove_into_at[0], s.drove_into_at[2]));
+            failures.push(format!(
+                "traffic: a vehicle drove into the parked player {} times (last at {:.1}, {:.1})",
+                s.drove_into_player, s.drove_into_at[0], s.drove_into_at[2]
+            ));
         }
         if self.script && self.park && s.peak_queued < 2 {
-            failures.push(format!("traffic: no queue behind the parked truck (most standing behind it {})", s.peak_queued));
+            failures.push(format!(
+                "traffic: no queue behind the parked truck (most standing behind it {})",
+                s.peak_queued
+            ));
         }
         if self.script {
             if s.peak_alive == 0 {
@@ -687,7 +1087,10 @@ impl TrafficDraw {
                 failures.push("traffic: the step job never ran".into());
             }
             if s.min_gap < 0.0 {
-                failures.push(format!("traffic: two vehicles overlapped ({:.2} m)", s.min_gap));
+                failures.push(format!(
+                    "traffic: two vehicles overlapped ({:.2} m)",
+                    s.min_gap
+                ));
             }
         }
     }

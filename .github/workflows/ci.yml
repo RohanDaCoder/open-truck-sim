@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, bsn-port]
+    branches: [main]
   pull_request:
-    branches: [main, bsn-port]
+    branches: [main]
 
 permissions:
   contents: read

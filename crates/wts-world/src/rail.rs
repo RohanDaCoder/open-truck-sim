@@ -64,7 +64,10 @@ impl RailLane {
             }
             left -= l;
         }
-        (self.points.first().copied().unwrap_or_default(), DVec3::NEG_Z)
+        (
+            self.points.first().copied().unwrap_or_default(),
+            DVec3::NEG_Z,
+        )
     }
 }
 
@@ -75,18 +78,41 @@ const ROAD_LEFT_HAND: u32 = 1 << 15;
 pub fn rail_lanes(defs: &WorldDefs, map: &Loaded) -> Vec<RailLane> {
     let mut out = Vec::new();
     for item in &map.items {
-        let ItemData::Road(r) = &item.data else { continue };
-        let Some(look) = defs.road_looks.get(&r.road_look.to_string()) else { continue };
-        if !look.all("lanes_left").chain(look.all("lanes_right")).any(|l| Kind::of(l).is_some_and(|k| k != Kind::Other)) {
+        let ItemData::Road(r) = &item.data else {
+            continue;
+        };
+        let Some(look) = defs.road_looks.get(&r.road_look.to_string()) else {
+            continue;
+        };
+        if !look
+            .all("lanes_left")
+            .chain(look.all("lanes_right"))
+            .any(|l| Kind::of(l).is_some_and(|k| k != Kind::Other))
+        {
             continue;
         }
-        let (Some(a), Some(b)) = (map.node(r.node0_uid), map.node(r.node1_uid)) else { continue };
-        let lanes = wts_nav::build::road_lanes(look, item.header.flags & ROAD_LEFT_HAND != 0, (node_position(a), a.rotation), (node_position(b), b.rotation));
+        let (Some(a), Some(b)) = (map.node(r.node0_uid), map.node(r.node1_uid)) else {
+            continue;
+        };
+        let lanes = wts_nav::build::road_lanes(
+            look,
+            item.header.flags & ROAD_LEFT_HAND != 0,
+            (node_position(a), a.rotation),
+            (node_position(b), b.rotation),
+        );
         for l in lanes {
-            let Some(kind) = Kind::of(&l.lane_type).filter(|k| *k != Kind::Other) else { continue };
+            let Some(kind) = Kind::of(&l.lane_type).filter(|k| *k != Kind::Other) else {
+                continue;
+            };
             let points: Vec<DVec3> = l.points.iter().map(|p| DVec3::from_array(*p)).collect();
             let length = points.windows(2).map(|w| (w[1] - w[0]).length()).sum();
-            out.push(RailLane { item: item.header.uid, lane_type: l.lane_type, kind, points, length });
+            out.push(RailLane {
+                item: item.header.uid,
+                lane_type: l.lane_type,
+                kind,
+                points,
+                length,
+            });
         }
     }
     out
