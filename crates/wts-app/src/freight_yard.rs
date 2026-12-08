@@ -1132,7 +1132,8 @@ fn km_pairs_env() -> anyhow::Result<()> {
     let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
     let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
     let t0 = std::time::Instant::now();
-    let table = wts_freight::market_km::load_or_build(&graph, &fsites, &jobs, &nav_path.with_extension("yardkm"))?;
+    let cost = wts_freight::mode0::costs(&graph, &wts_freight::mode0::Limits::load(&vfs), &wts_freight::mode0::lane_classes(&vfs), &wts_freight::mode0::Params::default());
+    let table = wts_freight::market_km::load_or_build(&graph, &cost, &fsites, &jobs, &nav_path.with_extension("yardkm"))?;
     println!("yard km table: {} yards in {:.1} s", table.n, t0.elapsed().as_secs_f64());
     let at: std::collections::HashMap<(&str, &str), usize> = fsites.iter().enumerate().map(|(i, s)| ((s.company.as_str(), s.city.as_str()), i)).collect();
     let text = std::fs::read_to_string(std::env::var("OTS_KM_PAIRS")?)?;

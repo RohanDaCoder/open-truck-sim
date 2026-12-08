@@ -1,5 +1,6 @@
-//! Road km between yards for the offer generator (job-offers.md 3.10): one search from each yard
-//! over the whole lane graph, each lane's length times the time compression of its map item
+//! Road km between yards for the offer generator (job-offers.md 3.10, job-offers-answers.md 11): one
+//! search from each yard over the whole lane graph by the mode-0 ("Best", truck) cost of
+//! [`crate::mode0`], summing each lane's length times the time compression of its map item
 //! (3 where the item's first node is a city node, 19 elsewhere: `wts_nav::time_compression`).
 //! km = floor(scaled metres / 1000), at least 1. Ferries are not in the lane graph, so no ferry
 //! metres are taken off.
@@ -11,8 +12,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use wts_jobs::Jobs;
-use wts_nav::query::{Hit, LANE_CHANGE_COST};
-use wts_nav::{Graph, eflag, link, time_compression};
+use wts_nav::query::Hit;
+use wts_nav::{Graph, eflag, link};
 
 use crate::offers::{arrive, leave};
 use crate::sites::Site;
@@ -22,7 +23,7 @@ pub const NONE: u32 = u32::MAX;
 /// The trailer length the start lane is picked for (a 53 ft box; the place only moves the start a few metres).
 const START_TRAILER_M: f32 = 16.2;
 /// Bump the last byte when the search changes.
-const MAGIC: &[u8; 8] = b"OTSKM\0\0\x02";
+const MAGIC: &[u8; 8] = b"OTSKM\0\0\x03";
 
 /// km from every yard to every yard, a row a source.
 pub struct KmTable {
@@ -38,39 +39,47 @@ impl KmTable {
 
     /// Scaled road metres as the generator counts them: floor(m / 1000), at least 1.
     pub fn km_of(scaled_m: f64) -> u32 {
-        ((scaled_m * 0.001).floor() as u32).max(1)
+        ((scaled_m * 0.001).trunc() as u32).max(1)
     }
 }
 
 thread_local! {
-    static SCRATCH: RefCell<(Vec<f32>, BinaryHeap<Reverse<(u32, u32)>>)> = RefCell::new((Vec::new(), BinaryHeap::new()));
+    static SCRATCH: RefCell<(Vec<(f32, f32)>, BinaryHeap<Reverse<(u32, u32)>>)> = RefCell::new((Vec::new(), BinaryHeap::new()));
 }
 
-/// Scaled metres from `from` to every target lane position (`f64::INFINITY` where none leads).
-pub fn scaled_from(graph: &Graph, from: Hit, targets: &[Option<Hit>]) -> Vec<f64> {
-    let tc = |e: u32| time_compression(graph.edges[e as usize].flags) as f32;
-    SCRATCH.with(|s| {
-        let (dist, heap) = &mut *s.borrow_mut();
-        dist.clear();
-        dist.resize(graph.edges.len(), f32::INFINITY);
+/// Scaled metres (the sum of D = tc x L) along the cheapest route by `cost` (per edge: the search cost
+/// and D, [`crate::mode0::costs`]) from `from` to every target lane position (`f64::INFINITY` where none
+/// leads). D is summed as f32, as stock sums it (job-offers-answers.md 11.3).
+pub fn scaled_from(graph: &Graph, cost: &[(f32, f32)], from: Hit, targets: &[Option<Hit>]) -> Vec<f64> {
+    let part = |e: u32, s: f32| {
+        let (c, d) = cost[e as usize];
+        let f = if graph.edges[e as usize].length > 0.0 { s / graph.edges[e as usize].length } else { 0.0 };
+        (c * f, d * f)
+    };
+    SCRATCH.with(|sc| {
+        let (best, heap) = &mut *sc.borrow_mut();
+        best.clear();
+        best.resize(graph.edges.len(), (f32::INFINITY, 0.0));
         heap.clear();
-        // Costs are kept from the start of `from`'s lane (never negative, so their f32 bits order as the
-        // numbers do); `off` is how far along it the truck starts.
-        let off = tc(from.edge) * from.s;
-        dist[from.edge as usize] = 0.0;
+        // Costs and lengths are kept from the start of `from`'s lane (costs never negative, so their f32
+        // bits order as the numbers do); `off` is the part of it behind the truck.
+        let off = part(from.edge, from.s);
+        best[from.edge as usize] = (0.0, 0.0);
         heap.push(Reverse((0f32.to_bits(), from.edge)));
         while let Some(Reverse((bits, e))) = heap.pop() {
             let g = f32::from_bits(bits);
-            if g > dist[e as usize] {
+            let (have, len) = best[e as usize];
+            if g > have {
                 continue;
             }
             let edge = &graph.edges[e as usize];
-            let len = tc(e) * edge.length;
+            let (c, d) = cost[e as usize];
             for &v in &graph.succ[edge.succ_start as usize..edge.succ_start as usize + edge.succ_count as usize] {
                 let t = link::edge(v);
-                let ng = g + if link::kind(v) == link::CONTINUE { len } else { LANE_CHANGE_COST };
-                if ng < dist[t as usize] {
-                    dist[t as usize] = ng;
+                // A lane change is not a step of stock's item graph: no cost, no length.
+                let (ng, nd) = if link::kind(v) == link::CONTINUE { (g + c, len + d) } else { (g, len) };
+                if ng < best[t as usize].0 {
+                    best[t as usize] = (ng, nd);
                     // A hidden or secret item is never driven through (job-offers-answers.md 11.4); a
                     // route may still end on one, as `Graph::route` lets it.
                     if graph.edges[t as usize].flags & eflag::HIDDEN == 0 {
@@ -82,9 +91,9 @@ pub fn scaled_from(graph: &Graph, from: Hit, targets: &[Option<Hit>]) -> Vec<f64
         targets
             .iter()
             .map(|t| match t {
-                Some(t) if t.edge == from.edge && t.s >= from.s => f64::from(tc(t.edge) * (t.s - from.s)),
-                Some(t) => f64::from(dist[t.edge as usize] - off) + f64::from(tc(t.edge) * t.s),
-                None => f64::INFINITY,
+                Some(t) if t.edge == from.edge && t.s >= from.s => f64::from(part(t.edge, t.s).1 - off.1),
+                Some(t) if best[t.edge as usize].0.is_finite() => f64::from(best[t.edge as usize].1 - off.1 + part(t.edge, t.s).1),
+                _ => f64::INFINITY,
             })
             .collect()
     })
@@ -103,22 +112,22 @@ fn start(graph: &Graph, site: &Site) -> Option<Hit> {
 }
 
 /// The table for every yard, one search a yard on the pool.
-pub fn build(graph: &Graph, sites: &[Site], jobs: &Jobs) -> KmTable {
+pub fn build(graph: &Graph, cost: &[(f32, f32)], sites: &[Site], jobs: &Jobs) -> KmTable {
     let targets: Vec<Option<Hit>> = sites.iter().map(|s| arrive(graph, s).map(|a| a.0)).collect();
     let ids: Vec<usize> = (0..sites.len()).collect();
     let rows = jobs.map(&ids, 1, &|&a: &usize| {
         let Some(from) = start(graph, &sites[a]) else { return vec![NONE; sites.len()] };
-        scaled_from(graph, from, &targets).into_iter().map(|m| if m.is_finite() { KmTable::km_of(m) } else { NONE }).collect::<Vec<u32>>()
+        scaled_from(graph, cost, from, &targets).into_iter().map(|m| if m.is_finite() { KmTable::km_of(m) } else { NONE }).collect::<Vec<u32>>()
     });
     KmTable { n: sites.len(), km: rows.concat() }
 }
 
 /// The table cached at `path` (next to the lane graph's file), else built and saved.
-pub fn load_or_build(graph: &Graph, sites: &[Site], jobs: &Jobs, path: &Path) -> Result<KmTable> {
+pub fn load_or_build(graph: &Graph, cost: &[(f32, f32)], sites: &[Site], jobs: &Jobs, path: &Path) -> Result<KmTable> {
     if let Ok(t) = load(path, sites.len()) {
         return Ok(t);
     }
-    let t = build(graph, sites, jobs);
+    let t = build(graph, cost, sites, jobs);
     let mut bytes = Vec::with_capacity(16 + t.km.len() * 4);
     bytes.extend_from_slice(MAGIC);
     bytes.extend_from_slice(&(t.n as u64).to_le_bytes());
