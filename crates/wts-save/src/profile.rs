@@ -227,16 +227,42 @@ impl Profile {
         let d = read(&src)?;
         let mut info = TextDoc::parse(&String::from_utf8_lossy(&d.bytes));
         let ui = info.units.iter().position(|u| u.kind == "save_container").ok_or(Error::Missing(src.clone(), "save_container"))?;
-        // Only the clock: a summary fails on any missing unit or field and would write 0.
+        // The clock alone: a summary fails on any missing unit or field and would write 0.
         let game_time = game.game_time().map_err(|e| Error::Game(dir.join("game.sii"), e))?;
+        let sum = game.summary().ok();
         info.set(ui, "name", &crate::text::quote_str(name));
         info.set(ui, "time", &game_time.to_string());
         info.set(ui, "file_time", &now_unix.to_string());
+        // The load list shows the bank and xp from info.sii (menus-and-autosave.md 4.13).
+        if let Some(s) = &sum {
+            info.set(ui, "info_money_account", &s.money.to_string());
+            info.set(ui, "info_players_experience", &s.xp.to_string());
+        }
         write_atomic(&dir.join("game.sii"), &game.doc.to_bytes())?;
         write_atomic(&dir.join("info.sii"), info.to_string().as_bytes())?;
         Ok(())
     }
+
+    /// The slot the next write of a rotating autosave set goes to (`autosave_drive`,
+    /// `autosave_job`): ten folders, `base` and `base_1` to `base_9`; the first with no save,
+    /// else the one with the oldest `file_time` (menus-and-autosave.md 4.12).
+    pub fn next_rotating_slot(&self, base: &str) -> String {
+        let names = (0..ROTATING_SLOTS).map(|i| if i == 0 { base.to_string() } else { format!("{base}_{i}") });
+        let mut oldest: Option<(u64, String)> = None;
+        for name in names {
+            let info = self.dir.join("save").join(&name).join("info.sii");
+            let Some(t) = read(&info).ok().map(|d| TextDoc::parse(&String::from_utf8_lossy(&d.bytes))) else { return name };
+            let ft = t.unit("save_container").and_then(|u| u.get("file_time")).and_then(|x| x.parse().ok()).unwrap_or(0);
+            if oldest.as_ref().is_none_or(|o| ft < o.0) {
+                oldest = Some((ft, name));
+            }
+        }
+        oldest.map_or_else(|| base.to_string(), |o| o.1)
+    }
 }
+
+/// Slots in each rotating autosave set (menus-and-autosave.md 4.12).
+pub const ROTATING_SLOTS: usize = 10;
 
 /// `profile.sii` text with its `active_mods` array replaced. `None` without a `user_profile` unit.
 fn with_active_mods(text: &str, mods: &[(String, String)]) -> Option<String> {

@@ -14,6 +14,7 @@ pub mod delivery;
 pub mod market;
 pub mod market_input;
 pub mod market_km;
+pub mod mode0;
 pub mod mt;
 pub mod offers;
 pub mod route;

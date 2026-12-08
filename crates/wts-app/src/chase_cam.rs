@@ -379,26 +379,61 @@ fn pull(fraction: f64, free: f64, dt: f64) -> f64 {
     if free < fraction { (fraction - IN_SPEED * dt).max(free) } else { (fraction + OUT_SPEED * dt).min(free) }
 }
 
-/// How far the 0.3 m sphere's centre gets from `from` along `dir` (unit) before it touches an obstacle, if it does within `len`.
+/// The farthest of the nearest hits per placed copy: the stock walk goes through the hits of the sweep, one per shape,
+/// from the farthest, and a group-1 hit passes at once (chase-camera.md 6.3). All triangles of a copy come in one run.
+#[derive(Default)]
+struct Farthest {
+    copy: Option<u32>,
+    near: Option<f32>,
+    far: Option<f32>,
+}
+
+impl Farthest {
+    /// How far a triangle of `copy` still needs to be looked for: not past this copy's nearest hit so far.
+    fn bound(&self, copy: u32, len: f32) -> f32 {
+        if self.copy == Some(copy) { self.near.unwrap_or(len) } else { len }
+    }
+
+    fn add(&mut self, copy: u32, hit: Option<f32>) {
+        if self.copy != Some(copy) {
+            self.close();
+            self.copy = Some(copy);
+        }
+        if let Some(t) = hit {
+            self.near = Some(self.near.map_or(t, |n| n.min(t)));
+        }
+    }
+
+    /// The copies of one sector are done (copy numbers are per sector).
+    fn close(&mut self) {
+        if let Some(n) = self.near.take() {
+            self.far = Some(self.far.map_or(n, |f| f.max(n)));
+        }
+        self.copy = None;
+    }
+}
+
+/// How far the 0.3 m sphere's centre gets from `from` along `dir` (unit) when stock's walk stops it: the farthest of the
+/// nearest hits of each shape, within `len`. The `invis` group is not seen.
 fn sweep_length(from: DVec3, dir: DVec3, len: f64) -> Option<f64> {
     let to = from + dir * len;
     let obs = super::collide_view::obstacles(from.to_array())?;
-    let mut best: Option<f32> = None;
+    let mut walk = Farthest::default();
     for sec in obs.sectors() {
         let o = DVec3::from(sec.origin);
         let (a, b) = ((from - o).as_vec3(), (to - o).as_vec3());
         let pad = Vec3::splat(RADIUS as f32);
         let d = dir.as_vec3();
-        sec.query(a.min(b) - pad, a.max(b) + pad, &mut |kind, tri| {
+        sec.query_copies(a.min(b) - pad, a.max(b) + pad, &mut |copy, kind, tri| {
             if kind == wts_world::collide::Kind::CollInvis {
-                return; // the camera ignores the `invis` group (spec 6.3)
+                return; // the camera ignores the `invis` group (spec 6.2)
             }
-            if let Some(t) = sweep::sphere_triangle(a, d, best.unwrap_or(len as f32), RADIUS as f32, tri) {
-                best = Some(t);
-            }
+            let hit = sweep::sphere_triangle(a, d, walk.bound(copy, len as f32), RADIUS as f32, tri);
+            walk.add(copy, hit);
         });
+        walk.close();
     }
-    best.map(f64::from)
+    walk.far.map(f64::from)
 }
 
 /// How far the segment from `from` along `dir` (unit) goes before the first obstacle triangle, if one is in `len`.
@@ -539,6 +574,29 @@ mod tests {
         // The pivot sits on the view axis: from the camera, 1.5 m up at the truck's origin height.
         let flat = (at[2] - -1.5).abs();
         assert!((((at[1] - 1.5) / flat).atan().to_degrees() - down).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_walk_keeps_the_farthest_of_each_shapes_nearest_hit() {
+        let mut w = Farthest::default();
+        // Copy 0: hit at 5 then nearer at 3 (a wall's two faces); copy 1: hit at 4; copy 2: no hit.
+        assert_eq!(w.bound(0, 10.0), 10.0);
+        w.add(0, Some(5.0));
+        assert_eq!(w.bound(0, 10.0), 5.0);
+        w.add(0, Some(3.0));
+        w.add(1, Some(4.0));
+        assert_eq!(w.bound(1, 10.0), 4.0);
+        w.add(2, None);
+        w.close();
+        assert_eq!(w.far, Some(4.0));
+        // The next sector starts over its copy numbers but keeps the farthest.
+        w.add(0, Some(2.0));
+        w.close();
+        assert_eq!(w.far, Some(4.0));
+        w.add(0, Some(7.5));
+        w.close();
+        assert_eq!(w.far, Some(7.5));
+        assert_eq!(Farthest::default().far, None);
     }
 
     #[test]
