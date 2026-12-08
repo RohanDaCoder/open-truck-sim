@@ -34,7 +34,7 @@ use crate::decode;
 use crate::fsb5::{Fsb5, bank_fsb5};
 use crate::mixer::{Handle, Sound, VoiceId, VoiceParams};
 use crate::fev::db_to_gain;
-use crate::truck_buses::{Bus, bus_gain, event_rolloff, window_gain};
+use crate::truck_buses::{Bus, bus_gain, event_rolloff, source_distance, window_gain};
 use crate::truck_events::ROLLING_KMH;
 use crate::truck_slots::SlotEvents;
 use crate::truck_sound::{Surface, TruckSound, TruckSoundState, TurnSignal};
@@ -734,7 +734,7 @@ impl OneShots {
                 (Some(_), _) => 1.0,
                 (None, _) => bus_gain(b, cab, peak::CAB_OUTSIDE, window),
             };
-            level * event_rolloff(event, s.source_distance)
+            level * event_rolloff(event, source_distance(event, s.listener))
         };
         if !self.started {
             self.started = true;

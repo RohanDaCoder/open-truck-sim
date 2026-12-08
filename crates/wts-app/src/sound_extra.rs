@@ -1,8 +1,22 @@
 //! The parts of the sound state that need more than a field copy: the torque scale of the stock `load`
 //! parameter and the stalk and switch positions for the click sounds (`docs/sound.md`, spec
-//! `sound-rules.md` sections 7 and 8). `play.rs` calls [`state`] once a frame (sound hook 4).
+//! `sound-rules.md` sections 6.2, 7 and 8). `play.rs` calls [`state`] once a frame (sound hook 4) and [`listener`] after the camera.
 
 use wts_audio::truck_sound::TruckSoundState;
+
+thread_local! {
+    /// The listener from the cab eye point in truck axes, set by [`listener`] after the camera is placed (so the sound
+    /// uses last frame's camera).
+    static LISTENER: std::cell::Cell<[f32; 3]> = const { std::cell::Cell::new([0.0; 3]) };
+}
+
+/// Records where the camera `cam` is against the truck at `pos`, `rot` with the driver's eye `eye` (chassis frame,
+/// -z forward): the listener for the next frame's distance roll-off (`sound-rules` 6.2). `play.rs` calls it once a
+/// frame after the camera (sound hook 5).
+pub fn listener(cam: [f64; 3], pos: glam::DVec3, rot: glam::Quat, eye: glam::Vec3) {
+    let local = rot.inverse() * (glam::DVec3::from(cam) - pos).as_vec3() - eye;
+    LISTENER.set(local.to_array());
+}
 
 /// Engine numbers the torque scale needs, from the truck's spec.
 #[derive(Clone, Copy)]
@@ -31,6 +45,7 @@ pub fn state(engine: Engine, rpm: f32, torque: f32, lights: &crate::truck_lights
         lights_stage: if !lights_on { 0 } else if crate::truck_lights::low_beam() > 0.0 { 2 } else { 1 },
         high_beam: lights.high_beam,
         flash_to_pass: false, // no flash-to-pass key in `ots play` yet
+        listener: LISTENER.get(),
         ..Default::default()
     }
 }
