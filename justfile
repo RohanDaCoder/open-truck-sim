@@ -126,11 +126,6 @@ land-self msg:
     gate_mark lint
     cargo run -q --profile land -p wts-lint --bin bvcheck
     gate_mark bvcheck
-<<<<<<< HEAD
-    simout=$(OTS_SIM_JOBS="17:34,3:1" OTS_JOB_MPH=55 OTS_SIM_SECONDS=900 OTS_SIM_CACHE="$CARGO_TARGET_DIR/land-sim-cache" GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-sim -t 580 -- cargo test --release -p wts-app sim_jobs_env -- --ignored --nocapture 2>&1 | grep -E "##### job|^error" || true); echo "$simout"
-    gate_mark job-simulation
-    echo "$simout" | grep -q "job 45 seed 34: Ok(Delivered)" || { echo "job simulation did not deliver (job 45 seed 34, no window): fix it or tell the coordinator"; exit 1; }
-=======
     # One queue job per delivery, so each gets its own 580 s; a job killed at the cap is retried once and
     # reported as a timeout, never as "did not deliver".
     land_sim() {
@@ -146,7 +141,6 @@ land-self msg:
         echo "job simulation timed out twice (job $job seed $seed): the queue is overloaded; run just land-self again or tell the coordinator"; return 1
     }
     # OTS_SIM_JOBS overrides the job:seed list when an offer list changes (index = position in the seed's offers).
->>>>>>> main
     # 3:1 backs in at Coastline Mining (-98037, 9790) at about 540 s; before bd71ba8 it gave up there at 55 and 65 mph.
     gate_jobs="${OTS_SIM_JOBS:-17:34,3:1}"; echo "gate jobs: $gate_jobs"
     for js in ${gate_jobs//,/ }; do land_sim "${js%%:*}" "${js##*:}" || exit 1; done
