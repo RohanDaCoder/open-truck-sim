@@ -166,6 +166,12 @@ pub trait TruckSound: Send {
     /// Fades every voice this implementation holds and forgets them.
     fn stop(&mut self, audio: &mut Handle);
 
+    /// The engine event parameters sent in the last update, for the `--sound-wav` trace: rpm, load, brake, turbo,
+    /// play and the cab mix (0 outside, 1 in the cab). `None` when this implementation sends no event parameters.
+    fn params(&self) -> Option<[f32; 6]> {
+        None
+    }
+
     /// One line for the end-of-run log (what played from where). Not called per frame.
     fn report(&self) -> String {
         String::new()

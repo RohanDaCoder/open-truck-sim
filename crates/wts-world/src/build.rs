@@ -1068,10 +1068,27 @@ pub(crate) struct ModelWant {
     pub(crate) tints: Vec<(String, [u8; 3])>,
     /// Material numbers (in the look) that are not drawn: stand-in pieces built as ground (standin.rs).
     pub(crate) hide: Vec<u32>,
-    /// A free rigid body (its unit sets `dynamic: true` with a `mass`): stock knocks it aside when hit, so the
-    /// truck gets no fixed shape for it (spec world-content-2 sections 12.2 and 22.3).
-    pub(crate) free: bool,
+    /// What the physics world gets for this model (spec world-content-2 22.4).
+    pub(crate) body: Body,
     pub(crate) instance: Instance,
+}
+
+/// Mass of a dynamic sign whose unit gives none (spec world-content-2 22.4 item 1.2).
+pub(crate) const SIGN_DEFAULT_MASS: f32 = 100.0;
+
+/// The physics body of a placed model (spec world-content-2 22.4).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Body {
+    /// Fixed collision shapes that never move: model and prefab items, static signs, roads.
+    Static,
+    /// A free rigid body of this many kilograms (22.4 item 1): stock knocks it aside when hit, so it gets no fixed
+    /// shape; the drive builds it from the model's collision parts.
+    Free(f32),
+    /// A part of the free body placed just before it: a sign's template stand and boards (22.4 item 5).
+    FreePart,
+    /// No body at all: road-side models of a road look (22.4 item 1.4) and signs with item flag bit 30 (22.4 item 6).
+    /// Drawn only.
+    None,
 }
 
 /// The material name a model part draws with under a colour variant: the material plus the
@@ -1181,7 +1198,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                             n => defs.model_colors(&token, n as usize - 1),
                         },
                         hide,
-                        free: false,
+                        body: Body::Static,
                         instance: Instance { position: node_position(node), basis: inst },
                     });
                 }
@@ -1288,7 +1305,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 parts: p.head.additional_parts.iter().map(|t| t.0).collect(),
                 tints: Vec::new(),
                 hide,
-                free: false,
+                body: Body::Static,
                 instance: Instance { position: at.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) },
             });
             stats.prefabs += 1;
@@ -1312,7 +1329,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                         variant: 0,
                         parts: Vec::new(),
                         tints: Vec::new(),
-                        hide: Vec::new(), free: false,
+                        hide: Vec::new(), body: Body::Static,
                         instance: Instance { position: (at + rot * DVec3::from(Vec3::from(s.position).as_dvec3())).to_array(), basis: basis((rot * dquat(s.rotation)).as_quat(), Vec3::ONE) },
                     });
                     stats.semaphores += 1;
@@ -1336,7 +1353,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 variant: 0,
                 parts: Vec::new(),
                 tints: Vec::new(),
-                hide: Vec::new(), free: false,
+                hide: Vec::new(), body: Body::Static,
                 instance: Instance { position: v.position, basis: basis(rot, Vec3::splat(v.scale)) },
             });
             stats.vegetation += 1;
