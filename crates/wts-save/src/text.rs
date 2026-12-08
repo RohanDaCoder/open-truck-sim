@@ -40,10 +40,15 @@ pub fn quote_str(s: &str) -> String {
     o
 }
 
-/// A string value as game-written text spells it: bare when it is a non-empty run of ASCII letters,
-/// digits and `_` (in game saves no such string is quoted), else quoted.
+/// A string value in text: bare when it is a non-empty run of ASCII letters, digits and `_` that
+/// cannot read back as a token or a number, else quoted. Game saves quote such strings in some fields
+/// and not in others (`job_offer_data.company_truck: "volvo_vnr_e"`; save-delivery.md 2 params both
+/// ways) and the game reads both; a text reader infers a field's type from its first value, so a bare
+/// token-like string would read back as a token.
 pub fn str_text(s: &str) -> String {
-    if !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') { s.to_string() } else { quote_str(s) }
+    let plain = !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    let ambiguous = bsii::token_from_str(s).is_some() || s.bytes().next().is_some_and(|b| b.is_ascii_digit());
+    if plain && !ambiguous { s.to_string() } else { quote_str(s) }
 }
 
 fn token_text(t: u64) -> String {

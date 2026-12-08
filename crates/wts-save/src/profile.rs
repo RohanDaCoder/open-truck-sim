@@ -273,17 +273,7 @@ impl Profile {
     }
 
     pub fn load_game(&self, slot: &str) -> Result<GameSave, Error> {
-        let p = self.dir.join("save").join(slot).join("game.sii");
-        let d = read(&p)?;
-        if crate::from_text::is_text(&d.bytes) {
-            // g_save_format 2 (save-format.md 2.5): text inside ScsC, written back as text.
-            let doc = crate::from_text::to_document(&String::from_utf8_lossy(&d.bytes)).map_err(|e| Error::Text(p.clone(), e.to_string()))?;
-            return Ok(GameSave::from_text(doc));
-        }
-        if !d.bytes.starts_with(b"BSII") {
-            return Err(Error::NotBinary(p));
-        }
-        Ok(GameSave::new(Document::parse(&d.bytes).map_err(|e| Error::Bsii(p, e))?))
+        load_game_file(&self.dir.join("save").join(slot).join("game.sii"))
     }
 
     /// Writes `game` into `slot` (BSII, or text when it was read from text) with an `info.sii` named
@@ -553,4 +543,18 @@ mod tests {
         assert_eq!(with_active_mods(&new, &[]).unwrap(), text.replace(" active_mods: 1\n active_mods[0]: \"old|Old\"\n", " active_mods: 0\n"));
         assert!(with_active_mods("SiiNunit\n{\n}\n", &[]).is_none());
     }
+}
+
+/// One `game.sii` (ScsC, plain BSII or text) as a save; a text save is written back as text.
+pub fn load_game_file(p: &Path) -> Result<GameSave, Error> {
+    let d = read(p)?;
+    if crate::from_text::is_text(&d.bytes) {
+        // g_save_format 2 (save-format.md 2.5): text inside ScsC, written back as text.
+        let doc = crate::from_text::to_document(&String::from_utf8_lossy(&d.bytes)).map_err(|e| Error::Text(p.to_path_buf(), e.to_string()))?;
+        return Ok(GameSave::from_text(doc));
+    }
+    if !d.bytes.starts_with(b"BSII") {
+        return Err(Error::NotBinary(p.to_path_buf()));
+    }
+    Ok(GameSave::new(Document::parse(&d.bytes).map_err(|e| Error::Bsii(p.to_path_buf(), e))?))
 }

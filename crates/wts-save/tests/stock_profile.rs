@@ -251,3 +251,74 @@ fn save_timings_p1() {
     let units = t.elapsed();
     println!("p1 save 1: load {load:?}, binary {enc:?} ({} KB), text {txt:?} ({} KB), read_units {units:?}", bytes.len() / 1024, text.len() / 1024);
 }
+
+/// Every `game.sii` under the folders in `OTS_SAVE_CORPUS` (`;`-separated, read only): each loads,
+/// gives a summary, and survives a write and read back (BSII exact; text through the text writer).
+/// Prints one line per failure and per unreadable file, and the load and write times.
+#[test]
+#[ignore]
+fn save_corpus_round_trips() {
+    let Ok(roots) = std::env::var("OTS_SAVE_CORPUS") else { return };
+    fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(d) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.file_name().is_some_and(|n| n == "game.sii") {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = vec![];
+    for r in roots.split(';').filter(|r| !r.is_empty()) {
+        walk(std::path::Path::new(r), &mut files);
+    }
+    let (mut bad, mut unreadable, mut load_ms, mut write_ms) = (vec![], vec![], 0.0, 0.0);
+    for p in &files {
+        let t = std::time::Instant::now();
+        let g = match wts_save::profile::load_game_file(p) {
+            Ok(g) => g,
+            Err(e) => {
+                unreadable.push(format!("{}: {e}", p.display()));
+                continue;
+            }
+        };
+        load_ms += t.elapsed().as_secs_f64() * 1e3;
+        if let Err(e) = g.summary() {
+            bad.push(format!("{}: summary: {e}", p.display()));
+        }
+        let t = std::time::Instant::now();
+        let back = if g.is_text() {
+            wts_save::from_text::to_document(&wts_save::text::to_text(&g.doc)).map_err(|e| e.to_string())
+        } else {
+            wts_save::bsii::Document::parse(&g.doc.to_bytes()).map_err(|e| e.to_string())
+        };
+        write_ms += t.elapsed().as_secs_f64() * 1e3;
+        match back {
+            Ok(d) if d == g.doc => {}
+            Ok(d) => {
+                let first = (0..d.blocks.len().max(g.doc.blocks.len())).find(|&i| d.blocks.get(i) != g.doc.blocks.get(i));
+                let what = first.map(|i| match (g.doc.blocks.get(i), d.blocks.get(i)) {
+                    (Some(wts_save::bsii::Block::Unit(a)), Some(wts_save::bsii::Block::Unit(b))) => {
+                        let k = a.values.iter().zip(&b.values).position(|(x, y)| x != y);
+                        let name = g.doc.structs().find(|s| s.id == a.struct_id).map(|s| (s.name.clone(), k.and_then(|k| s.fields.get(k)).map(|f| (f.name.clone(), f.ty))));
+                        format!("unit {:?} field {name:?}: {:?} vs {:?}", a.id, k.map(|k| &a.values[k]), k.and_then(|k| b.values.get(k)))
+                    }
+                    (a, b) => format!("{:?} vs {:?}", a.map(|_| ()), b.map(|_| ())),
+                });
+                bad.push(format!("{}: text {} reads back different at block {first:?}: {}", p.display(), g.is_text(), what.unwrap_or_default()))
+            }
+            Err(e) => bad.push(format!("{}: read back: {e}", p.display())),
+        }
+    }
+    println!("{} saves, load {load_ms:.0} ms, write+read {write_ms:.0} ms", files.len());
+    // Files the reader refuses (a damaged container, SII defs that are not saves) are listed, not failed.
+    for u in &unreadable {
+        println!("UNREADABLE {u}");
+    }
+    for b in &bad {
+        println!("BAD {b}");
+    }
+    assert!(bad.is_empty(), "{} of {} saves failed", bad.len(), files.len());
+}
