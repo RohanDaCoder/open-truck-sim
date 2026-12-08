@@ -71,6 +71,8 @@ pub fn companies(defs: &Defs, sites: &[Site], km: &dyn Fn(usize, usize) -> Optio
                 cargo_in: out_in[a].1.clone(),
                 dests,
                 live: out_in[a].2,
+                uid: s.uid,
+                timed: s.timed,
                 ..CompanyIn::default()
             }
         })
