@@ -65,7 +65,7 @@ impl Xp {
 /// Cargo damage at or below this counts as none (spec `damage-effects.md` 9).
 pub const DAMAGE_NEGLIGIBLE: f32 = 0.01;
 
-fn counted_damage(pct: f32) -> f32 {
+pub fn counted_damage(pct: f32) -> f32 {
     if pct <= DAMAGE_NEGLIGIBLE { 0.0 } else { pct }
 }
 
