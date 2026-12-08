@@ -220,6 +220,15 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: Stock
         free_roam_limit: wts_save::game::Driven::FREE_ROAM_LIMIT,
     };
     game.add_driven(driven).map_err(err)?;
+    // A delivered stock job is torn down as stock does (save-delivery.md 1.3): the trailer goes to
+    // the target company unless still coupled, a quick job's truck leaves, the job is cleared. Only
+    // the save's own job: ots drove it when the job's source city is the save job's source city.
+    if let Some(j) = state.job.as_ref().filter(|j| j.stage == "delivered") {
+        let same = game.summary().ok().and_then(|s| s.job).is_some_and(|sj| company_city(&sj.source_company).1 == j.city);
+        if same {
+            game.finish_delivered_job(coupled).map_err(err)?;
+        }
+    }
     crate::fly::play::econ_hook::apply(&mut game)?; // econ hook (econ_hook.rs): with --econ, its money and XP
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let (slot, name) = kind.target(&profile);
@@ -615,6 +624,19 @@ mod tests {
             assert_eq!(km_after, a.distance);
         }
         println!("cached_distance {km_before} -> {km_after}");
+        // Delivering the save's own job (trailer left at the target) clears it in the written save.
+        if let Some(sj) = state.stock_job.clone() {
+            let mut done = state.clone();
+            done.job = Some(JobSave { city: sj.source.1.clone(), seed: 0, offer: 0, stage: "delivered".into(), driven_m: 0.0 });
+            if let Some(t) = done.trailer.as_mut() {
+                t.coupled = false;
+            }
+            write_stock(&dir, "autosave", &done, StockSlot::Exit).unwrap();
+            let after = load_stock(&dir, "autosave").unwrap();
+            assert!(after.stock_job.is_none(), "job still in the save after delivery");
+            assert!(after.trailer.is_none() || state.trailer.is_none(), "trailer still in the player's record");
+            println!("delivered {} -> {}: job cleared", sj.source.1, sj.target.1);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
