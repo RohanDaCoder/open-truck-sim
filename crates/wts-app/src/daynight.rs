@@ -225,6 +225,7 @@ impl DayNight {
                 let d = Daylight::at(&self.climate, c.hours, self.lamps_on);
                 self.night = d.night > 0.0;
                 r.set_daylight(Some(d));
+                CLEAR_LIGHT_SET.store(true, std::sync::atomic::Ordering::Relaxed);
                 self.climate.sky_at(c.hours, d.exposure)
             }
             None => {
@@ -294,4 +295,15 @@ impl DayNight {
         }
         r.set_spot_lights(&lights);
     }
+}
+
+/// Set when the frame's clear-weather light went to the renderer. While a sky picture loads that
+/// happens every frame, not only when the clock moved a game second; the rain light
+/// (`weather.rs`, which runs after this in the frame) must then be put back, or the frames
+/// flicker between the clear and the rain light.
+static CLEAR_LIGHT_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the clear light was set since the last call (weather.rs).
+pub fn take_clear_light_set() -> bool {
+    CLEAR_LIGHT_SET.swap(false, std::sync::atomic::Ordering::Relaxed)
 }

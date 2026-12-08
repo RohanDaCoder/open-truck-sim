@@ -54,7 +54,7 @@ const uint MAT_DETAIL = 32768u; // detail tuft: vertex rgb = instance tint I, al
 const uint MAT_NOCAST = 8192u; // casts no sun shadow (terrain, road and sidewalk ground)
 const uint MAX_CHUNKS = 1024u;
 // Effect kinds: keep in step with gpu_types.rs.
-const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGHT = 4u, FX_OVER_OPAC = 5u, FX_OCLU = 6u, FX_LEAVES = 7u, FX_GRASS = 8u, FX_GLASS = 9u, FX_PAINT = 10u, FX_LAMP = 11u, FX_SIGN = 12u, FX_MSDF = 13u, FX_UNLIT = 14u, FX_WEIGHT_TG = 15u;
+const uint FX_DIF = 0u, FX_AMOD = 1u, FX_MULT = 2u, FX_MULT_IAMOD = 3u, FX_WEIGHT = 4u, FX_OVER_OPAC = 5u, FX_OCLU = 6u, FX_LEAVES = 7u, FX_GRASS = 8u, FX_GLASS = 9u, FX_PAINT = 10u, FX_LAMP = 11u, FX_SIGN = 12u, FX_MSDF = 13u, FX_UNLIT = 14u, FX_WEIGHT_TG = 15u, FX_GROUND2 = 16u;
 // Where sign text is cut in its distance field (0.5 is the drawn outline). Fitted: see docs/signs.md.
 const float MSDF_CUT = 0.33;
 // Bits of Material.k.y above the three env_factor bytes (gpu_types.rs, pack_env).
