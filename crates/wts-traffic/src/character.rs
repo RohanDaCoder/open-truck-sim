@@ -103,21 +103,25 @@ mod tests {
         assert_eq!(shape(0.8, -2.0), 0.0);
     }
 
+    fn near(a: f32, b: f32) {
+        assert!((a - b).abs() < 1e-6, "{a} != {b}");
+    }
+
     #[test]
     fn lerps_follow_the_measured_ranges_and_directions() {
         let careless = Character { s: 0.0, p: 0.0 };
         let careful = Character { s: 1.0, p: 1.0 };
-        assert_eq!((careless.spacing_time(), careful.spacing_time()), (0.6, 2.0));
-        assert_eq!((careless.stop_distance(), careful.stop_distance()), (0.4, 1.3));
-        assert_eq!((careless.deceleration_coef(), careful.deceleration_coef()), (0.25, 0.1));
-        assert_eq!((careless.curvature_coef(), careful.curvature_coef()), (1.1, 0.9));
-        assert_eq!((careless.dangerous_actor_coef(), careful.dangerous_actor_coef()), (0.5, 0.25));
-        assert_eq!((careless.sunlight_coef(), careful.sunlight_coef()), (1.0, 0.9));
-        assert_eq!((careless.wetness_coef(), careful.wetness_coef()), (0.98, 0.93));
-        assert_eq!((careless.fog_coef(), careful.fog_coef()), (0.95, 0.85));
-        assert_eq!((careless.patience_time(), careful.patience_time()), (1.0, 4.0));
-        assert_eq!((careless.avoid_speed_coef(), careful.avoid_speed_coef()), (1.0, 0.6));
-        assert_eq!((careless.preferred_coef(), careful.preferred_coef()), (1.1, 0.8));
+        near(careless.spacing_time(), 0.6); near(careful.spacing_time(), 2.0);
+        near(careless.stop_distance(), 0.4); near(careful.stop_distance(), 1.3);
+        near(careless.deceleration_coef(), 0.25); near(careful.deceleration_coef(), 0.1);
+        near(careless.curvature_coef(), 1.1); near(careful.curvature_coef(), 0.9);
+        near(careless.dangerous_actor_coef(), 0.5); near(careful.dangerous_actor_coef(), 0.25);
+        near(careless.sunlight_coef(), 1.0); near(careful.sunlight_coef(), 0.9);
+        near(careless.wetness_coef(), 0.98); near(careful.wetness_coef(), 0.93);
+        near(careless.fog_coef(), 0.95); near(careful.fog_coef(), 0.85);
+        near(careless.patience_time(), 1.0); near(careful.patience_time(), 4.0);
+        near(careless.avoid_speed_coef(), 1.0); near(careful.avoid_speed_coef(), 0.6);
+        near(careless.preferred_coef(), 1.1); near(careful.preferred_coef(), 0.8);
     }
 
     #[test]

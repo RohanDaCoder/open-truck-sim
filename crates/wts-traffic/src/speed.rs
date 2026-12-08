@@ -8,7 +8,7 @@
 //! - [`Mover`]: integrates the speed toward `ts` with the jerk limits.
 
 use crate::character::Character;
-use crate::params::{self as k, lerp};
+use crate::params as k;
 
 /// One lane's speed-limit inputs. A missing limit is `f32::INFINITY`. All m/s.
 #[derive(Clone, Copy, Debug)]
