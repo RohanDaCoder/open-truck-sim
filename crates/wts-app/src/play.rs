@@ -2134,7 +2134,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
         }
         let scripted_shot = script && job.is_none() && ((shots_taken == 0 && time_s >= seconds / 3.0) || (shots_taken == 1 && time_s >= seconds * 0.65) || (shots_taken == 2 && time_s >= seconds - 6.0) || (trailer.is_some() && shots_taken == 3 && time_s >= seconds - 2.0));
-        if scripted_shot || std::mem::take(&mut app.shot) {
+        if scripted_shot || std::mem::take(&mut app.shot) || crate::hud::shot_due(time_s) { // HUD hook: OTS_HUD_SHOT_AT
             let name = if script { ["chase.png", "interior.png", "chase-brake.png", "uncoupled.png"][shots_taken.min(3) as usize].to_string() } else { format!("play-{shots_taken:03}.png") };
             hud.shot(&mut f.renderer)?; // HUD hook (hud.rs): the dashboard on the picture
             save_shot(&f.jobs, &mut f.renderer, shots.join(name), false)?;
