@@ -16,15 +16,28 @@
 //! Inferred, not read (spec sections 3 and 12): the trailer term's two inputs. The spec has
 //! `(A + B) * max(0, dot(view, trailer axis))^2` with A and B two lengths of the trailer that add to
 //! 13.3 m for a 13.7 m trailer; here A + B is the trailer's length from the kingpin to its tail
-//! (`TrailerDraw::length`). Not done: the height limit (spec section 7, low confidence), the mouse
-//! look and zoom keys are only methods ([`Chase::turn`], [`Chase::zoom_by`]) nothing calls yet.
+//! (`TrailerDraw::length`).
 //!
-//! The pull-in: a sphere of 0.3 m swept from the pivot to the wanted place against the obstacle
-//! triangles of `collide_view` (the game's `.pmc` collision shapes and walls taken from models). The camera moves in at 0.9 of
-//! the pivot distance per second and out at 0.3, never closer than 0.05 of it. The truck's own
-//! body is not among the obstacles, so it is never hit.
+//! Mouse and wheel (sections 5 and 6.8): 0.12 degrees a mouse count, pitch 0 to 50 degrees down, one
+//! 0.6 m zoom step a wheel notch. Not in the spec: the mouse's up and down sense (here as in the cab,
+//! forward looks up) and the wheel as the zoom input.
+//!
+//! The pull-in (section 6): from the truck's `cam_cabin` point (the driver's head without one) to the
+//! wanted place, against the obstacles of `collide_view`. The camera moves in at 0.9 of that length per
+//! second and out at 0.3, never closer than 0.05 of it. By default a ray stands in for the sweep and
+//! stops 0.3 m short. `OTS_CAM_SWEEP=1` sweeps the 0.3 m sphere ([`sweep`]). Not done in either: the
+//! walk from the farthest hit shape (6.3) and the `invis` group (6.2), which need the obstacle data to
+//! say which shape and which substance a triangle has.
+//!
+//! Not done: the height limit (section 7, low confidence), the stick and key look, the recenter command.
+
+use std::sync::Mutex;
 
 use glam::{DVec3, Quat, Vec3};
+use winit::event::{DeviceEvent, MouseScrollDelta};
+
+#[path = "chase_sweep.rs"]
+mod sweep;
 
 /// The sweep's sphere radius: the unit's `validation_radius`, metres.
 const RADIUS: f64 = 0.3;
@@ -40,13 +53,11 @@ const PIVOT: Vec3 = Vec3::new(0.0, 1.5, -1.5);
 const ZOOM: (f64, f64) = (6.5, 10.5);
 const ZOOM_DEFAULT: (f64, f64) = (9.0, 10.5);
 const TRAILER_MAX_EXTRA: f64 = 2.0;
-#[allow(dead_code)] // wired when the camera takes the mouse and zoom keys
 const ZOOM_STEP: f64 = 0.6;
 /// Start and limit of the elevation (degrees down): default alone and with a trailer, interval.
 const ELEVATION_DEFAULT: (f64, f64) = (18.0, 12.5);
 const ELEVATION: (f64, f64) = (0.0, 50.0);
 /// Degrees per mouse unit.
-#[allow(dead_code)]
 const MOUSE_DEG: f64 = 0.12;
 /// Smoothing rates per second: distance, follow heading, speed pull-back.
 const RATE_DISTANCE: f64 = 3.0;
@@ -82,6 +93,55 @@ pub struct Truck<'a> {
     pub dt: f64,
 }
 
+/// Mouse counts and wheel notches since the last frame, and what the camera is told from elsewhere.
+struct Pending {
+    live: bool,
+    mouse: (f64, f64),
+    wheel: f64,
+    map_open: bool,
+    /// The truck's `cam_cabin` point in its own frame.
+    cab: Option<Vec3>,
+}
+
+static PENDING: Mutex<Pending> = Mutex::new(Pending { live: false, mouse: (0.0, 0.0), wheel: 0.0, map_open: false, cab: None });
+
+fn pending() -> std::sync::MutexGuard<'static, Pending> {
+    PENDING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Pending {
+    fn event(&mut self, event: &DeviceEvent) {
+        if !self.live {
+            return;
+        }
+        match event {
+            DeviceEvent::MouseMotion { delta } => self.mouse = (self.mouse.0 + delta.0, self.mouse.1 + delta.1),
+            DeviceEvent::MouseWheel { delta } => {
+                self.wheel += match delta {
+                    MouseScrollDelta::LineDelta(_, y) => f64::from(*y),
+                    MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Raw mouse motion and wheel, kept while the camera takes input ([`Chase::input`]).
+pub fn device_event(event: &DeviceEvent) {
+    pending().event(event);
+}
+
+/// The world map takes the mouse while it is open.
+pub fn set_map_open(open: bool) {
+    pending().map_open = open;
+}
+
+/// The truck's `cam_cabin` point (truck frame), where the pull-in sweep starts.
+pub fn set_cab_point(at: Vec3) {
+    pending().cab = Some(at);
+}
+
 /// The camera's state.
 pub struct Chase {
     zoom: f64,
@@ -93,11 +153,17 @@ pub struct Chase {
     dynamic: f64,
     fraction: f64,
     last: Option<DVec3>,
+    /// The sweep's start in the truck's frame.
+    cab: Vec3,
+    /// `OTS_CAM_SWEEP`: sweep the sphere instead of the ray.
+    swept: bool,
+    /// Camera 2 was on the screen last frame.
+    shown: bool,
 }
 
 impl Default for Chase {
     fn default() -> Self {
-        Chase { zoom: ZOOM_DEFAULT.0, dist: ZOOM_DEFAULT.0, follow: 0.0, manual: 0.0, elevation: ELEVATION_DEFAULT.0, dynamic: 0.0, fraction: 1.0, last: None }
+        Chase { zoom: ZOOM_DEFAULT.0, dist: ZOOM_DEFAULT.0, follow: 0.0, manual: 0.0, elevation: ELEVATION_DEFAULT.0, dynamic: 0.0, fraction: 1.0, last: None, cab: pending().cab.unwrap_or(PIVOT), swept: std::env::var_os("OTS_CAM_SWEEP").is_some(), shown: true }
     }
 }
 
@@ -155,24 +221,42 @@ impl Chase {
         ((speed.abs() * 3.6 - DYNAMIC_SPEED.0) / (DYNAMIC_SPEED.1 - DYNAMIC_SPEED.0)).clamp(0.0, 1.0) * DYNAMIC_MAX
     }
 
-    #[allow(dead_code)]
-    /// Turns the camera around the truck by mouse units (`dx` right, `dy` up): 0.12 degrees a unit, pitch kept in 0 to 50 down.
+    /// Turns the camera around the truck by mouse counts (`dx` right, `dy` toward the player): 0.12
+    /// degrees a count. Mouse forward looks up (the camera goes down), pitch kept in 0 to 50 down.
     pub fn turn(&mut self, dx: f64, dy: f64) {
         self.manual = wrap(self.manual + dx * MOUSE_DEG);
         self.elevation = (self.elevation + dy * MOUSE_DEG).clamp(ELEVATION.0, ELEVATION.1);
     }
 
-    #[allow(dead_code)]
     /// Zoom impulses, positive out: 0.6 m each.
     pub fn zoom_by(&mut self, steps: f64) {
         self.zoom += steps * ZOOM_STEP;
     }
 
+    /// Once a frame, before [`Chase::place`]: `chase_view` when camera 2 is the view, `active` when the
+    /// window has the player's input. Coming back to the camera starts it over (section 9).
+    pub fn input(&mut self, chase_view: bool, active: bool) {
+        let shown = chase_view && crate::cameras::selected() == 0;
+        if shown && !self.shown {
+            self.last = None;
+        }
+        self.shown = shown;
+        let (mouse, wheel) = {
+            let mut p = pending();
+            p.live = shown && active && !p.map_open && !crate::controls::paused();
+            let taken = (std::mem::take(&mut p.mouse), std::mem::take(&mut p.wheel));
+            if p.live { taken } else { ((0.0, 0.0), 0.0) }
+        };
+        self.turn(mouse.0, mouse.1);
+        // The wheel turned away from the player zooms in.
+        self.zoom_by(-wheel);
+    }
+
     /// The camera for this frame, after the pull-in on what is in the way.
     pub fn place(&mut self, t: &Truck) -> Place {
+        wts_trace::span!("chase camera");
         if self.last.is_none_or(|l| (l - t.pos).length() > TELEPORT_M) {
             self.reset(t);
-            self.fraction = 1.0;
         }
         self.last = Some(t.pos);
         let trailer = t.trailer.is_some();
@@ -190,15 +274,44 @@ impl Chase {
         let term = t.trailer.map_or(0.0, |tr| tr.length * view.dot(tr.forward.normalize_or_zero()).max(0.0).powi(2));
         let dist = self.dist + term + self.dynamic;
         let (want, yaw, down, fov) = rest_place(t.pos, t.rot, heading, self.elevation, dist);
-        // Pull-in along the pivot-to-camera line.
-        let pivot = pivot(t.pos, t.rot);
-        let to = DVec3::from(want) - pivot;
+        // Pull-in along the line from the cab point to the camera (section 6.5).
+        let start = t.pos + (t.rot * self.cab).as_dvec3();
+        let to = DVec3::from(want) - start;
         let len = to.length();
-        let free = if len > 1e-6 { clear_length(pivot, to / len, len).map_or(1.0, |d| ((d - RADIUS) / len).clamp(LEAST, 1.0)) } else { 1.0 };
-        let step = if free < self.fraction { -IN_SPEED } else { OUT_SPEED } * t.dt;
-        self.fraction = if step < 0.0 { (self.fraction + step).max(free) } else { (self.fraction + step).min(free) };
-        ((pivot + to * self.fraction).to_array(), yaw, down, fov)
+        let free = if len > 1e-6 {
+            let dir = to / len;
+            let reach = if self.swept { sweep_length(start, dir, len) } else { clear_length(start, dir, len).map(|d| d - RADIUS) };
+            reach.map_or(1.0, |d| (d / len).clamp(LEAST, 1.0))
+        } else {
+            1.0
+        };
+        self.fraction = pull(self.fraction, free, t.dt);
+        ((start + to * self.fraction).to_array(), yaw, down, fov)
     }
+}
+
+/// One frame of the pull-in: toward `free` at 0.9 per second coming in, 0.3 going out.
+fn pull(fraction: f64, free: f64, dt: f64) -> f64 {
+    if free < fraction { (fraction - IN_SPEED * dt).max(free) } else { (fraction + OUT_SPEED * dt).min(free) }
+}
+
+/// How far the 0.3 m sphere's centre gets from `from` along `dir` (unit) before it touches an obstacle, if it does within `len`.
+fn sweep_length(from: DVec3, dir: DVec3, len: f64) -> Option<f64> {
+    let to = from + dir * len;
+    let obs = super::collide_view::obstacles(from.to_array())?;
+    let mut best: Option<f32> = None;
+    for sec in obs.sectors() {
+        let o = DVec3::from(sec.origin);
+        let (a, b) = ((from - o).as_vec3(), (to - o).as_vec3());
+        let pad = Vec3::splat(RADIUS as f32);
+        let d = dir.as_vec3();
+        sec.query(a.min(b) - pad, a.max(b) + pad, &mut |_, tri| {
+            if let Some(t) = sweep::sphere_triangle(a, d, best.unwrap_or(len as f32), RADIUS as f32, tri) {
+                best = Some(t);
+            }
+        });
+    }
+    best.map(f64::from)
 }
 
 /// How far the segment from `from` along `dir` (unit) goes before the first obstacle triangle, if one is in `len`.
@@ -283,6 +396,53 @@ mod tests {
         let side = Trailer { forward: DVec3::X, length: 12.7 };
         let (at, ..) = Chase::default().place(&truck(Some(&side), 0.0));
         assert!((at[2] - (10.5 * 12.5_f64.to_radians().cos() - 1.5)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pull_in_rates_and_least_fraction() {
+        // In at 0.9 of the length a second, out at 0.3, neither past the target.
+        assert!((pull(1.0, 0.2, 0.1) - 0.91).abs() < 1e-12);
+        assert!((pull(0.2, 1.0, 0.1) - 0.23).abs() < 1e-12);
+        assert_eq!(pull(0.25, 0.2, 1.0), 0.2);
+        assert_eq!(pull(0.95, 1.0, 1.0), 1.0);
+        let run = |from: f64, to: f64| (1..1000).scan(from, |f, i| {
+            *f = pull(*f, to, 0.01);
+            Some((i, *f))
+        }).find(|&(_, f)| f == to).map(|(i, _)| f64::from(i) * 0.01).unwrap();
+        // A full pull-in takes about 1.1 s, a full release about 3.3 s (section 6.5).
+        assert!((run(1.0, LEAST) - 0.95 / 0.9).abs() < 0.02);
+        assert!((run(LEAST, 1.0) - 0.95 / 0.3).abs() < 0.02);
+    }
+
+    #[test]
+    fn mouse_counts_wheel_notches_and_their_limits() {
+        let mut p = Pending { live: false, mouse: (0.0, 0.0), wheel: 0.0, map_open: false, cab: None };
+        let motion = DeviceEvent::MouseMotion { delta: (100.0, -50.0) };
+        p.event(&motion);
+        assert_eq!(p.mouse, (0.0, 0.0));
+        p.live = true;
+        p.event(&motion);
+        p.event(&DeviceEvent::MouseWheel { delta: MouseScrollDelta::LineDelta(0.0, 2.0) });
+        assert_eq!((p.mouse, p.wheel), ((100.0, -50.0), 2.0));
+        let mut c = Chase::default();
+        c.place(&truck(None, 0.0));
+        // 100 counts right and 50 forward: 12 degrees right, 6 degrees less down.
+        c.turn(100.0, -50.0);
+        let (_, yaw, down, _) = c.place(&truck(None, 0.0));
+        assert!((yaw - 12.0).abs() < 1e-9 && (down - 12.0).abs() < 1e-9, "{yaw} {down}");
+        // The turn stays, and goes all the way round.
+        c.turn(3000.0, 0.0);
+        assert!((c.manual - 12.0).abs() < 1e-9);
+        c.zoom_by(1.0);
+        c.place(&truck(None, 0.0));
+        assert!((c.zoom - 9.6).abs() < 1e-9);
+        c.zoom_by(100.0);
+        c.place(&truck(None, 0.0));
+        assert_eq!(c.zoom, 10.5);
+        let tr = Trailer { forward: DVec3::NEG_Z, length: 12.7 };
+        c.zoom_by(100.0);
+        c.place(&truck(Some(&tr), 0.0));
+        assert_eq!(c.zoom, 12.5);
     }
 
     #[test]
