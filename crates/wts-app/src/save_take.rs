@@ -9,7 +9,7 @@
 use anyhow::{bail, Context, Result};
 use wts_formats::vfs::Vfs;
 use wts_freight::market::{earliest_start, Rules};
-use wts_save::game::{job_trailer, read_units, take_seed, unit_tree, GameSave, Placement, Take, TextUnit, TruckWear};
+use wts_save::game::{chain_members, fill_chain, flatten_chain, read_units, take_seed, GameSave, MemberJob, Placement, Take, TextUnit, TruckWear};
 
 /// What the caller knows that the save does not.
 #[derive(Clone)]
@@ -77,15 +77,9 @@ pub fn build(vfs: &Vfs, rules: &Rules, g: &GameSave, t: &TakeIn) -> Result<Take>
     root.set_arr("wheels_wear", vec!["0".into(); wheels]);
     root.set_arr("wheels_wear_unfixable", vec!["0".into(); wheels]);
 
-    // 3: the trailer variant, loaded.
-    let mass = cargo_unit_mass(vfs, &cargo).with_context(|| format!("no mass for {cargo}"))?;
-    let mut trailer = job_trailer(variant_units(vfs, &variant)?, mass * units as f32, &format!("{}|{state}", plate(vfs, &state, "trailer", h.rotate_left(16)))).map_err(anyhow::Error::msg)?;
-    if trailer.iter().any(|u| u.kind == "vehicle_cargo_accessory") {
-        bail!("{variant}: a trailer with a visible load is not built yet");
-    }
-    let wheels = wheel_count(vfs, &trailer);
-    trailer[0].set_arr("wheels_wear", vec!["0".into(); wheels]);
-    trailer[0].set_arr("wheels_wear_unfixable", vec!["0".into(); wheels]);
+    // 3, 7.2, 7.3: the trailer variant's chain, each member loaded, plated and given its load model.
+    let seed = h & 0x7FFF; // 2.1: a 15-bit draw stock does not tie to anything saved
+    let (trailer, is_articulated) = job_chain(vfs, &variant, &g.text(ob, "trailer_definition")?, &cargo, units, seed, &state, h)?;
 
     Ok(Take {
         company: t.company.to_string(),
@@ -93,9 +87,8 @@ pub fn build(vfs: &Vfs, rules: &Rules, g: &GameSave, t: &TakeIn) -> Result<Take>
         now: t.now,
         time_lower_limit: lower,
         time_upper_limit: upper,
-        // 2.1: a 15-bit draw stock does not tie to anything saved.
-        cargo_model_index: h & 0x7FFF,
-        is_articulated: false,
+        cargo_model_index: seed,
+        is_articulated,
         truck: Some(truck),
         trailer,
         last_reported_fuel: t.tank_liters * wear.fuel_relative,
@@ -106,15 +99,76 @@ pub fn build(vfs: &Vfs, rules: &Rules, g: &GameSave, t: &TakeIn) -> Result<Take>
     })
 }
 
+/// 3, 7.2, 7.3: the variant's chain in save order, each member loaded, plated and given its load
+/// model; and whether the job is articulated (the trailer def has more than one mass ratio).
+fn job_chain(vfs: &Vfs, variant: &str, tdef_name: &str, cargo: &str, units: u32, seed: u32, state: &str, h: u32) -> Result<(Vec<TextUnit>, bool)> {
+    let cdef = cargo_def(vfs, cargo).with_context(|| format!("no def for {cargo}"))?;
+    let mass = num(&cdef, "mass").with_context(|| format!("no mass for {cargo}"))?;
+    let (def_volume, ratios) = trailer_def(vfs, tdef_name)?;
+    let mut members = chain_members(&variant_units(vfs, variant)?, variant).map_err(anyhow::Error::msg)?;
+    let ratios = if ratios.is_empty() { vec![1.0] } else { ratios };
+    if ratios.len() != members.len() {
+        bail!("{variant}: {} trailers, {tdef_name} has {} mass ratios", members.len(), ratios.len());
+    }
+    let jobs: Vec<MemberJob> = members
+        .iter()
+        .zip(&ratios)
+        .enumerate()
+        .map(|(i, (m, r))| MemberJob { cargo_mass: units as f32 * mass * r, plate: format!("{}|{state}", plate(vfs, state, "trailer", h.rotate_left(16 + i as u32))), wheels: wheel_count(vfs, m) })
+        .collect();
+    fill_chain(&mut members, tdef_name, &jobs).map_err(anyhow::Error::msg)?;
+    for (i, m) in members.iter_mut().enumerate() {
+        m.retain(|u| u.kind != "vehicle_cargo_accessory");
+        let mut accs: Vec<String> = m[0].get("accessories").map(<[String]>::to_vec).unwrap_or_default();
+        accs.retain(|a| m.iter().any(|u| &u.name == a));
+        if let Some(acc) = cargo_accessory(vfs, m, &cdef, units, def_volume, seed, format!(".ots.cargo{i}")) {
+            accs.push(acc.name.clone());
+            m.push(acc);
+        }
+        m[0].set_arr("accessories", accs);
+    }
+    let is_articulated = ratios.len() > 1;
+    Ok((flatten_chain(members), is_articulated))
+}
+
 fn read_text(vfs: &Vfs, path: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&vfs.read(path).with_context(|| path.to_string())?).into_owned())
+}
+
+/// The units of a def file, its `@include` lines left out (they bring in shared parts such as
+/// lashing gear the take does not read).
+fn read_def(vfs: &Vfs, path: &str) -> Result<Vec<TextUnit>> {
+    let text = read_text(vfs, path.trim_start_matches('/'))?;
+    let kept: String = text.lines().filter(|l| !l.trim_start().starts_with('@')).flat_map(|l| [l, "\n"]).collect();
+    read_units(&kept).map_err(anyhow::Error::msg).with_context(|| path.to_string())
+}
+
+fn field<'a>(u: &'a TextUnit, key: &str) -> Option<&'a str> {
+    u.get(key).and_then(|v| v.first()).map(|s| s.trim().trim_matches('"'))
+}
+
+fn num(u: &TextUnit, key: &str) -> Option<f32> {
+    field(u, key).and_then(float)
+}
+
+/// An SII number: decimal, or `&xxxxxxxx`, the bits of an f32 as save files write them.
+fn float(s: &str) -> Option<f32> {
+    let s = s.trim();
+    match s.strip_prefix('&') {
+        Some(hex) => u32::from_str_radix(hex, 16).ok().map(f32::from_bits),
+        None => s.parse().ok(),
+    }
+}
+
+/// `(a, b, ...)` as numbers.
+fn tuple(s: &str) -> Vec<f32> {
+    s.trim().trim_start_matches('(').trim_end_matches(')').split(',').filter_map(float).collect()
 }
 
 /// The first unit of the def an accessory's `data_path` names (`None` when it has none or the
 /// file does not read).
 fn def_unit(vfs: &Vfs, acc: &TextUnit) -> Option<TextUnit> {
-    let path = acc.get("data_path")?.first()?.trim().trim_matches('"').trim_start_matches('/').to_string();
-    read_units(&read_text(vfs, &path).ok()?).ok()?.into_iter().next()
+    read_def(vfs, field(acc, "data_path")?).ok()?.into_iter().next()
 }
 
 /// 7.1: one `wheels_wear` entry per wheel accessory whose def is a tire or wheel
@@ -137,8 +191,8 @@ fn paint_from_list(vfs: &Vfs, truck: &mut [TextUnit], h: u32) {
         }
     }
 }
-/// The variant's `trailer` unit and its accessories: in one of the files the
-/// `def/vehicle/trailer_storage*.sii` lists include.
+/// The units of the variant's file: one of the files the `def/vehicle/trailer_storage*.sii`
+/// lists include.
 fn variant_units(vfs: &Vfs, variant: &str) -> Result<Vec<TextUnit>> {
     let (files, _) = vfs.list("def/vehicle");
     let header = |l: &str| l.split_once(':').is_some_and(|(k, v)| k.trim() == "trailer" && v.trim().trim_end_matches('{').trim() == variant);
@@ -151,28 +205,125 @@ fn variant_units(vfs: &Vfs, variant: &str) -> Result<Vec<TextUnit>> {
                 None => format!("def/vehicle/{rel}"),
             };
             let Ok(text) = read_text(vfs, &path) else { continue };
-            if !text.lines().any(header) {
-                continue;
+            if text.lines().any(header) {
+                return read_def(vfs, &path);
             }
-            let units = read_units(&text).map_err(anyhow::Error::msg).with_context(|| path.clone())?;
-            return unit_tree(&units, variant).with_context(|| format!("{path}: {variant} lists a part the file does not have"));
         }
     }
     bail!("trailer variant {variant} is in no trailer_storage include")
 }
 
+/// The offer's trailer def (`def/vehicle/trailer_defs/<name>[.<pack>].sii`): `volume` and
+/// `mass_ratio[]` (empty for a single trailer).
+fn trailer_def(vfs: &Vfs, name: &str) -> Result<(f32, Vec<f32>)> {
+    let stem = name.strip_prefix("trailer_def.").unwrap_or(name);
+    let (files, _) = vfs.list("def/vehicle/trailer_defs");
+    for f in files.iter().filter(|f| f.strip_prefix(stem).is_some_and(|r| r == ".sii" || (r.starts_with('.') && r.ends_with(".sii")))) {
+        if let Some(u) = read_def(vfs, &format!("def/vehicle/trailer_defs/{f}"))?.into_iter().find(|u| u.name == name) {
+            let ratios = u.get("mass_ratio").map(|r| r.iter().filter_map(|x| x.trim().parse().ok()).collect()).unwrap_or_default();
+            return Ok((num(&u, "volume").unwrap_or(0.0), ratios));
+        }
+    }
+    bail!("trailer def {name} not found")
+}
+
+/// The cargo's def unit (`/def/cargo/<name>.sui`, included by `/def/cargo.sii`).
+fn cargo_def(vfs: &Vfs, cargo: &str) -> Option<TextUnit> {
+    let short = cargo.strip_prefix("cargo.").unwrap_or(cargo);
+    read_def(vfs, &format!("def/cargo/{short}.sui")).ok()?.into_iter().find(|u| u.name == cargo)
+}
+
+/// 7.3: the visible-load accessory of one chain member, or `None` when stock writes none (no body,
+/// no loading methods, nothing to show, no cargo models, nothing fits).
+fn cargo_accessory(vfs: &Vfs, member: &[TextUnit], cargo: &TextUnit, units: u32, def_volume: f32, seed: u32, name: String) -> Option<TextUnit> {
+    let body = member.iter().filter(|u| u.kind == "vehicle_accessory").filter_map(|u| def_unit(vfs, u)).find(|d| d.kind == "accessory_trailer_body_data")?;
+    let methods: Vec<String> = body.get("cargo_loading_methods").map(|m| m.iter().map(|s| s.trim().to_string()).collect()).unwrap_or_default();
+    if methods.is_empty() || def_volume <= 1e-5 {
+        return None;
+    }
+    let show = units as f32 * num(&body, "volume").unwrap_or(0.0) / def_volume;
+    if show <= 0.0 {
+        return None;
+    }
+    let short = cargo.name.strip_prefix("cargo.").unwrap_or(&cargo.name);
+    let dir = format!("def/vehicle/cargo/{short}");
+    let (mut files, _) = vfs.list(&dir);
+    files.sort();
+    let candidates: Vec<TextUnit> = files
+        .iter()
+        .filter(|f| f.starts_with("model") && f.ends_with(".sii"))
+        .filter_map(|f| read_def(vfs, &format!("{dir}/{f}")).ok())
+        .flatten()
+        .filter(|u| u.kind == "cargo_model_match")
+        .filter(|u| field(u, "loading_method").is_some_and(|m| m != "none" && methods.iter().any(|x| x == m)))
+        .collect();
+    let areas: Vec<Vec<f32>> = body.get("cargo_areas").map(|a| a.iter().map(|s| tuple(s)).collect()).unwrap_or_default();
+    // 5: how many models each candidate shows.
+    let fits: Vec<(usize, u32, u32)> = candidates
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| {
+            let wanted = ((show * num(c, "unit_volume_factor").unwrap_or(1.0) + 0.5).floor() as u32).max(1);
+            let dim = tuple(field(c, "dimensions")?);
+            let capacity = match field(c, "loading_method")? {
+                "area" | "area_cont_20ft" | "area_cont_40ft" | "area_cont_45ft" | "area_cont_53ft" | "area_logger" => {
+                    let (dx, dz) = (*dim.first()?, *dim.get(2)?);
+                    let mut n = 0u32;
+                    for a in &areas {
+                        let (w, l) = (*a.first()?, *a.get(1)?);
+                        n += ((l / dz + 1e-5).floor() * (w.max(dx) / dx + 1e-5).floor()) as u32;
+                        if n >= wanted {
+                            break;
+                        }
+                    }
+                    n
+                }
+                "auxiliary_only" | "bulk" => wanted,
+                "custom" => 1,
+                _ => 0, // area_cylinder: not built (no body we use needs it)
+            };
+            let count = capacity.min(wanted);
+            (count > 0).then_some((i, count, wanted))
+        })
+        .collect();
+    // 6: a full fit by seed, else the nearest volume.
+    let full: Vec<&(usize, u32, u32)> = fits.iter().filter(|f| f.1 == f.2).collect();
+    let cargo_volume = num(cargo, "volume").unwrap_or(0.0);
+    let &(i, count, _) = if full.is_empty() {
+        fits.iter().min_by(|a, b| {
+            let off = |f: &(usize, u32, u32)| {
+                let d = tuple(field(&candidates[f.0], "dimensions").unwrap_or("()"));
+                (d.iter().product::<f32>() * f.1 as f32 - cargo_volume * show).abs()
+            };
+            off(a).total_cmp(&off(b))
+        })?
+    } else {
+        full[seed as usize % full.len()]
+    };
+    let c = &candidates[i];
+    let paths = c.get("data_path")?;
+    let mut acc = TextUnit { kind: "vehicle_cargo_accessory".into(), name, fields: vec![] };
+    acc.set("data_path", paths[seed as usize % paths.len()].trim().to_string());
+    acc.set("cargo_data", cargo.name.clone());
+    acc.set("model_seed", seed.to_string());
+    acc.set("units_to_visualize", format!("{show}"));
+    acc.set("models_count", count.to_string());
+    acc.set("loading_method", field(c, "loading_method")?.to_string());
+    for k in ["lashing_method", "lashing_gear_type"] {
+        if let Some(v) = field(c, k) {
+            acc.set(k, v.to_string());
+        }
+    }
+    acc.set("lashing_hook_angle_constraints", c.get("lashing_hook_angle_constraints").and_then(|v| v.first()).cloned().unwrap_or_else(|| "(90, 90, 90)".into()));
+    acc.set("model_dimensions", c.get("dimensions")?.first()?.clone());
+    Some(acc)
+}
 /// The city's `country` (the plate state), from `/def/city.sii`.
 fn country_of(vfs: &Vfs, city: &str) -> Option<String> {
     let name = format!("city.{city}");
     wts_formats::defs::units(vfs, "/def/city.sii").into_iter().find(|u| u.name == name).and_then(|u| u.get("country").map(|c| c.trim().to_string()))
 }
 
-/// `mass` of one unit of the cargo, kg (`/def/cargo/<name>.sui`, included by `/def/cargo.sii`).
-fn cargo_unit_mass(vfs: &Vfs, cargo: &str) -> Option<f32> {
-    let short = cargo.strip_prefix("cargo.").unwrap_or(cargo);
-    let units = read_units(&read_text(vfs, &format!("def/cargo/{short}.sui")).ok()?).ok()?;
-    units.iter().find(|u| u.name == cargo).and_then(|u| u.get("mass")).and_then(|m| m.first()).and_then(|m| m.trim().parse().ok())
-}
 /// A plate of `kind` from the state's `license_plates.sii` templates: a digit `N` in a template
 /// picks an entry of `defN[]`, other characters stay (the same reading as `plates.rs`), drawn from `h`.
 fn plate(vfs: &Vfs, state: &str, kind: &str, h: u32) -> String {
@@ -261,6 +412,52 @@ mod tests {
             let _ = std::fs::remove_dir_all(&w);
             copy_dir(std::path::Path::new(&dir), &w);
             Profile::open(&w).unwrap().write_game("quicksave", "autosave_job", &g, "ots take", 1796700000).unwrap();
+        }
+    }
+
+    /// p1's job in save `1` (OTS_TEST_PROFILE_P1): 8 ins_panel on the flatbed triple
+    /// `trailer.scs_flat_3`, `cargo_model_index` 1088. Our chain from the variant must give the same
+    /// members, parts, loads and load models (7.2, 7.3).
+    #[test]
+    fn flatbed_triple_chain_matches_stock() {
+        let Ok(dir) = std::env::var("OTS_TEST_PROFILE_P1") else { return };
+        let Ok(vfs) = Vfs::open(std::path::Path::new(GAME)) else { return };
+        let Ok(g) = Profile::open(std::path::Path::new(&dir)).unwrap().load_game("1") else { return };
+        let all = read_units(&wts_save::text::to_text(&g.doc)).unwrap();
+        let unit = |n: &str| all.iter().find(|u| u.name == n).unwrap().clone();
+        let job = g.id(g.first("player").unwrap(), "current_job").unwrap().unwrap();
+        let jb = g.block_of(&job).unwrap();
+        let mut stock: Vec<Vec<TextUnit>> = vec![];
+        let mut next = Some(g.text(jb, "company_trailer").unwrap());
+        while let Some(n) = next.filter(|n| n != "null") {
+            let t = unit(&n);
+            let mut m = vec![t.clone()];
+            m.extend(t.get("accessories").unwrap_or(&[]).iter().map(|a| unit(a)));
+            next = field(&t, "slave_trailer").map(str::to_string);
+            stock.push(m);
+        }
+        let (ours, articulated) = job_chain(&vfs, "trailer.scs_flat_3", "trailer_def.scs.flatbed.triple.flatbed", "cargo.ins_panel", 8, 1088, "montana", 7).unwrap();
+        assert!(articulated);
+        assert_eq!(stock.len(), 5);
+        let heads: Vec<&TextUnit> = ours.iter().filter(|u| u.kind == "trailer").collect();
+        assert_eq!(heads.len(), 5);
+        for (i, (o, s)) in heads.iter().zip(&stock).enumerate() {
+            let ms = |u: &TextUnit| num(u, "cargo_mass").unwrap();
+            assert!((ms(o) - ms(&s[0])).abs() < 0.1, "member {i} mass {} vs {}", ms(o), ms(&s[0]));
+            assert_eq!(o.get("wheels_wear").map(|v| v.len()), s[0].get("wheels_wear").map(|v| v.len()), "member {i} wheels");
+            let parts: Vec<&TextUnit> = o.get("accessories").unwrap().iter().map(|a| ours.iter().find(|u| &u.name == a).unwrap()).collect();
+            assert_eq!(parts.len(), s.len() - 1, "member {i} parts");
+            for (p, q) in parts.iter().zip(&s[1..]) {
+                assert_eq!(p.kind, q.kind, "member {i}");
+                assert_eq!(field(p, "data_path"), field(q, "data_path"), "member {i}");
+                if p.kind == "vehicle_cargo_accessory" {
+                    for k in ["models_count", "model_seed", "loading_method", "lashing_method", "lashing_gear_type"] {
+                        assert_eq!(field(p, k), field(q, k), "member {i} {k}");
+                    }
+                    assert!((num(p, "units_to_visualize").unwrap() - num(q, "units_to_visualize").unwrap()).abs() < 1e-3);
+                    assert_eq!(tuple(field(p, "model_dimensions").unwrap()), tuple(field(q, "model_dimensions").unwrap()));
+                }
+            }
         }
     }
 

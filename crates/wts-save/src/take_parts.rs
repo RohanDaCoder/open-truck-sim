@@ -35,6 +35,70 @@ pub fn job_trailer(mut variant: Vec<TextUnit>, cargo_mass: f32, plate: &str) -> 
     Ok(variant)
 }
 
+
+/// A trailer variant's chain (7.2): the head `trailer` and each `slave_trailer` after it, each
+/// member with exactly its own accessories, in the variant's order.
+pub fn chain_members(units: &[TextUnit], root: &str) -> Result<Vec<Vec<TextUnit>>, String> {
+    let mut out = vec![];
+    let mut name = root.to_string();
+    loop {
+        let m = unit_tree(units, &name).ok_or_else(|| format!("{name}: missing in the variant file or lists a missing part"))?;
+        if m[0].kind != "trailer" {
+            return Err(format!("{name} is not a trailer"));
+        }
+        let next = m[0].get("slave_trailer").and_then(|s| s.first()).filter(|s| s.as_str() != "null").cloned();
+        out.push(m);
+        if out.len() > 8 {
+            return Err(format!("{root}: chain longer than 8"));
+        }
+        match next {
+            Some(n) => name = n,
+            None => return Ok(out),
+        }
+    }
+}
+
+/// One chain member's job fields (7.2): load share and plate.
+pub struct MemberJob {
+    pub cargo_mass: f32,
+    pub plate: String,
+    pub wheels: usize,
+}
+
+/// Sets each member's job fields: `trailer_definition` on the head only (`null` on slaves),
+/// `slave_trailer` to the next member (`null` on the last), load, plate, empty plate type, and zero
+/// wear for its tires.
+pub fn fill_chain(members: &mut [Vec<TextUnit>], trailer_definition: &str, jobs: &[MemberJob]) -> Result<(), String> {
+    if members.len() != jobs.len() {
+        return Err(format!("{} members, {} member jobs", members.len(), jobs.len()));
+    }
+    let names: Vec<String> = members.iter().map(|m| m[0].name.clone()).collect();
+    for (i, (m, j)) in members.iter_mut().zip(jobs).enumerate() {
+        let t = &mut m[0];
+        t.set("trailer_definition", if i == 0 { trailer_definition.to_string() } else { "null".into() });
+        t.set("slave_trailer", names.get(i + 1).cloned().unwrap_or_else(|| "null".into()));
+        t.set("cargo_mass", format!("{}", j.cargo_mass));
+        t.set("license_plate", format!("\"{}\"", j.plate));
+        t.set("license_plate_type", "\"\"");
+        t.set_arr("wheels_wear", vec!["0".into(); j.wheels]);
+        t.set_arr("wheels_wear_unfixable", vec!["0".into(); j.wheels]);
+    }
+    Ok(())
+}
+
+/// The save's order for a chain (7.2): every member's `trailer` unit head first, then the last
+/// member's accessories, then the one before it, ..., the head's accessories last.
+pub fn flatten_chain(members: Vec<Vec<TextUnit>>) -> Vec<TextUnit> {
+    let mut heads = vec![];
+    let mut parts = vec![];
+    for mut m in members {
+        let rest = m.split_off(1);
+        heads.extend(m);
+        parts.push(rest);
+    }
+    heads.extend(parts.into_iter().rev().flatten());
+    heads
+}
 /// A company truck's wear at take (4).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TruckWear {
