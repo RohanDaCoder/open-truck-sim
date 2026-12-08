@@ -96,13 +96,12 @@ impl WorldDefs {
     /// that overrides only some slots of its parent is not merged yet: the sii
     /// reader drops array indices.)
     pub fn semaphore_unit(&self, profile: &str, id: u32, state: &str) -> Option<&Unit> {
-        self.semaphore_unit_at(profile, id, state, false)
+        self.semaphore_unit_at(profile, id, state, true)
     }
 
-    /// Like [`semaphore_unit`] with the profile's `model[id]` taken exactly: a `model: N` count line, which the
-    /// sii reader keeps as the first value, is dropped first. [`semaphore_pmd`] does not do this (it reads the
-    /// entry before `model[id]` on a profile that has a count line, as it always has), so the crossing profiles'
-    /// gates land on the wrong slots there; `ots play --trains` uses this one.
+    /// Same as [`semaphore_unit`]. The profile's `model[id]` is taken exactly: an array in a sii file is written
+    /// `model: N` (the count) and then `model[0]: ..`, and our sii reader keeps the count as the first value, so it is
+    /// dropped (format: the SCS modding wiki "SII Files" array syntax; spec `world-content-2.md` 13.2 item 4).
     pub fn semaphore_unit_exact(&self, profile: &str, id: u32, state: &str) -> Option<&Unit> {
         self.semaphore_unit_at(profile, id, state, true)
     }
