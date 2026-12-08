@@ -33,6 +33,8 @@ const HINTS: &[(&str, Hint)] = &[
     ("stored_trailer_placements", Hint::Places),
     ("visited_cities", Hint::Tokens),
     ("params", Hint::Strs),
+    // Stock types it as a token; a text save writes the empty one as `""`, which reads as a string.
+    ("license_plate_type", Hint::Token),
     ("total_distances_by_mode", Hint::U32s),
     ("total_game_times_by_mode", Hint::U32s),
     ("total_real_times_by_mode", Hint::U32s),
@@ -45,6 +47,7 @@ enum Hint {
     Ids,
     Places,
     Tokens,
+    Token,
     Strs,
     U32s,
 }
@@ -144,6 +147,11 @@ fn plain_int(s: &str) -> bool {
 
 fn scalar(s: &str, h: Option<Hint>) -> Value {
     let bits = |v: f32| v.to_bits();
+    if h == Some(Hint::Token) {
+        if let Some(t) = bsii::token_from_str(&unquote(s)) {
+            return Value::Token(t);
+        }
+    }
     if s.starts_with('"') {
         return Value::Str(unquote(s));
     }

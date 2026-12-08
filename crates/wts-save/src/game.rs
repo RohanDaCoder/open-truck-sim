@@ -25,6 +25,9 @@ pub use take_parts::{chain_members, fill_chain, flatten_chain, job_trailer, seed
 #[path = "select.rs"]
 mod select;
 pub use select::JobPick;
+#[path = "buy.rs"]
+mod buy;
+pub use buy::Purchase;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
