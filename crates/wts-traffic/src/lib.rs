@@ -9,6 +9,7 @@
 //! no stock measurement.
 
 pub mod character;
+pub mod density;
 pub mod follow;
 pub mod lanes;
 pub mod limits;
