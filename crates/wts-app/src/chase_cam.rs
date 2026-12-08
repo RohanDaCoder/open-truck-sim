@@ -22,7 +22,7 @@
 //! count (c_msens 0.33 x 0.12), mouse forward looks up, pitch 0 to 50 degrees down, one 0.6 m zoom
 //! step a wheel notch (up zooms in). The recenter button is ours, unmeasured.
 //!
-//! The pull-in (section 6): from the truck's `cam_cabin` point (the pivot without an exact one) to the
+//! The pull-in (section 6): from the truck's `cam_cabin` point (the vehicle origin without an exact one) to the
 //! wanted place, against the obstacles of `collide_view`. The camera moves in at 0.9 of that length per
 //! second and out at 0.3, never closer than 0.05 of it. The 0.3 m sphere is swept from the cab point and the
 //! farthest of each shape's nearest hit counts, `invis` pieces not seen (6.2, 6.3); `OTS_CAM_RAY=1` goes back to a ray
@@ -160,9 +160,10 @@ pub fn set_map_open(open: bool) {
     pending().map_open = open;
 }
 
-/// The truck's `cam_cabin` point (truck frame), where the pull-in sweep starts.
-pub fn set_cab_point(at: Vec3) {
-    pending().cab = Some(at);
+/// The truck's `cam_cabin` point (truck frame), where the pull-in sweep starts; `None` when the model has no
+/// locator of exactly that name: stock then starts the sweep at the vehicle origin (chase-camera.md, answers 2026-12-08).
+pub fn set_cab_point(at: Option<Vec3>) {
+    pending().cab = at;
 }
 
 /// The camera's state.
@@ -192,7 +193,7 @@ pub struct Chase {
 
 impl Default for Chase {
     fn default() -> Self {
-        Chase { zoom: ZOOM_DEFAULT.0, dist: ZOOM_DEFAULT.0, follow: 0.0, manual: 0.0, elevation: ELEVATION_DEFAULT.0, dynamic: 0.0, fraction: 1.0, last: None, cab: pending().cab.unwrap_or(PIVOT), swept: std::env::var_os("OTS_CAM_RAY").is_none(), shown: true, stick: (0.0, 0.0), recenter: false, blend: None, log: std::env::var_os("OTS_CAM_LOG").map(|_| 1e9) }
+        Chase { zoom: ZOOM_DEFAULT.0, dist: ZOOM_DEFAULT.0, follow: 0.0, manual: 0.0, elevation: ELEVATION_DEFAULT.0, dynamic: 0.0, fraction: 1.0, last: None, cab: pending().cab.unwrap_or(Vec3::ZERO), swept: std::env::var_os("OTS_CAM_RAY").is_none(), shown: true, stick: (0.0, 0.0), recenter: false, blend: None, log: std::env::var_os("OTS_CAM_LOG").map(|_| 1e9) }
     }
 }
 
