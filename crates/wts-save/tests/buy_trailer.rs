@@ -84,3 +84,25 @@ fn check(post_name: &str) {
     let bp = back.first("player").unwrap();
     assert_eq!(back.ids(bp, "trailers").unwrap().len(), 2);
 }
+
+/// save-dealer.md 8b: after Trailer Manager "Use" the driven trailer is the owned one, and its def is
+/// read through the player's copy (`source_name`), not the copy's nameless id.
+/// `OTS_TRAILER_ASSIGN` = a folder with `assigned.sii` (stock quicksave after "Use").
+#[test]
+fn used_own_trailer_reads_its_def_name() {
+    let Ok(dir) = std::env::var("OTS_TRAILER_ASSIGN") else { return };
+    for f in ["assigned.sii", "resave.sii"] {
+        let g = load_game_file(&Path::new(&dir).join(f)).unwrap();
+        let s = g.summary().unwrap();
+        if f == "resave.sii" {
+            assert!(s.trailer_def.is_none() && !s.trailer_attached, "no trailer before Use");
+            continue;
+        }
+        assert_eq!(s.trailer_def.as_deref(), Some("trailer_def.scs.box.single_28.dryvan"));
+        assert!(s.trailer_attached && s.trailer.is_some());
+        let parts = g.driven_trailer_parts().unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0][0].get("trailer_definition").unwrap()[0], "trailer_def.scs.box.single_28.dryvan");
+        assert_eq!(parts[0].len(), 15, "head + 14 accessories");
+    }
+}

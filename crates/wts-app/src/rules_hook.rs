@@ -173,7 +173,11 @@ mod stock_fuel {
         let mut fuel = Fuel::new(defs, 1.0);
         let dt = 1.0 / TICK_HZ as f32;
         let (full, start) = (908.5, state.position[0]);
-        // Stock route (spec 1.9): x 22143 at 0.7 s; the prefab with node flag bit 25 spans x 22354.5 to 22413.6.
+        // Stock route (spec 1.9 item table): x 22143 at 0.7 s. The item under the truck is looked up every 0.1 s;
+        // its node 0 flag bit 25 gives time scale 3 (only the prefab 22354.5..22413.6 has it on this route).
+        const ROUTE_ITEMS: [(f64, f64, u32); 5] = [(22113.1, 22354.5, 0x041a1a05), (22354.5, 22413.6, 0x071a1a05), (22413.6, 22510.3, 0x041a1a01), (22510.3, 22609.7, 0x041a1a05), (22609.7, 22822.4, 0x041a1a01)];
+        let mut in_city = false;
+        let mut look_acc = 0.1_f32;
         let mut x_at_07 = start;
         // Seconds after full throttle, as the spec's run 2 counts them.
         let tick = |t: f32| ((5.0 + t) * TICK_HZ as f32).round() as u32;
@@ -189,7 +193,11 @@ mod stock_fuel {
                 x_at_07 = state.position[0];
             }
             let route_x = 22143.0 + (state.position[0] - x_at_07);
-            let in_city = step >= tick(0.7) && (22354.5..=22413.6).contains(&route_x);
+            look_acc += dt;
+            if look_acc >= 0.1 {
+                look_acc -= 0.1;
+                in_city = step >= tick(0.7) && ROUTE_ITEMS.iter().any(|&(a, b, f)| (a..b).contains(&(route_x as f64)) && f & (1 << 25) != 0);
+            }
             let input = RulesInput { dt, time_scale: time_scale(state.speed, in_city, true), speed_mps: state.speed, rpm: state.rpm, gross_torque_nm: torque, engine_running: truck.engine_running(), ..Default::default() };
             fuel.step(&input, &mut Vec::new());
             if state.gear != gear {
