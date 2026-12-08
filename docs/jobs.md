@@ -754,8 +754,8 @@ Price Paper (35:3) delivers this way: a 106 m way after the yard driver left the
 axis. American Lines (9:1) and Rail Export (3:4, 3:6) have no forward way to the axis; they need reversing in the
 search.
 
-### Hidden-road rule for the route planner: tried, taken out (2026-12-08)
-Spec W (world-content-2 22.1) says stock's route planner never enters roads with item flag bit 25 or 16 and prefabs with bit 17 or 5. Implemented in `wts-nav/src/query.rs` (never entering such an edge from an ordinary one). It did not change the starter job's route (2.38 km), and it made job 45 seed 34 end `Ok(Driving)` where main delivers, so it was reverted. Open: which edge on that route carries the flag, and whether the rule applies to the scripted run's guidance route or only to the in-game advisor. Question for the specs lane; nothing is lost by leaving the planner as it was.
+### Hidden-road rule for the route planner (2026-12-08)
+Spec W (world-content-2 22.1): stock's route planner never enters roads with item flag bit 25 or 16 or prefabs with bit 17 or 5. On main since a046ddda (`wts-nav/src/query.rs`, `allowing_hidden()`). A hand-drive branch tried the same rule on its own and backed it out because job 45 seed 34 then ended `Ok(Driving)`; that was the known 45:34 failure at the solid PAVEMENT ENDS sign pole (-96615.8, 11822.8), a dynamic Sign in stock (world-content-2 22.3). Since fa74eefd (free Sign bodies) 45:34 ends at t=0 with "no route over the road graph to Bitumen" instead. The default gate jobs are 17:34 and 3:1.
 
 ### Bakersfield offer 9 through `ots play --job 9 --seed 1 --city bakersfield --script` (2026-12-08, first-job drive)
 American Lines (aml_rail_str) to HMS Machinery (hms_con_svc), 2.46 km, forklifts on a dropdeck, pay 1506 (offer table, not the stock first-job pick).
