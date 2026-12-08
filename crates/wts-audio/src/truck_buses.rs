@@ -77,8 +77,7 @@ pub fn distance_range(path: &str) -> Option<(f32, f32)> {
 
 /// Gain at `distance` meters from the source. PLACEHOLDER: the bank stores the roll-off curve and the spec did not
 /// decode it; this is FMOD's default inverse shape (the spec's `[inferred]`): full level inside the minimum distance,
-/// `min / distance` between, silent past the maximum. A distance of 0 (the listener at the source, what `play.rs`
-/// passes while the source offsets are unknown) is full level.
+/// `min / distance` between, silent past the maximum. A distance of 0 (the listener at the source) is full level.
 pub fn rolloff(min: f32, max: f32, distance: f32) -> f32 {
     if distance <= min {
         1.0
@@ -89,9 +88,41 @@ pub fn rolloff(min: f32, max: f32, distance: f32) -> f32 {
     }
 }
 
+/// Where an event's emitter sits, meters from the cab eye point in truck axes (x right, y up, z back), from
+/// `sound-rules` 6.2 `[measured]` on a left-hand-drive Volvo VNL (applied to every truck: `[inferred]`). Engine,
+/// exhaust and turbo share one emitter; tires sit at the trailer axles. An event the spec did not place (interior
+/// clicks, gear and other effects) is at the eye point.
+pub fn source_offset(path: &str) -> [f32; 3] {
+    let p = path.strip_prefix("event:/").unwrap_or(path);
+    let (group, name) = p.split_once('/').unwrap_or((p, ""));
+    match (group, name) {
+        ("engine", "engine" | "exhaust" | "turbo" | "start_bad") => [0.56, -1.43, -1.46],
+        ("horn_air", _) => [0.56, -1.42, -0.50],
+        ("horn", _) => [0.56, -2.42, -0.50],
+        ("effects", n) if n.starts_with("air_brake") => [0.56, -2.42, 1.43],
+        ("noise", "aero_noise") | ("interior", "window_move") => [-0.44, -0.92, -0.50],
+        ("tires", _) => [0.0, -1.89, 13.0],
+        _ => [0.0; 3],
+    }
+}
+
+/// Distance from a listener at `listener` (same axes as [`source_offset`]) to `path`'s emitter.
+pub fn source_distance(path: &str, listener: [f32; 3]) -> f32 {
+    let o = source_offset(path);
+    let d = [o[0] - listener[0], o[1] - listener[1], o[2] - listener[2]];
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
 /// `rolloff` for a named event; 1 for an event without a distance row.
 pub fn event_rolloff(path: &str, distance: f32) -> f32 {
     distance_range(path).map_or(1.0, |(min, max)| rolloff(min, max, distance))
+}
+
+/// Roll-off of `path` heard from `listener`, with the event's own distances from its bank (`min`, `max`; 0 or
+/// less: not read, the [`DISTANCE`] row is used).
+pub fn listener_rolloff(path: &str, min: f32, max: f32, listener: [f32; 3]) -> f32 {
+    let d = source_distance(path, listener);
+    if max > 0.0 && max > min { rolloff(min, max, d) } else { event_rolloff(path, d) }
 }
 
 /// Return-bus level in dB of `window_out` at `cabin_out` (spec section 2, `[data]` end points: -6 dB at 0, +4 dB at 1;
@@ -133,6 +164,26 @@ pub fn bus_gain(bus: Bus, cab: f32, interior_volume: f32, window: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emitters_roll_off_from_the_spec_offsets() {
+        // `sound-rules` 6.1 and 6.2: engine 1.46 ahead, 1.43 below, 0.56 inward of the eye, 7.5..300 m; tires 13.0 behind,
+        // 1.89 below, 4..55 m.
+        let eye = [0.0; 3];
+        assert!((source_distance("engine/engine", eye) - 4.4901f32.sqrt()).abs() < 1e-4);
+        assert_eq!(listener_rolloff("engine/engine", 7.5, 300.0, eye), 1.0);
+        let tires = listener_rolloff("tires/asphalt", 4.0, 55.0, eye);
+        assert!((tires - 4.0 / 172.5721f32.sqrt()).abs() < 1e-4, "{tires}");
+        assert_eq!(listener_rolloff("noise/aero_noise", 4.0, 8.4, eye), 1.0);
+        // A camera 20 m behind the eye.
+        let behind = [0.0, 0.0, 20.0];
+        let engine = listener_rolloff("event:/engine/engine", 7.5, 300.0, behind);
+        assert!((engine - 7.5 / (0.3136f32 + 2.0449 + 21.46 * 21.46).sqrt()).abs() < 1e-4, "{engine}");
+        // No bank distances: the table row (engine 7.5..200).
+        assert!((listener_rolloff("engine/engine", 0.0, 0.0, behind) - engine).abs() < 1e-6);
+        // Past the maximum: silent (aero noise 4..8.4 m).
+        assert_eq!(listener_rolloff("noise/aero_noise", 4.0, 8.4, behind), 0.0);
+    }
 
     #[test]
     fn closed_windows_keep_the_old_cab_level() {

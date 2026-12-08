@@ -16,6 +16,7 @@ telemetry = ["dep:rerun"]
 
 [dependencies]
 anyhow = { workspace = true }
+sha1 = "0.10"
 glam = { workspace = true }
 wts-cook = { workspace = true }
 wts-formats = { workspace = true }

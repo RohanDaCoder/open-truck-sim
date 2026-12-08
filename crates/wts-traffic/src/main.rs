@@ -156,15 +156,16 @@ fn main() -> Result<()> {
                     }
                     let hw = mx[0].max(-mn[0]).clamp(0.7, 1.4);
                     println!("real kind {}: front={:.2} back={:.2} hw={:.2} (max_kph={:.0})", d.name, -mn[2], mx[2], hw, d.max_speed_kph);
-                    Kind { front: (-mn[2]).max(1.0), back: mx[2].max(1.0), half_width: hw, truck: d.truck, max_speed: (d.max_speed_kph / 3.6).max(8.0), accel: if d.truck { 0.8 } else { 1.5 } }
+                    { let k = Kind::sized((-mn[2]).max(1.0), mx[2].max(1.0), hw, d.truck).with_def(d); Kind { max_speed: k.max_speed.max(8.0), ..k } }
                 };
                 let car_k: Vec<Kind> = car_defs.iter().map(measure).collect();
                 let truck_k: Vec<Kind> = truck_defs.iter().map(measure).collect();
                 (0..MAX_VEHICLES).map(|slot| if slot % 5 == 4 && !truck_k.is_empty() { truck_k[(slot / 5) % truck_k.len()] } else { car_k[slot % car_k.len()] }).collect()
             } else {
-                (0..MAX_VEHICLES).map(|i| if i % 6 == 5 { Kind { front: 1.5, back: 7.0, half_width: 1.25, truck: true, max_speed: 30.5, accel: 0.8 } } else { Kind { front: 2.4, back: 2.4, half_width: car_hw, truck: false, max_speed: 44.0, accel: 1.5 } }).collect()
+                (0..MAX_VEHICLES).map(|i| if i % 6 == 5 { Kind::sized(1.5, 7.0, 1.25, true) } else { Kind::sized(2.4, 2.4, car_hw, false) }).collect()
             };
             let mut sim = Sim::new(graph.clone(), signals.clone(), kinds, count, vehicles::stop_rule_params(&vfs));
+            sim.set_limits(wts_traffic::limits::Limits::load(&vfs, true));
             // The standing player: a tractor and a 53 ft trailer in line, heading `--heading` degrees (0 looks along -Z), or snapped to nearest MAIN lane.
             let heading_arg = take(&mut args, "--heading");
             let (base_pos, f) = if snap || heading_arg.is_none() {

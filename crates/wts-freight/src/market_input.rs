@@ -31,7 +31,7 @@ pub fn cargoes(defs: &Defs) -> Vec<CargoIn> {
                 .iter()
                 .enumerate()
                 .filter(|(_, t)| t.chain_type == "single" && c.body_types.iter().any(|b| *b == t.body_type))
-                .map(|(i, t)| TrailerOpt { def: i, length: t.length, countries: Vec::new(), kind: 0 })
+                .map(|(i, t)| TrailerOpt { def: i, length: t.length, countries: Vec::new(), kind: 0, multi: t.mass_ratios > 1 })
                 .collect();
             CargoIn { token: c.token.clone(), weight: c.prob_coef, heavy: c.heavy, valuable: c.valuable, fragility: c.fragility, adr_class: c.adr_class, min_km: c.min_km, max_km: c.max_km, trailers }
         })
@@ -71,6 +71,8 @@ pub fn companies(defs: &Defs, sites: &[Site], km: &dyn Fn(usize, usize) -> Optio
                 cargo_in: out_in[a].1.clone(),
                 dests,
                 live: out_in[a].2,
+                uid: s.uid,
+                timed: s.timed,
                 ..CompanyIn::default()
             }
         })
