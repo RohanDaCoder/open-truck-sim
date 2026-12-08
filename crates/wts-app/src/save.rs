@@ -775,6 +775,7 @@ mod tests {
         if let Some(sj) = state.stock_job.clone() {
             driven.job = Some(JobSave { city: sj.source.1.clone(), seed: 0, offer: 0, stage: "delivered".into(), driven_m: 2500.0 });
             if let Some(t) = driven.trailer.as_mut() { t.coupled = false; }
+            note_delivery(wts_save::game::DeliveryResult { xp: 250, pay: 1320, pay_before: 1320, cargo_damage: 0.0, parking: 1, teleported: false });
             println!("delivered: {}", write_stock(&out, "autosave", &driven, StockSlot::Delivery).unwrap().display());
         }
     }
