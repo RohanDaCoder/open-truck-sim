@@ -121,6 +121,10 @@ mod tests {
             .unwrap();
         let money = |s: &wts_save::game::GameSave| s.int(s.bank().unwrap(), "money_account").unwrap();
         assert_eq!(money(&g), 4_795);
+        // For the in-game check: the bought save as a text game.sii.
+        if let Ok(out) = std::env::var("OTS_BUY_OUT") {
+            std::fs::write(out, wts_save::text::to_text(&g.doc)).unwrap();
+        }
 
         let tree = |s: &wts_save::game::GameSave, id: &str| unit_tree(&read_units(&wts_save::text::to_text(&s.doc)).unwrap(), id).unwrap();
         let ours = tree(&g, &id.to_string());
