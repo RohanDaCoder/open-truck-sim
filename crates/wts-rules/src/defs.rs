@@ -75,6 +75,8 @@ pub struct EconomyRules {
     pub refuel_price_base: f32,
     pub refuel_price_factor: f32,
     pub refuel_time_base: f32,
+    /// `truck_scales_cost`: the paid (CAT) scale's flat price; stock leaves it out, the compiled default is 10.
+    pub truck_scales_cost: f32,
     pub fuel_discount_in_garage: f32,
     pub cargo_damage_cost: f32,
     pub cargo_damage_cost_factor: f32,
@@ -149,9 +151,10 @@ impl RulesDefs {
                 fine_factor_step: r.f("fine_factor_step"),
                 fine_factor_limit: r.f("fine_factor_limit"),
                 fine_amount_rounding: r.f("fine_amount_rounding"),
-                fine_overspeed_step: r.f("fine_overspeed_step"),
-                fine_overspeed_step_multiplier: r.f("fine_overspeed_step_multiplier"),
-                fine_overspeed_multiplier_limit: r.f("fine_overspeed_multiplier_limit"),
+                // Loaded values under 1.0 become 1.0 (enforcement.md 9.17.7).
+                fine_overspeed_step: r.f("fine_overspeed_step").max(1.0),
+                fine_overspeed_step_multiplier: r.f("fine_overspeed_step_multiplier").max(1.0),
+                fine_overspeed_multiplier_limit: r.f("fine_overspeed_multiplier_limit").max(1.0),
                 fine_amounts: r.list("fine_amounts"),
                 offence_check_delay: r.list("offence_check_delay"),
                 offence_police_check_delay: r.list("offence_police_check_delay"),
@@ -159,7 +162,8 @@ impl RulesDefs {
                 offence_police_probability: r.list("offence_police_probabilty"),
                 offence_message: r.strings("offence_message"),
                 police_nearby_fine_rate: r.f("police_nearby_fine_rate"),
-                timer_decrease_rate: r.f("timer_decrease_rate"),
+                // The loader replaces it with its inverse: the timer drains slower than it fills (enforcement.md 9.17.7).
+                timer_decrease_rate: { let v = r.f("timer_decrease_rate"); if v > 0.0 { 1.0 / v } else { 0.0 } },
                 police_nearby_offence_timer: r.f("police_nearby_offence_timer"),
             }
         };
@@ -199,6 +203,7 @@ impl RulesDefs {
                 refuel_price_base: r.f("refuel_price_base"),
                 refuel_price_factor: r.f("refuel_price_factor"),
                 refuel_time_base: r.f("refuel_time_base"),
+                truck_scales_cost: r.unit.and_then(|u| u.get("truck_scales_cost")).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(10.0),
                 fuel_discount_in_garage: r.f("fuel_discount_in_garage"),
                 cargo_damage_cost: r.f("cargo_damage_cost"),
                 cargo_damage_cost_factor: r.f("cargo_damage_cost_factor"),

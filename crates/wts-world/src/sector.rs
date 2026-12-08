@@ -77,7 +77,7 @@ use crate::sidewalk::GroundDefs;
 
 /// Bumped whenever the build would give a different package from the same
 /// files, or the cache file layout changes.
-pub const BUILDER_VERSION: u32 = 92;
+pub const BUILDER_VERSION: u32 = 93;
 
 const MAGIC: [u8; 4] = *b"WSEC";
 
@@ -152,8 +152,13 @@ pub struct SectorPackage {
     /// [`crate::terrain::split_tint`].
     pub materials: Vec<String>,
     pub instances: Vec<SectorInstance>,
-    /// Instances that are free rigid bodies (`ModelWant::free`), ascending: drawn, but given no fixed collision shape.
+    /// Instances that are free rigid bodies (`build::Body::Free` and `FreePart`), ascending: drawn, but given no fixed
+    /// collision shape; the drive builds their bodies (spec world-content-2 22.4).
     pub free: Vec<u32>,
+    /// Per `free` entry: the body's mass in kg, or 0 for a part of the body in the entry before it (a sign's stand).
+    pub free_mass: Vec<f32>,
+    /// Instances with no body at all, ascending: drawn only (road-side posts of a road look, signs with flag bit 30).
+    pub bodiless: Vec<u32>,
     pub draws: Vec<SectorDraw>,
     /// The small plants that grow on the sector's ground (see `detail.rs`).
     pub detail: crate::detail::DetailSet,
@@ -337,6 +342,8 @@ impl SectorPackage {
         put(&mut b, &self.detail.plants);
         b.extend_from_slice(&self.detail.reach.to_le_bytes());
         put(&mut b, &self.free);
+        put(&mut b, &self.free_mass);
+        put(&mut b, &self.bodiless);
         b
     }
 
@@ -406,7 +413,9 @@ impl SectorPackage {
             return None;
         }
         let free: Vec<u32> = r.pods()?;
-        if free.iter().any(|&i| i as usize >= instances.len()) {
+        let free_mass: Vec<f32> = r.pods()?;
+        let bodiless: Vec<u32> = r.pods()?;
+        if free_mass.len() != free.len() || free.iter().chain(&bodiless).any(|&i| i as usize >= instances.len()) {
             return None;
         }
         let mut p = SectorPackage {
@@ -419,6 +428,8 @@ impl SectorPackage {
             materials,
             instances,
             free,
+            free_mass,
+            bodiless,
             draws,
             detail,
             info: BuildInfo { cached: true, ms: 0.0, items, missing, ..Default::default() },
@@ -819,9 +830,14 @@ impl SectorBuilder {
             mat_ids.insert(path.to_string(), materials.len() as u32 - 1);
             materials.len() as u32 - 1
         };
+        // Whether the last placed model began a free body, so a following `FreePart` joins it.
+        let mut body_open = false;
         for w in &g.wants {
             let Some(Some(m)) = infos.get(w.pmd.as_str()) else {
                 missing.insert(format!("model {}", w.pmd));
+                if w.body != crate::build::Body::FreePart {
+                    body_open = false;
+                }
                 continue;
             };
             let mesh = *model_ids.entry(w.pmd.as_str()).or_insert_with(|| {
@@ -830,8 +846,23 @@ impl SectorBuilder {
             });
             let instance = pkg.instances.len() as u32;
             pkg.instances.push(SectorInstance { local: local(DVec3::from(w.instance.position)), basis: w.instance.basis });
-            if w.free {
-                pkg.free.push(instance);
+            match w.body {
+                crate::build::Body::Static => body_open = false,
+                crate::build::Body::None => {
+                    pkg.bodiless.push(instance);
+                    body_open = false;
+                }
+                crate::build::Body::Free(kg) => {
+                    pkg.free.push(instance);
+                    pkg.free_mass.push(kg);
+                    body_open = true;
+                }
+                // A stand whose sign did not load starts its own body at the default mass (22.4 item 1.2).
+                crate::build::Body::FreePart => {
+                    pkg.free.push(instance);
+                    pkg.free_mass.push(if body_open { 0.0 } else { crate::build::SIGN_DEFAULT_MASS });
+                    body_open = true;
+                }
             }
             let look = m.looks.iter().position(|&l| l == w.look).unwrap_or(0);
             let variant = m.variants.iter().position(|&v| v == w.variant).unwrap_or(0);
@@ -943,6 +974,8 @@ mod tests {
             materials: vec!["/m/a.mat".into(), "/m/b.mat".into()],
             instances: vec![SectorInstance { local: [1.0, 2.0, 3.0], basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] }],
             free: vec![0],
+            free_mass: vec![150.0],
+            bodiless: vec![0],
             draws: vec![SectorDraw { mesh: 1, submesh: 0, instance: 0, material: 1 }],
             detail: crate::detail::DetailSet { materials: vec!["/m/c.mat".into()], ranges: vec![[0, 1]], sprites: vec![Default::default()], plants: vec![crate::detail::Plant { local: [1.0, 2.0, 3.0], yaw: 0.5, scale: 1.1, model: 0, color: [10, 20, 30, 0] }], reach: 105.0 },
             info: BuildInfo { cached: false, ms: 5.0, items: 7, missing: vec!["x".into()], ..Default::default() },
@@ -954,6 +987,8 @@ mod tests {
         let q = SectorPackage::from_bytes(&bytes, 42).expect("reads back");
         assert_eq!(q.detail, p.detail);
         assert_eq!(q.free, p.free);
+        assert_eq!(q.free_mass, p.free_mass);
+        assert_eq!(q.bodiless, p.bodiless);
         assert_eq!((q.id, q.origin, &q.models, &q.materials, &q.instances, &q.draws), (p.id, p.origin, &p.models, &p.materials, &p.instances, &p.draws));
         assert_eq!((q.mesh_count(), q.bytes(), &q.mesh_classes), (2, p.bytes(), &p.mesh_classes));
         assert_eq!((q.generated_index(0), q.generated_index(1), q.generated_index(2), q.generated_index(3)), (None, Some(0), Some(1), None));

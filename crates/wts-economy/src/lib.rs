@@ -4,10 +4,12 @@
 //! the behavior spec `economy.md`. The rules lane's money events go in through
 //! [`bank::Bank::book_rules`]. Nothing here draws; the HUD reads [`Economy`] and the results.
 
+pub mod access;
 pub mod bank;
 pub mod defs;
 pub mod delivery;
 pub mod level;
+pub mod newgame;
 pub mod pay;
 pub mod save;
 
@@ -44,7 +46,9 @@ impl Economy {
     pub fn deliver(&mut self, d: &EconomyDefs, r: &delivery::Delivered, game_min: u32) -> delivery::DeliveryResult {
         let out = delivery::deliver(d, r, self.level(d), &self.skills);
         self.bank.book(game_min, out.payout, bank::Reason::JobPay);
-        self.xp += out.xp.gained() as u64;
+        // XP never falls below the start of the level the player had before the job (spec `skills.md` 0.2).
+        let floor = level::xp_for(&d.level_xp, self.level(d));
+        self.xp = (self.xp as i64 + out.xp.gained()).max(floor as i64) as u64;
         out
     }
 }

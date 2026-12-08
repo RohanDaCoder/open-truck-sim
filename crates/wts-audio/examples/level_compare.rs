@@ -125,7 +125,6 @@ fn main() -> Result<()> {
     let synth_bank = Arc::new(SynthBank::new(6));
     let real = Arc::new(OnceLock::<RealSamples>::new());
     let ev_data = load_event_data(&read, "sound/truck/kenworth_w900.bank").context("load ATS sound banks")?;
-    println!("game_data: interior_sound_volume={:.2}, interior_sound_pitch={:.2}", ev_data.buses.interior_vol, ev_data.buses.interior_pitch);
     println!(
         "bus linear gains: engine={:.3}, exhaust={:.3}, turbo={:.3}, noise={:.3}",
         ev_data.buses.engine, ev_data.buses.exhaust, ev_data.buses.turbo, ev_data.buses.noise
