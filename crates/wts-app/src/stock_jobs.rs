@@ -28,6 +28,7 @@ pub(super) fn stock_offers(vfs: &Vfs, jobs: &Jobs, graph: &wts_nav::Graph, fdefs
     let table = market_km::load_or_build(graph, &cost, fsites, jobs, &nav_path.with_extension("yardkm"))?;
     let cargoes = market_input::cargoes(fdefs);
     let mut companies = market_input::companies(fdefs, fsites, &|a, b| table.get(a, b));
+    wts_freight::roadworks::assign(&mut companies, wts_freight::roadworks::START_MINUTE);
     // The country (state) of each company's city, for trailer variants with a country list (3.3 step 9).
     let country: std::collections::HashMap<String, String> = wts_formats::defs::definitions(vfs, "/def", "city")
         .into_values()
