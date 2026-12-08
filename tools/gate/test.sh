@@ -11,13 +11,13 @@ boot=$(boot_time)
 bash -c 'exit 0' & dead=$!; wait $dead
 
 # 1. holder PID gone
-mkdir "$T/a.lock"; echo "$dead $boot $(date +%s) gone-lane" > "$T/a.lock/owner"
+mkdir "$T/a.lock"; echo "$dead $(date +%s) $boot gone-lane" > "$T/a.lock/owner"
 timeout 20 bash -c ". '$(dirname "$0")/lib.sh'; take_lock '$T/a.lock' tester 1" >/dev/null
 check "dead PID: lock taken over" '[ "$(awk "{print \$4}" "$T/a.lock/owner")" = tester ]'
 check "dead PID: takeover logged" 'grep -q "took over $T/a.lock: holder PID $dead is gone" "$LOCK_LOG"'
 
 # 2. taken before a reboot (live PID: ours, which a reboot could have reused)
-mkdir "$T/b.lock"; echo "$$ $((boot - 3600)) $(date +%s) pre-reboot-lane" > "$T/b.lock/owner"
+mkdir "$T/b.lock"; echo "$$ $((boot - 3600)) $((boot - 3600)) pre-reboot-lane" > "$T/b.lock/owner"
 timeout 20 bash -c ". '$(dirname "$0")/lib.sh'; take_lock '$T/b.lock' tester 1" >/dev/null
 check "older boot: lock taken over" '[ "$(awk "{print \$4}" "$T/b.lock/owner")" = tester ]'
 check "older boot: takeover logged" 'grep -q "took over $T/b.lock: taken before the PC restarted" "$LOCK_LOG"'
@@ -28,7 +28,7 @@ timeout 20 bash -c ". '$(dirname "$0")/lib.sh'; take_lock '$T/c.lock' tester 1" 
 check "no owner, before boot: taken over" '[ -f "$T/c.lock/owner" ]'
 
 # 4. live holder in this boot: the waiter keeps waiting
-mkdir "$T/d.lock"; echo "$$ $boot $(date +%s) live-lane" > "$T/d.lock/owner"
+mkdir "$T/d.lock"; echo "$$ $(date +%s) $boot live-lane" > "$T/d.lock/owner"
 timeout 4 bash -c ". '$(dirname "$0")/lib.sh'; take_lock '$T/d.lock' tester 1" >/dev/null; rc=$?
 check "live holder: still waiting after 4 s" '[ $rc -eq 124 ] && grep -q live-lane "$T/d.lock/owner"'
 
@@ -38,7 +38,7 @@ timeout 4 bash -c ". '$(dirname "$0")/lib.sh'; take_lock '$T/e.lock' tester 1" >
 check "no owner, this boot: still waiting" '[ $rc -eq 124 ] && [ ! -f "$T/e.lock/owner" ]'
 
 # 6. slots: slot 1 live, slot 2 stale -> slot 2
-mkdir "$T/s1.lock" "$T/s2.lock"; echo "$$ $boot $(date +%s) live" > "$T/s1.lock/owner"; echo "$dead $boot $(date +%s) gone" > "$T/s2.lock/owner"
+mkdir "$T/s1.lock" "$T/s2.lock"; echo "$$ $(date +%s) $boot live" > "$T/s1.lock/owner"; echo "$dead $(date +%s) $boot gone" > "$T/s2.lock/owner"
 got=$(timeout 20 bash -c ". '$(dirname "$0")/lib.sh'; take_any_lock '$T/s' 2 tester" 2>/dev/null)
 check "slots: the stale slot 2 is taken" '[ "$got" = 2 ] && grep -q live "$T/s1.lock/owner"'
 
@@ -54,6 +54,18 @@ out=$(gate_verdict "$R" 0 main-watch land "$tip"); rc=$?
 check "verdict: tip on main -> LANDED <hash>, 0" '[ $rc -eq 0 ] && [ "$out" = "LANDED $(git -C "$R" rev-parse --short main)" ]'
 out=$(gate_verdict "$R" 0 merge land); rc=$?
 check "verdict: nothing to land -> non-zero" '[ $rc -ne 0 ] && echo "$out" | grep -q "^FAILED"'
+
+# 8. the first gate's owner format "<pid> <taken> <who>": a live one is kept, one taken before this boot is not
+mkdir "$T/f.lock"; echo "$$ $(date +%s) v1-live" > "$T/f.lock/owner"
+timeout 4 bash -c ". '$(dirname "$0")/lib.sh'; take_lock '$T/f.lock' tester 1" >/dev/null; rc=$?
+check "first-gate owner, live: still waiting" '[ $rc -eq 124 ] && grep -q v1-live "$T/f.lock/owner"'
+mkdir "$T/g.lock"; echo "$$ $((boot - 900)) v1-old" > "$T/g.lock/owner"
+timeout 20 bash -c ". '$(dirname "$0")/lib.sh'; take_lock '$T/g.lock' tester 1" >/dev/null
+check "first-gate owner, before boot: taken over" '[ "$(awk "{print \$4}" "$T/g.lock/owner")" = tester ]'
+# 9. the first gate reads field 2 as the time taken (takes over past 2700 s): a new owner must look fresh to it
+( . "$(dirname "$0")/lib.sh"; take_lock "$T/h.lock" tester 1 )
+t2=$(awk '{print $2}' "$T/h.lock/owner")
+check "new owner: field 2 is the time taken" '[ $(( $(date +%s) - t2 )) -lt 60 ]'
 
 [ $fails -eq 0 ] && { echo "PASS lock tests"; exit 0; }
 echo "$fails lock test(s) failed"; exit 1

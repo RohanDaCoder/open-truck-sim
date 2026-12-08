@@ -119,6 +119,9 @@ gate_job() {
     } > "$sh"
     rm -f "$L/t0" "$L/t1" "$L/t2"; local t=$(date +%s)
     spira-tool heavy --cpu -n "$name" -t 580 -- "$(cygpath -m "$BASH")" "$sh" > "$log" 2>&1 || rc=$?
+    if [ "$(awk '{print $1}' "$L/owner" 2>/dev/null)" != "$$" ]; then
+        infra=1; echo "GATE KILLED: another gate took slot $slot over while this one ran (its files are gone): run it again"; return 1
+    fi
     local t0=$(cat "$L/t0" 2>/dev/null || echo $t) t1=$(cat "$L/t1" 2>/dev/null || date +%s) t2=$(cat "$L/t2" 2>/dev/null || date +%s)
     echo "GATE QUEUE $name: waited $((t0 - t)) s, build $((t1 - t0)) s, simulations $((t2 - t1)) s"
     grep -E "^error|Finished" "$L/build.log" 2>/dev/null | tail -n 3 || true

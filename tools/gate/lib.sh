@@ -1,5 +1,5 @@
 # Lock folders for the gate (sourced by tools/gate/land-self.sh; tested by tools/gate/test.sh).
-# A lock is a folder made with mkdir (atomic); its `owner` file says "<pid> <boot> <taken> <who>": the bash PID
+# A lock is a folder made with mkdir (atomic); its `owner` file says "<pid> <taken> <boot> <who>": the bash PID
 # of the holder, the PC's boot time (epoch seconds) and when it took the lock. A waiter takes a lock over when
 # its holder is gone: the boot time is older than this boot (the PC restarted; 2026-12-08 a lock left by a
 # reboot stalled 12 landings for 2 h), or the PID is dead, or (no owner file, an old-style lock) the folder is
@@ -10,14 +10,16 @@ boot_time() { local up; up=$(cut -d. -f1 /proc/uptime); echo $(( ( $(date +%s) -
 
 # 0 when the lock folder $1 is stale; prints why.
 lock_stale() {
-    local dir=$1 o pid boot now_boot mt
+    local dir=$1 o pid taken boot now_boot mt
     now_boot=$(boot_time)
     if [ ! -f "$dir/owner" ]; then
         mt=$(stat -c %Y "$dir" 2>/dev/null) || return 1
         [ "$mt" -lt "$now_boot" ] && { echo "no owner, made before this boot"; return 0; }
         return 1
     fi
-    read -r pid boot _ < "$dir/owner" || true
+    read -r pid taken boot _ < "$dir/owner" || true
+    # The first gate (12-08, owner "<pid> <taken> <who>") reads field 2 as the time taken: keep that order.
+    case "$boot" in ""|*[!0-9]*) boot=""; case "$taken" in ""|*[!0-9]*) ;; *) if [ "$taken" -lt "$now_boot" ]; then boot=$taken; fi ;; esac ;; esac
     if [ -n "$boot" ] && [ "$boot" -lt $((now_boot - 60)) ]; then echo "taken before the PC restarted (boot $boot, now $now_boot)"; return 0; fi
     if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then echo "holder PID $pid is gone"; return 0; fi
     return 1
@@ -27,7 +29,7 @@ lock_stale() {
 take_lock() {
     local dir=$1 who=$2 wait=${3:-10} why o
     while :; do
-        if mkdir "$dir" 2>/dev/null; then echo "$$ $(boot_time) $(date +%s) $who" > "$dir/owner"; return 0; fi
+        if mkdir "$dir" 2>/dev/null; then echo "$$ $(date +%s) $(boot_time) $who" > "$dir/owner"; return 0; fi
         test -f "$dir" && { echo "$dir is a file, not a lock folder: tell the coordinator"; return 1; }
         if why=$(lock_stale "$dir"); then
             o=$(cat "$dir/owner" 2>/dev/null || echo "-")
@@ -51,7 +53,7 @@ take_any_lock() {
     local base=$1 n=$2 who=$3 i why o
     while :; do
         for i in $(seq 1 "$n"); do
-            if mkdir "$base$i.lock" 2>/dev/null; then echo "$$ $(boot_time) $(date +%s) $who" > "$base$i.lock/owner"; echo "$i"; return 0; fi
+            if mkdir "$base$i.lock" 2>/dev/null; then echo "$$ $(date +%s) $(boot_time) $who" > "$base$i.lock/owner"; echo "$i"; return 0; fi
             if why=$(lock_stale "$base$i.lock"); then
                 o=$(cat "$base$i.lock/owner" 2>/dev/null || echo "-")
                 if mv "$base$i.lock" "$base$i.lock.stale.$$" 2>/dev/null; then
