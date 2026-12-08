@@ -14,4 +14,3 @@ wts-world = { workspace = true }
 
 [dev-dependencies]
 wts-save = { path = "../wts-save" }
-bytemuck = { workspace = true }
