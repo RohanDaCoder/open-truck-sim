@@ -435,13 +435,19 @@ impl GameSave {
         let job = match self.id(player, "current_job")? {
             Some(j) => {
                 let j = self.block_of(&j)?;
-                let mass = match self.id(j, "company_trailer")? {
-                    Some(t) => match self.get(self.block_of(&t)?, "cargo_mass")? {
-                        Value::F32(b) => f32::from_bits(*b),
-                        _ => 0.0,
-                    },
-                    None => 0.0,
-                };
+                // The whole chain's load: each member carries its mass_ratio share (save-job-take.md 7.2).
+                let mut mass = 0.0;
+                let mut next = self.id(j, "company_trailer")?.map(|t| self.block_of(&t)).transpose()?;
+                for _ in 0..16 {
+                    let Some(t) = next else { break };
+                    if let Value::F32(b) = self.get(t, "cargo_mass")? {
+                        mass += f32::from_bits(*b);
+                    }
+                    next = match self.has(t, "slave_trailer").then(|| self.id(t, "slave_trailer")) {
+                        Some(r) => r?.map(|id| self.block_of(&id)).transpose()?,
+                        None => None,
+                    };
+                }
                 Some(JobInfo {
                     cargo: self.text(j, "cargo")?,
                     source_company: self.text(j, "source_company")?,
