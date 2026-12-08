@@ -14,7 +14,7 @@ use bytemuck::Pod;
 use crate::Graph;
 
 /// Bump when the build's output or the file layout changes.
-pub const FORMAT_VERSION: u32 = 4;
+pub const FORMAT_VERSION: u32 = 5;
 const MAGIC: &[u8; 8] = b"WTSNAV\0\0";
 const DEFAULT_DIR: &str = "A:/dev/cache/wts-nav";
 
@@ -93,6 +93,19 @@ pub fn save(graph: &Graph, path: &Path) -> Result<()> {
         w.flush()?;
     }
     std::fs::rename(&part, path).with_context(|| path.display().to_string())
+}
+
+/// The cached graph, or a fresh build saved for next time (a new game
+/// version or a FORMAT_VERSION bump).
+pub fn load_or_build(vfs: &wts_formats::vfs::Vfs, jobs: &wts_jobs::Jobs, path: &Path) -> Result<Graph> {
+    if let Ok(g) = load(path) {
+        return Ok(g);
+    }
+    let g = crate::build::build(vfs, jobs)?;
+    if let Err(e) = save(&g, path) {
+        eprintln!("lane graph not cached: {e:#}");
+    }
+    Ok(g)
 }
 
 pub fn load(path: &Path) -> Result<Graph> {
