@@ -200,8 +200,8 @@ void ao_prepass(Material M, bool extras) {
     if (dot(n, i_rel) > 0.0) n = -n;
     if (bumped(M)) normal_map(M, extras, n);
     if (M.k.x == FX_GRASS) n = vec3(0.0, 1.0, 0.0);
-    // A leaf card is a billboard in the stock G-buffer: its normal is straight at the camera.
-    if (M.k.x == FX_LEAVES) n = -F.ao_cam[2].xyz;
+    // Leaf normals stay the mesh's here as in the lit pass: leaves.md 3 bends them only for card types with the
+    // bend flag, and our cook drops the card type (see the lit pass), so GTAO sees the normal the lighting uses.
     o_color = vec4(n, (F.view_proj * vec4(i_rel, 1.0)).w);
 }
 
