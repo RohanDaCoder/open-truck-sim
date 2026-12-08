@@ -48,7 +48,9 @@ pub fn build(vfs: &Vfs, rules: &Rules, g: &GameSave, t: &TakeIn) -> Result<Take>
     let variant = g.text(ob, "trailer_variant")?;
     let city = t.company.rsplit('.').next().unwrap_or_default();
     let state = country_of(vfs, city).with_context(|| format!("no country for city {city}"))?;
-    let h = take_seed(&[t.company, &cargo, &variant, &t.slot.to_string()]);
+    // 4: the quick-job seed strings (take_parts::seed); the plates reuse it.
+    let source = t.company.strip_prefix("company.volatile.").unwrap_or(t.company);
+    let h = take_seed(&[cargo.strip_prefix("cargo.").unwrap_or(&cargo), &g.text(ob, "company_truck").unwrap_or_default(), source, &g.text(ob, "target")?]);
 
     // 2: the delivery window, with the driving minutes before the take resets them.
     let player = g.first("player")?;

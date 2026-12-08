@@ -139,8 +139,9 @@ impl TruckWear {
 }
 
 /// The game's string hash for the quick-job seed (4): `h = h * 31 + byte` over the strings in
-/// turn, 32-bit wrap. Which four job strings stock feeds is not traced, so any stable per-offer
-/// strings will do (the spec's advice for implementers).
+/// turn, 32-bit wrap. Stock feeds, with no separator, the cargo name without `cargo.`, the offer's
+/// `company_truck`, the source company as `<base>.<city>` and the offer's `target` (found by matching
+/// both p1 quick-job trucks: odometers 552907 and 560318 at take, see the test).
 pub fn seed(parts: &[&str]) -> u32 {
     parts.iter().flat_map(|p| p.bytes()).fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)))
 }
@@ -149,6 +150,17 @@ pub fn seed(parts: &[&str]) -> u32 {
 mod tests {
     use super::*;
     use crate::game::read_units;
+
+    /// p1's two quick jobs: the trucks were saved 11 km and 1 km into the job with odometers
+    /// 552918 and 560319 and fuel 0.859 and 0.766 (a little burnt).
+    #[test]
+    fn quick_job_seed_matches_the_p1_trucks() {
+        let a = TruckWear::quick_job(seed(&["potatoes", "double/kenworth_k100of_a", "ven_whs.ramosar", "gal_oil_ref.torreon"]), false);
+        let b = TruckWear::quick_job(seed(&["const_house", "freightliner_cascadia2019_a", "frd_epw_svc.torreon", "tay_con_sit1.monclova"]), false);
+        assert_eq!((a.odometer, a.integrity_odometer), (552907, 77907));
+        assert_eq!((b.odometer, b.integrity_odometer), (560318, 85318));
+        assert!((a.fuel_relative - 0.8681).abs() < 1e-3 && (b.fuel_relative - 0.7669).abs() < 1e-3);
+    }
 
     #[test]
     fn quick_job_wear_stays_in_the_stock_ranges() {
