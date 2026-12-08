@@ -70,10 +70,29 @@ pub const SPEED_FLOOR: f32 = 13.889;
 /// Leader slower than this (5 km/h) is a stopped obstacle (spec 6).
 pub const STOPPED_LEADER: f32 = 1.389;
 
-/// Built-in `deceleration_limit` of car-class and truck-class vehicles (the
-/// type files leave it unset; spec 5.4, measured on 42 live AI vehicles).
-pub const DECELERATION_LIMIT_CAR: f32 = 9.0;
-pub const DECELERATION_LIMIT_TRUCK: f32 = 7.0;
+/// Mover inputs a `traffic_vehicle_type` gets when its file leaves them unset,
+/// by the type's speed class (spec 5.5 "Mover inputs a vehicle file leaves
+/// out", [code]; car engine_power 70, decelerations 9 / 7 and safe distances
+/// 0.6 / 0.8 also [measured] on 42 live AI vehicles). A vehicle's own unset
+/// field takes its type's value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TypeDefaults {
+    /// m/s.
+    pub max_speed: f32,
+    /// kg.
+    pub mass: f32,
+    pub engine_power: f32,
+    pub deceleration_limit: f32,
+    pub safe_distance: f32,
+    pub suspension_coef: f32,
+}
+
+impl TypeDefaults {
+    pub const TRUCK: TypeDefaults = TypeDefaults { max_speed: 25.0, mass: 10_500.0, engine_power: 330.0, deceleration_limit: 7.0, safe_distance: 0.8, suspension_coef: 0.6 };
+    pub const BUS: TypeDefaults = TypeDefaults { max_speed: 27.78, mass: 15_000.0, engine_power: 200.0, deceleration_limit: 8.0, safe_distance: 0.8, suspension_coef: 0.6 };
+    /// Car, tram, train and every other class.
+    pub const OTHER: TypeDefaults = TypeDefaults { max_speed: 41.67, mass: 1500.0, engine_power: 70.0, deceleration_limit: 9.0, safe_distance: 0.6, suspension_coef: 0.6 };
+}
 
 /// `lerp(a, b, t) = a + (b - a) t`.
 #[inline]
