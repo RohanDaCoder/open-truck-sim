@@ -3,7 +3,6 @@
 //! Source (public): the country files (`def/country.sii` and what it includes) with `fuel_price`,
 //! `petrol_price`, `driving_tired_offence`; field names as the files write them.
 //!
-//! Not specified: the emergency liters of a tank under 100 l.
 
 use std::collections::BTreeMap;
 
@@ -102,14 +101,12 @@ impl StationRefuel {
     }
 }
 
-/// Pushes the payment and returns the game seconds it takes. None for a tank under 100 l.
+/// Pushes the payment and returns the game seconds it takes (spec 1.7; a tank under 100 l gets `refuel_fuel_small`).
 pub fn emergency_refuel(d: &RulesDefs, fuel: &mut Fuel, price_per_liter: f32, events: &mut Vec<RulesEvent>) -> Option<f32> {
-    if fuel.defs.tank_liters < 100.0 {
-        return None;
-    }
     let e = &d.economy;
-    let amount = (price_per_liter * e.refuel_fuel * e.refuel_price_factor + e.refuel_price_base) as i64;
-    fuel.add(e.refuel_fuel);
+    let liters = if fuel.defs.tank_liters < 100.0 { e.refuel_fuel_small } else { e.refuel_fuel };
+    let amount = (price_per_liter * liters * e.refuel_price_factor + e.refuel_price_base) as i64;
+    fuel.add(liters);
     events.push(RulesEvent::Money { reason: MoneyReason::EmergencyRefuel, amount });
     Some(e.refuel_time_base)
 }
@@ -160,6 +157,17 @@ mod tests {
         assert_eq!(emergency_refuel(&d, &mut empty_tank(), 2.0, &mut ev), Some(1800.0));
         assert_eq!(ev, vec![RulesEvent::Money { reason: MoneyReason::EmergencyRefuel, amount: (2.0f32 * 56.79 * 3.0 + 150.0) as i64 }]);
         assert_eq!(tow(&d, 1000.0, 2.0, 400.0), (550, 4800.0));
+    }
+
+    #[test]
+    fn a_small_tank_gets_ten_liters() {
+        let d = defs();
+        let mut tank = empty_tank();
+        tank.defs.tank_liters = 90.0;
+        let mut ev = Vec::new();
+        assert_eq!(emergency_refuel(&d, &mut tank, 2.0, &mut ev), Some(1800.0));
+        assert_eq!(ev, vec![RulesEvent::Money { reason: MoneyReason::EmergencyRefuel, amount: (2.0f32 * 10.0 * 3.0 + 150.0) as i64 }]);
+        assert!((tank.liters() - 10.0).abs() < 0.01);
     }
 
     #[test]

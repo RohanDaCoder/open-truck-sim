@@ -16,6 +16,7 @@ pub mod collision;
 pub mod defs;
 pub mod locator;
 pub mod material;
+pub mod modpack;
 pub mod stock;
 pub mod model;
 pub mod texture;

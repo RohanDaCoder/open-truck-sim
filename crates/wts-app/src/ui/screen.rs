@@ -224,17 +224,22 @@ impl Screen {
                     if e.unit.get("value").is_some_and(|v| v.contains("busy.mat")) {
                         continue; // the loading spinner of an online wait: nothing is loading here
                     }
-                    let args = e.unit.get("value").unwrap_or("").split('|').map(|a| locale.expand(a)).collect();
-                    Kind::Text { markup: assets.compile(vfs, o, r, &locale.expand(&t)), args }
+                    let mut args: Vec<String> = e.unit.get("value").unwrap_or("").split('|').map(|a| locale.expand(a)).collect();
+                    let mut t = locale.expand(&t);
+                    wrap_args(vfs, assets, o, r, &mut t, &mut args, e.coords[1] - e.coords[0]);
+                    Kind::Text { markup: assets.compile(vfs, o, r, &t), args }
                 }
                 "ui::button_common" => {
                     let own = |k: &str| e.unit.get(k).unwrap_or("").to_string();
                     let base = templates.buttons.get(template).cloned().unwrap_or_default();
                     let pick = |own: String, base: &str| if own.is_empty() { base.to_string() } else { own };
                     let (n, s, p, d) = (pick(own("n_pml"), &base.n), pick(own("s_pml"), &base.s), pick(own("p_pml"), &base.p), pick(own("d_pml"), &base.d));
-                    let mut c = |m: &str| assets.compile(vfs, o, r, &locale.expand(m));
+                    // A value that is itself markup (an icon: `<img src=...>`) goes into the look in place of `%0`: arguments are plain text.
+                    let value = locale.expand(&own("value"));
+                    let inline = value.contains('<');
+                    let mut c = |m: &str| if inline { assets.compile(vfs, o, r, &locale.expand(m).replace("%0", &value)) } else { assets.compile(vfs, o, r, &locale.expand(m)) };
                     let looks = [c(&n), c(&s), c(&p), c(&d)];
-                    Kind::Button { looks, values: [locale.expand(&own("value")), locale.expand(&own("value2"))] }
+                    Kind::Button { looks, values: [if inline { String::new() } else { value }, locale.expand(&own("value2"))] }
                 }
                 _ => continue,
             };
@@ -400,5 +405,35 @@ impl Screen {
         if let Some(Kind::Text { args: a, .. }) = self.item_mut(id).map(|i| &mut i.kind) {
             *a = args.iter().map(|s| s.to_string()).collect();
         }
+    }
+}
+
+/// Stock's texts break at the edge of their place; the markup engine does not. A text argument that is wider
+/// than `width` (design units) goes into the template with `<br>` between its lines, measured in the template's font.
+fn wrap_args(vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer, template: &mut String, args: &mut [String], width: f32) {
+    let Some(face) = template.split("font face=").nth(1).and_then(|f| f.split(['>', ' ']).next()).map(str::to_string) else { return };
+    let Some(font) = assets.load_font(vfs, o, r, &face) else { return };
+    for (n, a) in args.iter_mut().enumerate() {
+        let slot = format!("%{n}");
+        if a.contains('<') || !template.contains(&slot) {
+            continue;
+        }
+        let f = assets.font(font);
+        let wide = |s: &str| f.width(f.scale, s) > width;
+        if !wide(a) {
+            continue;
+        }
+        let mut lines: Vec<String> = Vec::new();
+        for word in a.split_whitespace() {
+            match lines.last_mut() {
+                Some(l) if !wide(&format!("{l} {word}")) => {
+                    l.push(' ');
+                    l.push_str(word);
+                }
+                _ => lines.push(word.to_string()),
+            }
+        }
+        *template = template.replace(&slot, &lines.join("<br>"));
+        a.clear();
     }
 }

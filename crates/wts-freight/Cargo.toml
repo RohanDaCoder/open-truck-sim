@@ -11,3 +11,6 @@ wts-formats = { workspace = true }
 wts-jobs = { workspace = true }
 wts-nav = { path = "../wts-nav" }
 wts-world = { workspace = true }
+
+[dev-dependencies]
+wts-save = { path = "../wts-save" }

@@ -55,6 +55,13 @@ impl Settings {
         std::fs::write(path, text)
     }
 
+    /// The user's own flags for `ots play` plus the settings' flags, each flag once: a flag the settings supply is dropped from `rest`.
+    pub fn merge_args(rest: Vec<String>, extra: Vec<String>) -> Vec<String> {
+        let mut out: Vec<String> = rest.into_iter().filter(|a| !(matches!(a.as_str(), "--vsync" | "--mute") && extra.contains(a))).collect();
+        out.extend(extra);
+        out
+    }
+
     /// The flags `ots play` takes for these settings.
     pub fn play_args(&self) -> Vec<String> {
         let mut a = vec!["--view".to_string(), self.view.to_string(), "--size".to_string(), format!("{}x{}", self.size.0, self.size.1)];
@@ -80,5 +87,15 @@ mod tests {
         assert_eq!(Settings::load(&p), s);
         assert_eq!(s.play_args(), ["--view", "3", "--size", "1600x900", "--vsync", "--mute"]);
         let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn handoff_has_each_flag_once() {
+        let s = Settings { mute: true, vsync: true, ..Settings::default() };
+        let rest = vec!["--hidden".to_string(), "--mute".to_string()];
+        let a = Settings::merge_args(rest, s.play_args());
+        assert_eq!(a.iter().filter(|x| *x == "--mute").count(), 1);
+        assert_eq!(a.iter().filter(|x| *x == "--vsync").count(), 1);
+        assert!(a.contains(&"--hidden".to_string()));
     }
 }
