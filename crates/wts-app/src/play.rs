@@ -94,6 +94,8 @@ mod trains; // trains hook 1 of 5 (trains.rs): moving trains and level crossing 
 mod collide_view; // collision hook
 #[path = "chase_cam.rs"]
 pub(crate) mod chase_cam; // chase camera hook (chase_cam.rs): stock numbers and the pull-in against obstacles
+#[path = "interior_cam.rs"]
+pub(crate) mod interior_cam; // interior camera hook (interior_cam.rs): fov speed and zoom terms, look sensitivity and limits
 #[path = "frame_trace.rs"]
 mod frame_trace; // frame trace hook (frame_trace.rs): OTS_TRACE_FRAME=<path>, one CSV line per frame for hookmatch
 #[path = "stall.rs"]
@@ -655,6 +657,7 @@ impl ApplicationHandler for App {
     fn device_event(&mut self, _: &ActiveEventLoop, _: winit::event::DeviceId, event: winit::event::DeviceEvent) {
         crate::controls::device_event(&event); // controls hook: mouse look in the cab
         chase_cam::device_event(&event); // chase camera hook
+        interior_cam::device_event(&event); // interior camera hook: middle button zooms
     }
 }
 
@@ -993,7 +996,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let vram_report = flag(&mut args, "--vram-report"); // memory hook (docs/vram.md): video memory by kind at the end of the run
     let texture_mib: Option<u64> = take(&mut args, "--texture-mib").and_then(|a| a.parse().ok()); // memory hook, measuring aid: the streamed-texture budget in place of the view step's own
     let thread_report = flag(&mut args, "--thread-report"); // threads hook (docs/threads.md)
-    if thread_report {
+    let cost = crate::cost_hook::CostHook::parse(&mut args); // cost report hook (cost_hook.rs): --cost-report [PATH]
+    if thread_report || cost.on {
         wts_trace::threads::begin();
     }
     let fixed_step = flag(&mut args, "--fixed-step"); // for the run-to-run check: every frame is 1/60 s and waits for its simulation steps
@@ -1214,7 +1218,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if job.is_none() && let Some(s) = save_hook.loaded.as_ref().filter(|s| s.stock_job.is_some()) { // save hook: a stock save's job (stock_job.rs)
         match stock_job::job(s, c, &vfs, &jobs, &graph, &spec, script) {
             Ok(Some(mut j)) => {
-                j.restore_from_save(&jobs, lane, &crate::save::JobSave { city: String::new(), seed: 0, offer: 1, stage: "driving".into(), driven_m: 0.0 });
+                j.restore_from_save(&jobs, lane, &crate::save::JobSave { city: String::new(), seed: 0, offer: 1, stage: "driving".into(), driven_m: 0.0, stock: None });
                 job = Some(j);
             }
             Ok(None) => {}
@@ -1618,8 +1622,11 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut last = init_state;
     let mut last_drawn = spawn;
     let mut gpu_ms_shown = 0.0f64;
-    if thread_report {
-        print!("start-up, {}", wts_trace::threads::report().table(5));
+    if thread_report || cost.on {
+        let r = wts_trace::threads::report();
+        if thread_report {
+            print!("start-up, {}", r.table(5));
+        }
         wts_trace::threads::begin();
     }
     crate::spikes::start();
@@ -1937,7 +1944,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 let (p, y, d, f) = chase.place(&chase_cam::Truck { pos, rot, speed: f64::from(cur.speed), trailer: chase_trailer.as_ref(), orbit_deg: orbit, dt }); // chase_cam.rs
                 camera(p, y, d, f)
             }
-            View::Interior => camera((pos + (rot * eye).as_dvec3()).to_array(), truck_yaw + mirrors::look() + crate::controls::look().0, f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees() + eye_pitch) - crate::controls::look().1, eye_fov), // controls hook: mouse look
+            View::Interior => camera((pos + (rot * eye).as_dvec3()).to_array(), truck_yaw + mirrors::look() + crate::controls::look().0, f64::from(-fwd.y.clamp(-1.0, 1.0).asin().to_degrees() + eye_pitch) - crate::controls::look().1, eye_fov * interior_cam::step(f64::from(cur.speed), f64::from(dt)) as f32), // controls hook: mouse look; interior_cam hook: speed and zoom fov
         };
         let cam = crate::cameras::pose(pos, rot, eye, wheels.iter().map(|w| w.center.z + 1.0).fold(trailer_view as f32, f32::max), wheels.iter().map(|w| w.center.z).fold(0.0, f32::min), cur.speed, view_mode == View::Chase).map_or(cam, |(p, y, d, f)| camera(p, y, d, f)); // cameras hook (cameras.rs): 3 to 8
         let cam = wts_render::Camera { near: crate::cameras::near(), ..cam }; // cameras hook: stock near planes (0.2 m, 3 m from above)
@@ -2149,8 +2156,14 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
         save_hook.save_on_exit(&crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())));
     }
-    if thread_report {
-        print!("{}", wts_trace::threads::report().table(5));
+    if thread_report || cost.on {
+        let r = wts_trace::threads::report();
+        if thread_report {
+            print!("{}", r.table(5));
+        }
+        if cost.on {
+            cost.finish(&r);
+        }
     }
     sound.finish(); // sound hook: the audio thread's timing, and the --sound-wav measurements
 
