@@ -67,7 +67,9 @@ pub fn nameless_text(v: u64) -> String {
     format!("_nameless.{}", groups.join("."))
 }
 
-const CHARSET: &[u8; 38] = b"\00123456789abcdefghijklmnopqrstuvwxyz_";
+// The NUL first entry is digit 0 (the "no character" digit); clippy rejects
+// the octal-looking `\001` spelling of it, so write the same 38 bytes as `\x00`.
+const CHARSET: &[u8; 38] = b"\x000123456789abcdefghijklmnopqrstuvwxyz_";
 
 /// Base-38 token: the first character is the least significant digit.
 pub fn token_to_string(mut v: u64) -> String {
@@ -172,7 +174,10 @@ struct R<'a> {
 
 impl<'a> R<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], Error> {
-        let s = self.b.get(self.at..self.at + n).ok_or(Error::Eof(self.at))?;
+        let s = self
+            .b
+            .get(self.at..self.at + n)
+            .ok_or(Error::Eof(self.at))?;
         self.at += n;
         Ok(s)
     }
@@ -199,9 +204,15 @@ impl<'a> R<'a> {
         if n == 0xff {
             return Ok(Id::Nameless(self.u64()?));
         }
-        (0..n).map(|_| self.u64()).collect::<Result<_, _>>().map(Id::Named)
+        (0..n)
+            .map(|_| self.u64())
+            .collect::<Result<_, _>>()
+            .map(Id::Named)
     }
-    fn arr<T>(&mut self, mut f: impl FnMut(&mut Self) -> Result<T, Error>) -> Result<Vec<T>, Error> {
+    fn arr<T>(
+        &mut self,
+        mut f: impl FnMut(&mut Self) -> Result<T, Error>,
+    ) -> Result<Vec<T>, Error> {
         let n = self.u32()? as usize;
         let mut v = Vec::with_capacity(n.min(1 << 16));
         for _ in 0..n {
@@ -293,7 +304,11 @@ impl Document {
                     } else {
                         Vec::new()
                     };
-                    fields.push(Field { ty, name: fname, ordinals });
+                    fields.push(Field {
+                        ty,
+                        name: fname,
+                        ordinals,
+                    });
                 }
                 if defs.len() <= id as usize {
                     defs.resize(id as usize + 1, None);
@@ -301,29 +316,57 @@ impl Document {
                 defs[id as usize] = Some(blocks.len());
                 blocks.push(Block::Struct(Struct { id, name, fields }));
             } else {
-                let di = defs.get(kind as usize).copied().flatten().ok_or(Error::NoStruct(kind, at))?;
-                let Block::Struct(def) = &blocks[di] else { unreachable!() };
+                let di = defs
+                    .get(kind as usize)
+                    .copied()
+                    .flatten()
+                    .ok_or(Error::NoStruct(kind, at))?;
+                let Block::Struct(def) = &blocks[di] else {
+                    unreachable!()
+                };
                 let uid = r.id()?;
                 let mut values = Vec::with_capacity(def.fields.len());
                 for f in &def.fields {
                     let vat = r.at;
                     match read_value(&mut r, f.ty, version)? {
                         Some(v) => values.push(v),
-                        None => return Err(Error::Type(f.ty, format!("{}.{}", def.name, f.name), vat)),
+                        None => {
+                            return Err(Error::Type(f.ty, format!("{}.{}", def.name, f.name), vat));
+                        }
                     }
                 }
-                blocks.push(Block::Unit(Unit { struct_id: kind, id: uid, values }));
+                blocks.push(Block::Unit(Unit {
+                    struct_id: kind,
+                    id: uid,
+                    values,
+                }));
             }
         }
-        Ok(Document { version, blocks, trailer: b[r.at..].to_vec() })
+        Ok(Document {
+            version,
+            blocks,
+            trailer: b[r.at..].to_vec(),
+        })
     }
 
     pub fn structs(&self) -> impl Iterator<Item = &Struct> {
-        self.blocks.iter().filter_map(|b| if let Block::Struct(s) = b { Some(s) } else { None })
+        self.blocks.iter().filter_map(|b| {
+            if let Block::Struct(s) = b {
+                Some(s)
+            } else {
+                None
+            }
+        })
     }
 
     pub fn units(&self) -> impl Iterator<Item = &Unit> {
-        self.blocks.iter().filter_map(|b| if let Block::Unit(u) = b { Some(u) } else { None })
+        self.blocks.iter().filter_map(|b| {
+            if let Block::Unit(u) = b {
+                Some(u)
+            } else {
+                None
+            }
+        })
     }
 
     /// Structure definitions indexed by id.
@@ -451,12 +494,18 @@ fn put_value(w: &mut Vec<u8>, v: &Value) {
 pub fn placement(p: &[u32]) -> ([f64; 3], [f32; 4]) {
     let f = |i: usize| f32::from_bits(p[i]);
     if p.len() == 7 {
-        return ([f(0) as f64, f(1) as f64, f(2) as f64], [f(3), f(4), f(5), f(6)]);
+        return (
+            [f(0) as f64, f(1) as f64, f(2) as f64],
+            [f(3), f(4), f(5), f(6)],
+        );
     }
     let bias = f(3) as i32;
     let bx = (((bias & 0xfff) - 2048) << 9) as f64;
     let bz = ((((bias >> 12) & 0xfff) - 2048) << 9) as f64;
-    ([f(0) as f64 + bx, f(1) as f64, f(2) as f64 + bz], [f(4), f(5), f(6), f(7)])
+    (
+        [f(0) as f64 + bx, f(1) as f64, f(2) as f64 + bz],
+        [f(4), f(5), f(6), f(7)],
+    )
 }
 
 /// Inverse of [`placement`]: picks the bias so the stored floats stay small.

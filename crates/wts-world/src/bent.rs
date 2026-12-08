@@ -26,7 +26,9 @@ use std::sync::{Arc, Mutex, Weak};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Vec3};
-use wts_cook::mesh::{EXTRAS_INDEXED, MESHLET_TRIANGLES, MESHLET_VERTICES, PieceExtra, VertexExtra, oct_encode};
+use wts_cook::mesh::{
+    EXTRAS_INDEXED, MESHLET_TRIANGLES, MESHLET_VERTICES, PieceExtra, VertexExtra, oct_encode,
+};
 use wts_cook::{CookedMesh, GpuMeshlet, Lod, MAX_LODS, MeshInput, Submesh, Vertex, cook_mesh};
 use wts_formats::map::Node;
 use wts_formats::map::kdop::{self, node_forward, node_position};
@@ -63,8 +65,18 @@ impl CurveRec {
     pub fn from_nodes(a: &Node, b: &Node) -> Self {
         let (p0, p1) = (DVec3::from(node_position(a)), DVec3::from(node_position(b)));
         let chord = p0.distance(p1);
-        let (m0, m1) = (DVec3::from(node_forward(a)) * chord, DVec3::from(node_forward(b)) * chord);
-        CurveRec { p0: p0.to_array(), m0: m0.to_array(), p1: p1.to_array(), m1: m1.to_array(), r0: 0.0, r1: 0.0 }
+        let (m0, m1) = (
+            DVec3::from(node_forward(a)) * chord,
+            DVec3::from(node_forward(b)) * chord,
+        );
+        CurveRec {
+            p0: p0.to_array(),
+            m0: m0.to_array(),
+            p1: p1.to_array(),
+            m1: m1.to_array(),
+            r0: 0.0,
+            r1: 0.0,
+        }
     }
 
     /// This curve with the roll stored in nodes `a` and `b` (see [`node_roll`]; spec road-node-roll).
@@ -76,21 +88,46 @@ impl CurveRec {
 
     /// The same curve travelled the other way: right and left swap, so the roll changes sign.
     pub fn reversed(&self) -> Self {
-        CurveRec { p0: self.p1, p1: self.p0, m0: self.m1.map(|v| -v), m1: self.m0.map(|v| -v), r0: -self.r1, r1: -self.r0 }
+        CurveRec {
+            p0: self.p1,
+            p1: self.p0,
+            m0: self.m1.map(|v| -v),
+            m1: self.m0.map(|v| -v),
+            r0: -self.r1,
+            r1: -self.r0,
+        }
     }
 
     /// The straight line from `p0` to `p1`.
     pub fn line(p0: [f64; 3], p1: [f64; 3]) -> Self {
         let m = (DVec3::from(p1) - DVec3::from(p0)).to_array();
-        CurveRec { p0, m0: m, p1, m1: m, r0: 0.0, r1: 0.0 }
+        CurveRec {
+            p0,
+            m0: m,
+            p1,
+            m1: m,
+            r0: 0.0,
+            r1: 0.0,
+        }
     }
 
     /// Point and tangent at `t`.
     pub fn at(&self, t: f64) -> (DVec3, DVec3) {
-        let (p0, m0, p1, m1) = (DVec3::from(self.p0), DVec3::from(self.m0), DVec3::from(self.p1), DVec3::from(self.m1));
+        let (p0, m0, p1, m1) = (
+            DVec3::from(self.p0),
+            DVec3::from(self.m0),
+            DVec3::from(self.p1),
+            DVec3::from(self.m1),
+        );
         let (t2, t3) = (t * t, t * t * t);
-        let p = (2.0 * t3 - 3.0 * t2 + 1.0) * p0 + (t3 - 2.0 * t2 + t) * m0 + (-2.0 * t3 + 3.0 * t2) * p1 + (t3 - t2) * m1;
-        let d = (6.0 * t2 - 6.0 * t) * p0 + (3.0 * t2 - 4.0 * t + 1.0) * m0 + (-6.0 * t2 + 6.0 * t) * p1 + (3.0 * t2 - 2.0 * t) * m1;
+        let p = (2.0 * t3 - 3.0 * t2 + 1.0) * p0
+            + (t3 - 2.0 * t2 + t) * m0
+            + (-2.0 * t3 + 3.0 * t2) * p1
+            + (t3 - t2) * m1;
+        let d = (6.0 * t2 - 6.0 * t) * p0
+            + (3.0 * t2 - 4.0 * t + 1.0) * m0
+            + (-6.0 * t2 + 6.0 * t) * p1
+            + (3.0 * t2 - 2.0 * t) * m1;
         (p, d)
     }
 
@@ -110,7 +147,9 @@ impl CurveRec {
 
     fn frame_parts(&self, t: f64) -> (DVec3, DVec3, DVec3, DVec3, DVec3) {
         let (p, d) = self.at(t);
-        let flat = DVec3::new(d.x, 0.0, d.z).try_normalize().unwrap_or(DVec3::NEG_Z);
+        let flat = DVec3::new(d.x, 0.0, d.z)
+            .try_normalize()
+            .unwrap_or(DVec3::NEG_Z);
         let right = DVec3::new(-flat.z, 0.0, flat.x);
         let fwd = d.try_normalize().unwrap_or(DVec3::NEG_Z);
         let up = right.cross(fwd).try_normalize().unwrap_or(DVec3::Y);
@@ -165,14 +204,26 @@ impl BendParams {
                 f64::from(self.start_off[1]) * (1.0 - t) + f64::from(self.end_off[1]) * t,
             ];
             let (p, right, up, fwd) = self.curve.frame(t);
-            let world = p + right * (f64::from(v[0] * self.scale) + off[0]) + up * (f64::from(v[1] * self.scale) + off[1]);
-            (world, right * f64::from(n[0]) + up * f64::from(n[1]) - fwd * f64::from(n[2]))
+            let world = p
+                + right * (f64::from(v[0] * self.scale) + off[0])
+                + up * (f64::from(v[1] * self.scale) + off[1]);
+            (
+                world,
+                right * f64::from(n[0]) + up * f64::from(n[1]) - fwd * f64::from(n[2]),
+            )
         } else {
-            let (along, x, nx, nz) = if self.kind == KIND_TEMPLATE_LEFT { (1.0 - along, -(v[0] + self.offset), -n[0], -n[2]) } else { (along, v[0] + self.offset, n[0], n[2]) };
+            let (along, x, nx, nz) = if self.kind == KIND_TEMPLATE_LEFT {
+                (1.0 - along, -(v[0] + self.offset), -n[0], -n[2])
+            } else {
+                (along, v[0] + self.offset, n[0], n[2])
+            };
             let t = (f64::from(k) + along) / f64::from(self.copies);
             let (p, right, up, fwd) = self.curve.frame_road(t);
             let world = p + right * f64::from(x) + up * f64::from(v[1]);
-            (world, right * f64::from(nx) + up * f64::from(n[1]) - fwd * f64::from(nz))
+            (
+                world,
+                right * f64::from(nx) + up * f64::from(n[1]) - fwd * f64::from(nz),
+            )
         }
     }
 }
@@ -238,40 +289,84 @@ impl SourcePiece {
         rank
     }
     /// Cooks one model piece (LODs and meshlets from `wts_cook::cook_mesh`).
-    pub fn cook(positions: &[[f32; 3]], normals: &[[f32; 3]], uvs: &[[f32; 2]], indices: &[u32]) -> Self {
+    pub fn cook(
+        positions: &[[f32; 3]],
+        normals: &[[f32; 3]],
+        uvs: &[[f32; 2]],
+        indices: &[u32],
+    ) -> Self {
         Self::cook_ex(positions, normals, uvs, indices, PieceExtra::default())
     }
 
     /// [`Self::cook`] with the piece's optional streams. The cooker keeps the
     /// vertex order, so an extra sits at its vertex's number; the defaults for
     /// a missing stream are the cooker's (`wts_cook::cook_mesh_ex`).
-    pub fn cook_ex(positions: &[[f32; 3]], normals: &[[f32; 3]], uvs: &[[f32; 2]], indices: &[u32], e: PieceExtra<'_>) -> Self {
+    pub fn cook_ex(
+        positions: &[[f32; 3]],
+        normals: &[[f32; 3]],
+        uvs: &[[f32; 2]],
+        indices: &[u32],
+        e: PieceExtra<'_>,
+    ) -> Self {
         let n = positions.len();
-        let m = cook_mesh(&[MeshInput { material: 0, part: 0, positions, normals, uvs, indices }]);
+        let m = cook_mesh(&[MeshInput {
+            material: 0,
+            part: 0,
+            positions,
+            normals,
+            uvs,
+            indices,
+        }]);
         let mut out = SourcePiece {
             pos: positions.to_vec(),
-            nrm: (0..n).map(|i| normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0])).collect(),
-            uv: (0..n).map(|i| uvs.get(i).copied().unwrap_or([0.0; 2])).collect(),
+            nrm: (0..n)
+                .map(|i| normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]))
+                .collect(),
+            uv: (0..n)
+                .map(|i| uvs.get(i).copied().unwrap_or([0.0; 2]))
+                .collect(),
             ..Default::default()
         };
         if !e.colors.is_empty() || !e.uv1.is_empty() || !e.uv2.is_empty() {
             out.ext = (0..n)
                 .map(|i| {
                     let uv1 = e.uv1.get(i).copied().unwrap_or(out.uv[i]);
-                    VertexExtra { color: e.colors.get(i).copied().unwrap_or([128; 4]), uv1, uv2: e.uv2.get(i).copied().unwrap_or(uv1), spare: 0 }
+                    VertexExtra {
+                        color: e.colors.get(i).copied().unwrap_or([128; 4]),
+                        uv1,
+                        uv2: e.uv2.get(i).copied().unwrap_or(uv1),
+                        spare: 0,
+                    }
                 })
                 .collect();
             // Streams that say what a missing stream says are not kept.
-            if out.ext.iter().zip(&out.uv).all(|(x, uv)| x.color == [128; 4] && x.uv1 == *uv && x.uv2 == *uv) {
+            if out
+                .ext
+                .iter()
+                .zip(&out.uv)
+                .all(|(x, uv)| x.color == [128; 4] && x.uv1 == *uv && x.uv2 == *uv)
+            {
                 out.ext = Vec::new();
             }
         }
-        let Some(sub) = m.submeshes.first() else { return out };
+        let Some(sub) = m.submeshes.first() else {
+            return out;
+        };
         out.lod_count = sub.lod_count;
         for (l, lod) in sub.lods.iter().enumerate() {
-            out.lods[l] = PieceLod { first_index: lod.first_index, index_count: lod.index_count, first_meshlet: lod.first_meshlet, meshlet_count: lod.meshlet_count, error: lod.error };
+            out.lods[l] = PieceLod {
+                first_index: lod.first_index,
+                index_count: lod.index_count,
+                first_meshlet: lod.first_meshlet,
+                meshlet_count: lod.meshlet_count,
+                error: lod.error,
+            };
         }
-        out.meshlets = m.meshlets.iter().map(|x| [x.vertex_offset, x.triangle_offset, x.counts]).collect();
+        out.meshlets = m
+            .meshlets
+            .iter()
+            .map(|x| [x.vertex_offset, x.triangle_offset, x.counts])
+            .collect();
         out.indices = m.indices;
         out.meshlet_vertices = m.meshlet_vertices;
         out.meshlet_triangles = m.meshlet_triangles;
@@ -281,7 +376,15 @@ impl SourcePiece {
     /// Memory the piece holds, bytes.
     pub fn bytes(&self) -> usize {
         use std::mem::size_of_val as s;
-        s(&self.pos[..]) + s(&self.nrm[..]) + s(&self.uv[..]) + s(&self.ext[..]) + s(&self.indices[..]) + s(&self.meshlet_vertices[..]) + s(&self.meshlet_triangles[..]) + s(&self.meshlets[..]) + std::mem::size_of::<Self>()
+        s(&self.pos[..])
+            + s(&self.nrm[..])
+            + s(&self.uv[..])
+            + s(&self.ext[..])
+            + s(&self.indices[..])
+            + s(&self.meshlet_vertices[..])
+            + s(&self.meshlet_triangles[..])
+            + s(&self.meshlets[..])
+            + std::mem::size_of::<Self>()
     }
 }
 
@@ -289,7 +392,10 @@ impl SourcePiece {
 /// uses the same memo. Entries are weak: a piece is freed when the last
 /// package that draws it goes.
 #[derive(Default)]
-pub struct PieceMemo(Mutex<HashMap<(String, u32, bool), Weak<SourcePiece>>>, Mutex<HashMap<(usize, bool), (Weak<SourcePiece>, Weak<SourcePiece>)>>);
+pub struct PieceMemo(
+    Mutex<HashMap<(String, u32, bool), Weak<SourcePiece>>>,
+    Mutex<HashMap<(usize, bool), (Weak<SourcePiece>, Weak<SourcePiece>)>>,
+);
 
 impl PieceMemo {
     /// The cooked piece `index` of `model`. Cooks on the calling thread when
@@ -318,25 +424,54 @@ impl PieceMemo {
     }
 
     fn less_of(&self, piece: &Arc<SourcePiece>, all: bool) -> Arc<SourcePiece> {
-        if piece.ext.is_empty() || (!all && piece.ext.iter().all(|x| x.uv2 == x.uv1)) || (all && piece.ext.iter().zip(&piece.uv).all(|(x, uv)| x.uv1 == *uv && x.uv2 == *uv)) {
+        if piece.ext.is_empty()
+            || (!all && piece.ext.iter().all(|x| x.uv2 == x.uv1))
+            || (all
+                && piece
+                    .ext
+                    .iter()
+                    .zip(&piece.uv)
+                    .all(|(x, uv)| x.uv1 == *uv && x.uv2 == *uv))
+        {
             return piece.clone();
         }
         // Keyed by address; the weak source tells a live entry from an address used again.
         let mut map = self.1.lock().unwrap_or_else(|e| e.into_inner());
         let key = (Arc::as_ptr(piece) as usize, all);
-        if let Some(p) = map.get(&key).filter(|(src, _)| src.upgrade().is_some_and(|s| Arc::ptr_eq(&s, piece))).and_then(|(_, plain)| plain.upgrade()) {
+        if let Some(p) = map
+            .get(&key)
+            .filter(|(src, _)| src.upgrade().is_some_and(|s| Arc::ptr_eq(&s, piece)))
+            .and_then(|(_, plain)| plain.upgrade())
+        {
             return p;
         }
         // Kept even when what is left changes nothing: a mesh with extras draws its second
         // layer (at colour 0.5 and UV set 0), a mesh without draws the base alone.
         let ext = if !all {
-            piece.ext.iter().map(|x| VertexExtra { uv2: x.uv1, ..*x }).collect::<Vec<_>>()
+            piece
+                .ext
+                .iter()
+                .map(|x| VertexExtra { uv2: x.uv1, ..*x })
+                .collect::<Vec<_>>()
         } else if piece.ext.iter().all(|x| x.color == [128; 4]) {
             Vec::new()
         } else {
-            piece.ext.iter().zip(&piece.uv).map(|(x, uv)| VertexExtra { color: x.color, uv1: *uv, uv2: *uv, spare: 0 }).collect()
+            piece
+                .ext
+                .iter()
+                .zip(&piece.uv)
+                .map(|(x, uv)| VertexExtra {
+                    color: x.color,
+                    uv1: *uv,
+                    uv2: *uv,
+                    spare: 0,
+                })
+                .collect()
         };
-        let plain = Arc::new(SourcePiece { ext, ..(**piece).clone() });
+        let plain = Arc::new(SourcePiece {
+            ext,
+            ..(**piece).clone()
+        });
         map.retain(|_, (src, plain)| src.strong_count() > 0 && plain.strong_count() > 0);
         map.insert(key, (Arc::downgrade(piece), Arc::downgrade(&plain)));
         plain
@@ -344,11 +479,31 @@ impl PieceMemo {
 
     fn get_as(&self, model: &Model, index: usize, plain: bool) -> Arc<SourcePiece> {
         let key = (model.path.clone(), index as u32, plain);
-        if let Some(p) = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&key).and_then(Weak::upgrade) {
+        if let Some(p) = self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .and_then(Weak::upgrade)
+        {
             return p;
         }
         let piece = &model.pieces[index];
-        let cooked = Arc::new(SourcePiece::cook_ex(&piece.positions, &piece.normals, &piece.uvs, &piece.indices, if plain { PieceExtra::default() } else { PieceExtra { colors: &piece.colors, uv1: &piece.uv1, uv2: &piece.uv2 } }));
+        let cooked = Arc::new(SourcePiece::cook_ex(
+            &piece.positions,
+            &piece.normals,
+            &piece.uvs,
+            &piece.indices,
+            if plain {
+                PieceExtra::default()
+            } else {
+                PieceExtra {
+                    colors: &piece.colors,
+                    uv1: &piece.uv1,
+                    uv2: &piece.uv2,
+                }
+            },
+        ));
         let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = map.get(&key).and_then(Weak::upgrade) {
             return p;
@@ -383,14 +538,24 @@ impl BentBuilder {
         if piece.lod_count == 0 {
             return;
         }
-        let id = *self.ids.entry(Arc::as_ptr(piece) as usize).or_insert_with(|| {
-            self.pieces.push(piece.clone());
-            self.pieces.len() as u32 - 1
-        });
+        let id = *self
+            .ids
+            .entry(Arc::as_ptr(piece) as usize)
+            .or_insert_with(|| {
+                self.pieces.push(piece.clone());
+                self.pieces.len() as u32 - 1
+            });
         if !self.by_material.contains_key(material) {
             self.by_material.insert(material.to_string(), Vec::new());
         }
-        self.by_material.get_mut(material).expect("just inserted").push(Segment { params, piece: id, k });
+        self.by_material
+            .get_mut(material)
+            .expect("just inserted")
+            .push(Segment {
+                params,
+                piece: id,
+                k,
+            });
     }
 
     /// Splits off the materials `layered` does not name into a recipe of their
@@ -398,14 +563,21 @@ impl BentBuilder {
     /// keeps the rest. The renderer takes those streams for every vertex of a
     /// mesh or for none, so one layered wall would make a whole cell of fences
     /// pay 24 bytes a vertex. None when the recipe has no such stream at all.
-    pub(crate) fn split_plain(&mut self, layered: &dyn Fn(&str) -> u8, memo: &PieceMemo) -> Option<BentBuilder> {
+    pub(crate) fn split_plain(
+        &mut self,
+        layered: &dyn Fn(&str) -> u8,
+        memo: &PieceMemo,
+    ) -> Option<BentBuilder> {
         if self.pieces.iter().all(|p| p.ext.is_empty()) {
             return None;
         }
         let all = std::mem::take(&mut self.by_material);
         let pieces = std::mem::take(&mut self.pieces);
         self.ids.clear();
-        let mut plain = BentBuilder { params: self.params.clone(), ..Default::default() };
+        let mut plain = BentBuilder {
+            params: self.params.clone(),
+            ..Default::default()
+        };
         for (mat, segs) in all {
             let keep = layered(&mat);
             for s in segs {
@@ -434,12 +606,23 @@ impl BentBuilder {
 
     /// The recipe with piece numbers mapped through `piece_id`, and its
     /// material names in submesh order.
-    pub(crate) fn finish(&self, anchor: DVec3, piece_id: &mut dyn FnMut(&Arc<SourcePiece>) -> u32) -> (BentMesh, Vec<String>) {
+    pub(crate) fn finish(
+        &self,
+        anchor: DVec3,
+        piece_id: &mut dyn FnMut(&Arc<SourcePiece>) -> u32,
+    ) -> (BentMesh, Vec<String>) {
         let ids: Vec<u32> = self.pieces.iter().map(piece_id).collect();
-        let mut mesh = BentMesh { anchor: anchor.to_array(), params: self.params.clone(), ..Default::default() };
+        let mut mesh = BentMesh {
+            anchor: anchor.to_array(),
+            params: self.params.clone(),
+            ..Default::default()
+        };
         for segs in self.by_material.values() {
             mesh.submeshes.push(segs.len() as u32);
-            mesh.segments.extend(segs.iter().map(|s| Segment { piece: ids[s.piece as usize], ..*s }));
+            mesh.segments.extend(segs.iter().map(|s| Segment {
+                piece: ids[s.piece as usize],
+                ..*s
+            }));
         }
         (mesh, self.by_material.keys().cloned().collect())
     }
@@ -474,12 +657,19 @@ impl BentMesh {
     /// Memory the recipe holds, bytes.
     pub fn bytes(&self) -> usize {
         use std::mem::size_of_val as s;
-        s(&self.params[..]) + s(&self.segments[..]) + s(&self.submeshes[..]) + s(&self.bounds[..]) + std::mem::size_of::<Self>()
+        s(&self.params[..])
+            + s(&self.segments[..])
+            + s(&self.submeshes[..])
+            + s(&self.bounds[..])
+            + std::mem::size_of::<Self>()
     }
 
     /// Vertices the expanded mesh has.
     pub fn vertex_count(&self, pieces: &[Arc<SourcePiece>]) -> usize {
-        self.segments.iter().map(|s| pieces[s.piece as usize].pos.len()).sum()
+        self.segments
+            .iter()
+            .map(|s| pieces[s.piece as usize].pos.len())
+            .sum()
     }
 
     /// The bounding sphere of every submesh as [`BentMesh::expand`] measures it
@@ -497,7 +687,10 @@ impl BentMesh {
             pos.clear();
             for s in segs {
                 let (p, piece) = (&self.params[s.params as usize], &pieces[s.piece as usize]);
-                pos.extend((0..piece.pos.len()).map(|i| (p.bend(s.k, piece.pos[i], piece.nrm[i]).0 - anchor).as_vec3()));
+                pos.extend(
+                    (0..piece.pos.len())
+                        .map(|i| (p.bend(s.k, piece.pos[i], piece.nrm[i]).0 - anchor).as_vec3()),
+                );
             }
             let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
             for v in &pos {
@@ -505,7 +698,11 @@ impl BentMesh {
                 hi = hi.max(*v);
             }
             let center = (lo + hi) * 0.5;
-            let radius = pos.iter().map(|v| v.distance_squared(center)).fold(0.0f32, f32::max).sqrt();
+            let radius = pos
+                .iter()
+                .map(|v| v.distance_squared(center))
+                .fold(0.0f32, f32::max)
+                .sqrt();
             out.push([center.x, center.y, center.z, radius]);
         }
         out
@@ -525,13 +722,20 @@ impl BentMesh {
         // The renderer takes extras for every vertex of a mesh or for none. Each submesh
         // packs them in the smallest form that holds what its pieces have: 1 colour only,
         // 2 colour and UV set 1, 3 all.
-        let extras = self.segments.iter().any(|s| !pieces[s.piece as usize].ext.is_empty());
+        let extras = self
+            .segments
+            .iter()
+            .any(|s| !pieces[s.piece as usize].ext.is_empty());
         out.extras_subs.clear();
         // Per submesh: where each piece's shared extras start (in words), in first-use order.
         let mut shared: HashMap<u32, u32> = HashMap::new();
         let mut order: Vec<u32> = Vec::new();
         let mut words: Vec<u32> = Vec::new();
-        let mut ranks: Vec<u8> = if extras { vec![u8::MAX; pieces.len()] } else { Vec::new() };
+        let mut ranks: Vec<u8> = if extras {
+            vec![u8::MAX; pieces.len()]
+        } else {
+            Vec::new()
+        };
         out.min = [f32::MAX; 3];
         out.max = [f32::MIN; 3];
         let anchor = DVec3::from(self.anchor);
@@ -568,11 +772,19 @@ impl BentMesh {
             let table = total.div_ceil(6) * 6;
             let indexed = table + unique < total * w;
             if extras {
-                out.extras_subs.push([u32::from(rank) | if indexed { EXTRAS_INDEXED } else { 0 }, out.extras.len() as u32]);
+                out.extras_subs.push([
+                    u32::from(rank) | if indexed { EXTRAS_INDEXED } else { 0 },
+                    out.extras.len() as u32,
+                ]);
             }
             let put = |words: &mut Vec<u32>, piece: &SourcePiece| {
                 for i in 0..piece.uv.len() {
-                    let x = piece.ext.get(i).copied().unwrap_or(VertexExtra { color: [128; 4], uv1: piece.uv[i], uv2: piece.uv[i], spare: 0 });
+                    let x = piece.ext.get(i).copied().unwrap_or(VertexExtra {
+                        color: [128; 4],
+                        uv1: piece.uv[i],
+                        uv2: piece.uv[i],
+                        spare: 0,
+                    });
                     words.push(u32::from_le_bytes(x.color));
                     if rank >= 2 {
                         words.extend([x.uv1[0].to_bits(), x.uv1[1].to_bits()]);
@@ -587,7 +799,11 @@ impl BentMesh {
                 bases.push((out.vertices.len() - vertex_base) as u32);
                 out.vertices.extend((0..piece.pos.len()).map(|i| {
                     let (world, n) = p.bend(s.k, piece.pos[i], piece.nrm[i]);
-                    Vertex { pos: (world - anchor).as_vec3().to_array(), normal: oct_encode(n.as_vec3().to_array()), uv: piece.uv[i] }
+                    Vertex {
+                        pos: (world - anchor).as_vec3().to_array(),
+                        normal: oct_encode(n.as_vec3().to_array()),
+                        uv: piece.uv[i],
+                    }
                 }));
                 if indexed {
                     let at = table + shared[&s.piece];
@@ -615,39 +831,86 @@ impl BentMesh {
                 hi = hi.max(Vec3::from(v.pos));
             }
             let center = (lo + hi) * 0.5;
-            let radius = verts.iter().map(|v| Vec3::from(v.pos).distance_squared(center)).fold(0.0f32, f32::max).sqrt();
+            let radius = verts
+                .iter()
+                .map(|v| Vec3::from(v.pos).distance_squared(center))
+                .fold(0.0f32, f32::max)
+                .sqrt();
             out.min = Vec3::from(out.min).min(lo).to_array();
             out.max = Vec3::from(out.max).max(hi).to_array();
-            let mut sub = Submesh { material: si as u32, part: 0, vertex_base: vertex_base as u32, vertex_count: verts.len() as u32, center: center.to_array(), radius, ..Default::default() };
+            let mut sub = Submesh {
+                material: si as u32,
+                part: 0,
+                vertex_base: vertex_base as u32,
+                vertex_count: verts.len() as u32,
+                center: center.to_array(),
+                radius,
+                ..Default::default()
+            };
             // A LOD is kept while it is at least a fifth smaller than the one before (the cooker's rule).
-            let size = |l: usize| -> usize { segs.iter().map(|s| &*pieces[s.piece as usize]).map(|p: &SourcePiece| p.lods[l.min(p.lod_count as usize - 1)].index_count as usize).sum() };
+            let size = |l: usize| -> usize {
+                segs.iter()
+                    .map(|s| &*pieces[s.piece as usize])
+                    .map(|p: &SourcePiece| {
+                        p.lods[l.min(p.lod_count as usize - 1)].index_count as usize
+                    })
+                    .sum()
+            };
             let mut lod_count = 1;
-            while lod_count < MAX_LODS && segs.iter().any(|s| pieces[s.piece as usize].lod_count as usize > lod_count) && size(lod_count) * 5 <= size(lod_count - 1) * 4 {
+            while lod_count < MAX_LODS
+                && segs
+                    .iter()
+                    .any(|s| pieces[s.piece as usize].lod_count as usize > lod_count)
+                && size(lod_count) * 5 <= size(lod_count - 1) * 4
+            {
                 lod_count += 1;
             }
             sub.lod_count = lod_count as u32;
             for l in 0..lod_count {
-                let (first_index, first_meshlet) = (out.indices.len() as u32, out.meshlets.len() as u32);
+                let (first_index, first_meshlet) =
+                    (out.indices.len() as u32, out.meshlets.len() as u32);
                 let mut error = 0.0f32;
                 let mut open: Option<Open> = None;
                 for (s, &base) in segs.iter().zip(&bases) {
                     let piece = &*pieces[s.piece as usize];
                     let lod = piece.lods[l.min(piece.lod_count as usize - 1)];
                     error = error.max(lod.error);
-                    out.indices.extend(piece.indices[lod.first_index as usize..][..lod.index_count as usize].iter().map(|i| i + base));
-                    for m in &piece.meshlets[lod.first_meshlet as usize..][..lod.meshlet_count as usize] {
+                    out.indices.extend(
+                        piece.indices[lod.first_index as usize..][..lod.index_count as usize]
+                            .iter()
+                            .map(|i| i + base),
+                    );
+                    for m in
+                        &piece.meshlets[lod.first_meshlet as usize..][..lod.meshlet_count as usize]
+                    {
                         let (nv, nt) = (m[2] & 0xff, m[2] >> 8);
-                        let fits = open.as_ref().is_some_and(|o| (o.vertices + nv) as usize <= MESHLET_VERTICES && (o.triangles + nt) as usize <= MESHLET_TRIANGLES);
+                        let fits = open.as_ref().is_some_and(|o| {
+                            (o.vertices + nv) as usize <= MESHLET_VERTICES
+                                && (o.triangles + nt) as usize <= MESHLET_TRIANGLES
+                        });
                         if !fits {
                             if let Some(o) = open.take() {
                                 close(out, vertex_base, &o);
                             }
-                            open = Some(Open { vertex_offset: out.meshlet_vertices.len() as u32, triangle_offset: out.meshlet_triangles.len() as u32, vertices: 0, triangles: 0 });
+                            open = Some(Open {
+                                vertex_offset: out.meshlet_vertices.len() as u32,
+                                triangle_offset: out.meshlet_triangles.len() as u32,
+                                vertices: 0,
+                                triangles: 0,
+                            });
                         }
                         let o = open.as_mut().expect("an open meshlet");
                         let shift = o.vertices * 0x01_0101;
-                        out.meshlet_vertices.extend(piece.meshlet_vertices[m[0] as usize..][..nv as usize].iter().map(|v| v + base));
-                        out.meshlet_triangles.extend(piece.meshlet_triangles[m[1] as usize..][..nt as usize].iter().map(|t| t + shift));
+                        out.meshlet_vertices.extend(
+                            piece.meshlet_vertices[m[0] as usize..][..nv as usize]
+                                .iter()
+                                .map(|v| v + base),
+                        );
+                        out.meshlet_triangles.extend(
+                            piece.meshlet_triangles[m[1] as usize..][..nt as usize]
+                                .iter()
+                                .map(|t| t + shift),
+                        );
                         o.vertices += nv;
                         o.triangles += nt;
                     }
@@ -655,7 +918,14 @@ impl BentMesh {
                 if let Some(o) = open.take() {
                     close(out, vertex_base, &o);
                 }
-                sub.lods[l] = Lod { first_index, index_count: out.indices.len() as u32 - first_index, first_meshlet, meshlet_count: out.meshlets.len() as u32 - first_meshlet, error, _pad: [0; 3] };
+                sub.lods[l] = Lod {
+                    first_index,
+                    index_count: out.indices.len() as u32 - first_index,
+                    first_meshlet,
+                    meshlet_count: out.meshlets.len() as u32 - first_meshlet,
+                    error,
+                    _pad: [0; 3],
+                };
             }
             out.submeshes.push(sub);
         }
@@ -674,15 +944,31 @@ fn close(out: &mut CookedMesh, vertex_base: usize, o: &Open) {
         hi = hi.max(pos(i));
     }
     let center = (lo + hi) * 0.5;
-    let radius = (0..o.vertices).map(|i| pos(i).distance_squared(center)).fold(0.0f32, f32::max).sqrt();
+    let radius = (0..o.vertices)
+        .map(|i| pos(i).distance_squared(center))
+        .fold(0.0f32, f32::max)
+        .sqrt();
     let tris = &out.meshlet_triangles[o.triangle_offset as usize..][..o.triangles as usize];
     let normal = |t: u32| {
         let (a, b, c) = (pos(t & 0xff), pos((t >> 8) & 0xff), pos((t >> 16) & 0xff));
         (b - a).cross(c - a).normalize_or_zero()
     };
-    let axis = tris.iter().map(|t| normal(*t)).sum::<Vec3>().normalize_or_zero();
-    let min_dot = tris.iter().map(|t| normal(*t)).filter(|n| *n != Vec3::ZERO).map(|n| n.dot(axis)).fold(1.0f32, f32::min);
-    let cone_cutoff = if axis == Vec3::ZERO || min_dot <= 0.1 { 1.0 } else { (1.0 - min_dot * min_dot).sqrt() };
+    let axis = tris
+        .iter()
+        .map(|t| normal(*t))
+        .sum::<Vec3>()
+        .normalize_or_zero();
+    let min_dot = tris
+        .iter()
+        .map(|t| normal(*t))
+        .filter(|n| *n != Vec3::ZERO)
+        .map(|n| n.dot(axis))
+        .fold(1.0f32, f32::min);
+    let cone_cutoff = if axis == Vec3::ZERO || min_dot <= 0.1 {
+        1.0
+    } else {
+        (1.0 - min_dot * min_dot).sqrt()
+    };
     out.meshlets.push(GpuMeshlet {
         vertex_offset: o.vertex_offset,
         triangle_offset: o.triangle_offset,
@@ -702,7 +988,11 @@ mod tests {
         let c = super::CurveRec::line([0.0, 1.0, 0.0], [10.0, 1.0, 20.0]);
         let (mid, dir) = c.at(0.5);
         assert!(mid.distance(glam::DVec3::new(5.0, 1.0, 10.0)) < 1e-9);
-        assert!(dir.normalize().distance(glam::DVec3::new(10.0, 0.0, 20.0).normalize()) < 1e-9);
+        assert!(
+            dir.normalize()
+                .distance(glam::DVec3::new(10.0, 0.0, 20.0).normalize())
+                < 1e-9
+        );
         assert!(c.at(1.0).0.distance(glam::DVec3::new(10.0, 1.0, 20.0)) < 1e-9);
     }
 
@@ -727,9 +1017,23 @@ mod tests {
 
     /// A 2 m long strip of two quads, 1 m wide, facing up, running toward -Z.
     fn strip() -> SourcePiece {
-        let pos = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [1.0, 0.0, -1.0], [0.0, 0.0, -2.0], [1.0, 0.0, -2.0]];
+        let pos = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, -1.0],
+            [0.0, 0.0, -2.0],
+            [1.0, 0.0, -2.0],
+        ];
         let nrm = vec![[0.0, 1.0, 0.0]; 6];
-        let uv = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [0.0, 2.0], [1.0, 2.0]];
+        let uv = vec![
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+            [1.0, 1.0],
+            [0.0, 2.0],
+            [1.0, 2.0],
+        ];
         SourcePiece::cook(&pos, &nrm, &uv, &[0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4])
     }
 
@@ -751,7 +1055,14 @@ mod tests {
     }
 
     fn straight(len: f64) -> CurveRec {
-        CurveRec { p0: [100.0, 5.0, 0.0], m0: [0.0, 0.0, -len], p1: [100.0, 5.0, -len], m1: [0.0, 0.0, -len], r0: 0.0, r1: 0.0 }
+        CurveRec {
+            p0: [100.0, 5.0, 0.0],
+            m0: [0.0, 0.0, -len],
+            p1: [100.0, 5.0, -len],
+            m1: [0.0, 0.0, -len],
+            r0: 0.0,
+            r1: 0.0,
+        }
     }
 
     /// A piece with colour and a second UV set keeps them through the bend, at
@@ -761,71 +1072,180 @@ mod tests {
     fn colour_and_uv_sets_follow_the_vertices() {
         wts_trace::init("test");
         let plain = Arc::new(strip());
-        let (pos, nrm, uv, idx) = (plain.pos.clone(), plain.nrm.clone(), plain.uv.clone(), [0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4]);
+        let (pos, nrm, uv, idx) = (
+            plain.pos.clone(),
+            plain.nrm.clone(),
+            plain.uv.clone(),
+            [0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4],
+        );
         let colors: Vec<[u8; 4]> = (0..6).map(|i| [i as u8 * 10, 1, 2, 255]).collect();
         let uv1: Vec<[f32; 2]> = (0..6).map(|i| [i as f32, 7.0]).collect();
-        let tinted = Arc::new(SourcePiece::cook_ex(&pos, &nrm, &uv, &idx, PieceExtra { colors: &colors, uv1: &uv1, uv2: &[] }));
+        let tinted = Arc::new(SourcePiece::cook_ex(
+            &pos,
+            &nrm,
+            &uv,
+            &idx,
+            PieceExtra {
+                colors: &colors,
+                uv1: &uv1,
+                uv2: &[],
+            },
+        ));
         assert!(plain.ext.is_empty());
         assert_eq!(tinted.ext.len(), 6);
-        let params = BendParams { kind: KIND_TEMPLATE_RIGHT, copies: 2, z_hi: 0.0, div: 2.0, offset: 3.0, curve: straight(4.0), ..Default::default() };
+        let params = BendParams {
+            kind: KIND_TEMPLATE_RIGHT,
+            copies: 2,
+            z_hi: 0.0,
+            div: 2.0,
+            offset: 3.0,
+            curve: straight(4.0),
+            ..Default::default()
+        };
         let mut b = BentBuilder::default();
         let id = b.add_params(params);
         b.add("/m/a.mat", id, &plain, 0);
         b.add("/m/a.mat", id, &tinted, 1);
         let pieces = [plain.clone(), tinted.clone()];
-        let (mesh, _) = b.finish(DVec3::new(100.0, 5.0, 0.0), &mut |p| pieces.iter().position(|q| Arc::ptr_eq(p, q)).unwrap() as u32);
+        let (mesh, _) = b.finish(DVec3::new(100.0, 5.0, 0.0), &mut |p| {
+            pieces.iter().position(|q| Arc::ptr_eq(p, q)).unwrap() as u32
+        });
         let mut out = CookedMesh::default();
         mesh.expand(&pieces, &mut out);
         // UV set 2 equals set 1 here, so the packed form 2 holds it: 3 words a vertex.
-        assert_eq!((out.vertices.len(), out.extras.len(), &out.extras_subs[..]), (12, 6, &[[2u32, 0]][..]));
+        assert_eq!(
+            (out.vertices.len(), out.extras.len(), &out.extras_subs[..]),
+            (12, 6, &[[2u32, 0]][..])
+        );
         let w: &[u32] = bytemuck::cast_slice(&out.extras);
         for i in 0..6 {
-            assert_eq!((w[3 * i].to_le_bytes(), [f32::from_bits(w[3 * i + 1]), f32::from_bits(w[3 * i + 2])]), ([128; 4], uv[i]));
-            assert_eq!((w[18 + 3 * i].to_le_bytes(), [f32::from_bits(w[18 + 3 * i + 1]), f32::from_bits(w[18 + 3 * i + 2])]), (colors[i], uv1[i]));
+            assert_eq!(
+                (
+                    w[3 * i].to_le_bytes(),
+                    [f32::from_bits(w[3 * i + 1]), f32::from_bits(w[3 * i + 2])]
+                ),
+                ([128; 4], uv[i])
+            );
+            assert_eq!(
+                (
+                    w[18 + 3 * i].to_le_bytes(),
+                    [
+                        f32::from_bits(w[18 + 3 * i + 1]),
+                        f32::from_bits(w[18 + 3 * i + 2])
+                    ]
+                ),
+                (colors[i], uv1[i])
+            );
         }
         // A colour alone takes one word a vertex; a third UV set keeps the full rows.
-        let only = Arc::new(SourcePiece::cook_ex(&pos, &nrm, &uv, &idx, PieceExtra { colors: &colors, uv1: &[], uv2: &[] }));
+        let only = Arc::new(SourcePiece::cook_ex(
+            &pos,
+            &nrm,
+            &uv,
+            &idx,
+            PieceExtra {
+                colors: &colors,
+                uv1: &[],
+                uv2: &[],
+            },
+        ));
         let mut b = BentBuilder::default();
         let id = b.add_params(params);
         b.add("/m/a.mat", id, &only, 0);
         let (mesh, _) = b.finish(DVec3::new(100.0, 5.0, 0.0), &mut |_| 0);
         mesh.expand(&[only], &mut out);
-        assert_eq!((out.extras.len(), &out.extras_subs[..]), (1, &[[1u32, 0]][..]));
-        assert_eq!(bytemuck::cast_slice::<_, u32>(&out.extras)[5].to_le_bytes(), colors[5]);
-        let full = Arc::new(SourcePiece::cook_ex(&pos, &nrm, &uv, &idx, PieceExtra { colors: &colors, uv1: &uv1, uv2: &uv }));
+        assert_eq!(
+            (out.extras.len(), &out.extras_subs[..]),
+            (1, &[[1u32, 0]][..])
+        );
+        assert_eq!(
+            bytemuck::cast_slice::<_, u32>(&out.extras)[5].to_le_bytes(),
+            colors[5]
+        );
+        let full = Arc::new(SourcePiece::cook_ex(
+            &pos,
+            &nrm,
+            &uv,
+            &idx,
+            PieceExtra {
+                colors: &colors,
+                uv1: &uv1,
+                uv2: &uv,
+            },
+        ));
         let mut b = BentBuilder::default();
         let id = b.add_params(params);
         b.add("/m/a.mat", id, &full, 0);
         let (mesh, _) = b.finish(DVec3::new(100.0, 5.0, 0.0), &mut |_| 0);
-        mesh.expand(&[full.clone()], &mut out);
-        assert_eq!((out.extras.len(), &out.extras_subs[..], out.extras[2].uv2), (6, &[[3u32, 0]][..], uv[2]));
+        mesh.expand(std::slice::from_ref(&full), &mut out);
+        assert_eq!(
+            (out.extras.len(), &out.extras_subs[..], out.extras[2].uv2),
+            (6, &[[3u32, 0]][..], uv[2])
+        );
         // Two copies of it share one set of extras: 12 index words (2 rows), then 6 rows.
         let mut b = BentBuilder::default();
         let id = b.add_params(params);
         b.add("/m/a.mat", id, &full, 0);
         b.add("/m/a.mat", id, &full, 1);
         let (mesh, _) = b.finish(DVec3::new(100.0, 5.0, 0.0), &mut |_| 0);
-        mesh.expand(&[full.clone()], &mut out);
-        assert_eq!((out.vertices.len(), out.extras.len(), &out.extras_subs[..]), (12, 8, &[[3 | EXTRAS_INDEXED, 0]][..]));
+        mesh.expand(std::slice::from_ref(&full), &mut out);
+        assert_eq!(
+            (out.vertices.len(), out.extras.len(), &out.extras_subs[..]),
+            (12, 8, &[[3 | EXTRAS_INDEXED, 0]][..])
+        );
         let w: &[u32] = bytemuck::cast_slice(&out.extras);
         assert_eq!((w[0], w[5], w[6], w[11]), (12, 42, 12, 42));
-        assert_eq!((out.extras[2 + 5].color, out.extras[2 + 5].uv1, out.extras[2 + 5].uv2), (colors[5], uv1[5], uv[5]));
+        assert_eq!(
+            (
+                out.extras[2 + 5].color,
+                out.extras[2 + 5].uv1,
+                out.extras[2 + 5].uv2
+            ),
+            (colors[5], uv1[5], uv[5])
+        );
         // A material that does not read UV set 2 gets the piece without it.
         let memo = PieceMemo::default();
         let cut = memo.trimmed_of(&full);
-        assert_eq!((full.ext_rank(), cut.ext_rank(), cut.ext[2].uv2), (3, 2, uv1[2]));
-        assert!(Arc::ptr_eq(&cut, &memo.trimmed_of(&full)) && Arc::ptr_eq(&tinted, &memo.trimmed_of(&tinted)));
+        assert_eq!(
+            (full.ext_rank(), cut.ext_rank(), cut.ext[2].uv2),
+            (3, 2, uv1[2])
+        );
+        assert!(
+            Arc::ptr_eq(&cut, &memo.trimmed_of(&full))
+                && Arc::ptr_eq(&tinted, &memo.trimmed_of(&tinted))
+        );
         // A material that reads no other UV set still gets the vertex colour, one word a vertex.
         let col = memo.plain_of(&full);
-        assert_eq!((col.ext_rank(), col.ext[5].color, col.ext[5].uv1, col.ext[5].uv2), (1, colors[5], uv[5], uv[5]));
-        let grey = Arc::new(SourcePiece::cook_ex(&pos, &nrm, &uv, &idx, PieceExtra { colors: &[], uv1: &uv1, uv2: &[] }));
+        assert_eq!(
+            (
+                col.ext_rank(),
+                col.ext[5].color,
+                col.ext[5].uv1,
+                col.ext[5].uv2
+            ),
+            (1, colors[5], uv[5], uv[5])
+        );
+        let grey = Arc::new(SourcePiece::cook_ex(
+            &pos,
+            &nrm,
+            &uv,
+            &idx,
+            PieceExtra {
+                colors: &[],
+                uv1: &uv1,
+                uv2: &[],
+            },
+        ));
         assert!(!grey.ext.is_empty() && memo.plain_of(&grey).ext.is_empty());
         let mut b = BentBuilder::default();
         let id = b.add_params(params);
         b.add("/m/a.mat", id, &plain, 0);
         let (mesh, _) = b.finish(DVec3::new(100.0, 5.0, 0.0), &mut |_| 0);
         mesh.expand(&[plain], &mut out);
-        assert_eq!((out.vertices.len(), out.extras.len(), out.extras_subs.len()), (6, 0, 0));
+        assert_eq!(
+            (out.vertices.len(), out.extras.len(), out.extras_subs.len()),
+            (6, 0, 0)
+        );
     }
 
     #[test]
@@ -833,7 +1253,15 @@ mod tests {
         wts_trace::init("test");
         let piece = Arc::new(strip());
         assert_eq!((piece.lod_count, piece.meshlets.len()), (1, 1));
-        let params = BendParams { kind: KIND_TEMPLATE_RIGHT, copies: 40, z_hi: 0.0, div: 2.0, offset: 3.0, curve: straight(80.0), ..Default::default() };
+        let params = BendParams {
+            kind: KIND_TEMPLATE_RIGHT,
+            copies: 40,
+            z_hi: 0.0,
+            div: 2.0,
+            offset: 3.0,
+            curve: straight(80.0),
+            ..Default::default()
+        };
         let mut b = BentBuilder::default();
         let id = b.add_params(params);
         for k in 0..40 {
@@ -842,26 +1270,49 @@ mod tests {
         let (mesh, names) = b.finish(DVec3::new(100.0, 5.0, 0.0), &mut |_| 0);
         assert_eq!(names, ["/m/road.mat"]);
         let mut out = CookedMesh::default();
-        mesh.expand(&[piece.clone()], &mut out);
-        assert_eq!((out.vertices.len(), out.indices.len(), out.submeshes.len()), (240, 480, 1));
+        mesh.expand(std::slice::from_ref(&piece), &mut out);
+        assert_eq!(
+            (out.vertices.len(), out.indices.len(), out.submeshes.len()),
+            (240, 480, 1)
+        );
         // The road runs toward -Z, so right is +X: the strip spans x 3..4 and z 0..-80.
-        assert!((out.min[0] - 3.0).abs() < 1e-4 && (out.max[0] - 4.0).abs() < 1e-4, "{:?} {:?}", out.min, out.max);
+        assert!(
+            (out.min[0] - 3.0).abs() < 1e-4 && (out.max[0] - 4.0).abs() < 1e-4,
+            "{:?} {:?}",
+            out.min,
+            out.max
+        );
         assert!((out.min[2] + 80.0).abs() < 1e-3 && out.max[2].abs() < 1e-4);
         // Ten copies fit one meshlet (60 of 64 vertices), so 40 copies make 4.
         assert_eq!(out.meshlets.len(), 4);
         let s = out.submeshes[0];
-        assert_eq!((s.lod_count, s.lods[0].index_count, s.lods[0].meshlet_count, s.vertex_count), (1, 480, 4, 240));
+        assert_eq!(
+            (
+                s.lod_count,
+                s.lods[0].index_count,
+                s.lods[0].meshlet_count,
+                s.vertex_count
+            ),
+            (1, 480, 4, 240)
+        );
         let mut seen = 0;
         for m in &out.meshlets {
             let (nv, nt) = (m.counts & 0xff, m.counts >> 8);
             assert_eq!((nv, nt), (60, 40));
             for t in &out.meshlet_triangles[m.triangle_offset as usize..][..nt as usize] {
-                assert!([t & 0xff, (t >> 8) & 0xff, (t >> 16) & 0xff].iter().all(|v| *v < nv));
+                assert!(
+                    [t & 0xff, (t >> 8) & 0xff, (t >> 16) & 0xff]
+                        .iter()
+                        .all(|v| *v < nv)
+                );
             }
             // A flat strip facing up: a tight cone around +Y, and the sphere holds its vertices.
             assert!(m.cone_axis[1] > 0.99 && m.cone_cutoff < 0.01, "{m:?}");
             for v in &out.meshlet_vertices[m.vertex_offset as usize..][..nv as usize] {
-                assert!(Vec3::from(out.vertices[*v as usize].pos).distance(Vec3::from(m.center)) <= m.radius + 1e-3);
+                assert!(
+                    Vec3::from(out.vertices[*v as usize].pos).distance(Vec3::from(m.center))
+                        <= m.radius + 1e-3
+                );
             }
             seen += nt;
         }
@@ -874,7 +1325,15 @@ mod tests {
 
     #[test]
     fn left_template_is_turned_half_round() {
-        let p = BendParams { kind: KIND_TEMPLATE_LEFT, copies: 1, z_hi: 0.0, div: 2.0, offset: 3.0, curve: straight(2.0), ..Default::default() };
+        let p = BendParams {
+            kind: KIND_TEMPLATE_LEFT,
+            copies: 1,
+            z_hi: 0.0,
+            div: 2.0,
+            offset: 3.0,
+            curve: straight(2.0),
+            ..Default::default()
+        };
         let (w, n) = p.bend(0, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
         // The model's start lies at the curve's end, 4 m left of it.
         assert!((w - DVec3::new(96.0, 5.0, -2.0)).length() < 1e-9, "{w:?}");
