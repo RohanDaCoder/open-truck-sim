@@ -12,7 +12,23 @@ use super::Assets;
 use super::screen::{Fit, Locale, Screen, Templates};
 
 /// The popup's rows, top to bottom: id, locale key. Ids are ours (the script has no rows).
-pub const ROWS: [(i32, &str); 5] = [(9001, "drive"), (9002, "overlay_map_job_list"), (9003, "options"), (9004, "profile_sel_link"), (9005, "quit_game")];
+pub const ROWS: [(i32, &str, Row); 5] = [
+    (9001, "drive", Row::Resume),
+    (9002, "overlay_map_job_list", Row::JobList),
+    (9003, "options", Row::Options),
+    (9004, "profile_sel_link", Row::TitleScreen),
+    (9005, "quit_game", Row::Quit),
+];
+
+/// What a popup row does. `controls::row_act` maps rows through this table, so the drawn list and the actions cannot drift apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    Resume,
+    JobList,
+    Options,
+    TitleScreen,
+    Quit,
+}
 /// The look of a popup row: the main menu's own item look (the popup's look is in stock's code).
 const ROW_LOOK: &str = "btn.main.menu.item.launcher";
 const ROW_LEFT: f32 = 17.0;
@@ -34,7 +50,7 @@ impl Pause {
         let mut screen = Screen::load(vfs, "/ui/desktop_top_bar.sii", &mut assets, &locale, &templates, o, r)?;
         let popup = Screen::load(vfs, "/ui/desktop_burger_menu.sii", &mut assets, &locale, &templates, o, r)?;
         screen.items.extend(popup.items);
-        for (n, (id, key)) in ROWS.iter().enumerate() {
+        for (n, (id, key, _)) in ROWS.iter().enumerate() {
             let top = ROW_TOP - n as f32 * ROW_STEP;
             screen.add_button(vfs, &mut assets, &locale, &templates, o, r, *id, ROW_LOOK, locale.get(key).unwrap_or(key), [ROW_LEFT, ROW_RIGHT, top, top - ROW_HEIGHT], 40);
         }

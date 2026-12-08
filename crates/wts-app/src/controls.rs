@@ -150,7 +150,7 @@ pub fn act(code: KeyCode) -> Option<Act> {
 
 // ---- pause menu (Esc) -----------------------------------------------------------
 
-const MENU: [&str; 5] = ["Resume", "Job list", "Options", "Title Screen", "Quit"];
+const MENU: [&str; crate::ui::menu_pause::ROWS.len()] =["Resume", "Job list", "Options", "Title Screen", "Quit"];
 
 /// A key press. Esc opens the pause menu (stock: Esc is the menu); while it is up the keys are
 /// the menu's: Up/Down or W/S move, Enter or Space takes the row, Esc resumes. Otherwise the
@@ -176,13 +176,28 @@ pub fn key(code: KeyCode) -> Option<Act> {
     None
 }
 
+use crate::ui::menu_pause::Row;
+
 fn take_row(s: &mut State) -> Option<Act> {
     let row = s.menu_row;
-    set_paused(s, false);
-    match row {
-        1 => Some(Act::JobList),
-        2 => Some(Act::Quit),
-        _ => None,
+    let act = row_act(row);
+    // Rows with no screen yet leave the menu up; every other row closes it.
+    if !matches!(crate::ui::menu_pause::ROWS.get(row).map(|r| r.2), Some(Row::Options | Row::TitleScreen)) {
+        set_paused(s, false);
+    }
+    act
+}
+
+/// The action of a pause row, from `ui::menu_pause::ROWS`: the table the stock popup draws.
+fn row_act(row: usize) -> Option<Act> {
+    match crate::ui::menu_pause::ROWS.get(row)?.2 {
+        Row::Resume => None,
+        Row::JobList => Some(Act::JobList),
+        Row::Quit => Some(Act::Quit),
+        Row::Options | Row::TitleScreen => {
+            println!("controls: that menu screen is not built yet");
+            None
+        }
     }
 }
 
@@ -645,6 +660,15 @@ pub fn observe(time_s: f64, c: &Controls, gear: i32, state_now: [bool; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_pause_row_maps_to_its_own_action() {
+        let want = [None, Some(Act::JobList), None, None, Some(Act::Quit)];
+        assert_eq!(crate::ui::menu_pause::ROWS.len(), want.len());
+        for (i, w) in want.iter().enumerate() {
+            assert_eq!(row_act(i), *w, "row {i}");
+        }
+    }
 
     struct Fake(Vec<(&'static str, f32)>);
 

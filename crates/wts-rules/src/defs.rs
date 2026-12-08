@@ -70,6 +70,8 @@ pub struct EconomyRules {
     pub tow_fuel_ratio: f32,
     /// `refuel_fuel`: liters an emergency refuel gives.
     pub refuel_fuel: f32,
+    /// `refuel_fuel_small` (tanks under 100 l): stock leaves it out, the compiled default is 10 l (spec 1.7).
+    pub refuel_fuel_small: f32,
     pub refuel_price_base: f32,
     pub refuel_price_factor: f32,
     pub refuel_time_base: f32,
@@ -193,6 +195,7 @@ impl RulesDefs {
                 tow_time_factor: r.f("tow_time_factor"),
                 tow_fuel_ratio: r.f("tow_fuel_ratio"),
                 refuel_fuel: r.f("refuel_fuel"),
+                refuel_fuel_small: r.unit.and_then(|u| u.get("refuel_fuel_small")).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(10.0),
                 refuel_price_base: r.f("refuel_price_base"),
                 refuel_price_factor: r.f("refuel_price_factor"),
                 refuel_time_base: r.f("refuel_time_base"),

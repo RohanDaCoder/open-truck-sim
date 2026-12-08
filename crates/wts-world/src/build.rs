@@ -1068,6 +1068,9 @@ pub(crate) struct ModelWant {
     pub(crate) tints: Vec<(String, [u8; 3])>,
     /// Material numbers (in the look) that are not drawn: stand-in pieces built as ground (standin.rs).
     pub(crate) hide: Vec<u32>,
+    /// A free rigid body (its unit sets `dynamic: true` with a `mass`): stock knocks it aside when hit, so the
+    /// truck gets no fixed shape for it (spec world-content-2 sections 12.2 and 22.3).
+    pub(crate) free: bool,
     pub(crate) instance: Instance,
 }
 
@@ -1178,6 +1181,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                             n => defs.model_colors(&token, n as usize - 1),
                         },
                         hide,
+                        free: false,
                         instance: Instance { position: node_position(node), basis: inst },
                     });
                 }
@@ -1284,6 +1288,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 parts: p.head.additional_parts.iter().map(|t| t.0).collect(),
                 tints: Vec::new(),
                 hide,
+                free: false,
                 instance: Instance { position: at.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) },
             });
             stats.prefabs += 1;
@@ -1307,7 +1312,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                         variant: 0,
                         parts: Vec::new(),
                         tints: Vec::new(),
-                        hide: Vec::new(),
+                        hide: Vec::new(), free: false,
                         instance: Instance { position: (at + rot * DVec3::from(Vec3::from(s.position).as_dvec3())).to_array(), basis: basis((rot * dquat(s.rotation)).as_quat(), Vec3::ONE) },
                     });
                     stats.semaphores += 1;
@@ -1331,7 +1336,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 variant: 0,
                 parts: Vec::new(),
                 tints: Vec::new(),
-                hide: Vec::new(),
+                hide: Vec::new(), free: false,
                 instance: Instance { position: v.position, basis: basis(rot, Vec3::splat(v.scale)) },
             });
             stats.vegetation += 1;

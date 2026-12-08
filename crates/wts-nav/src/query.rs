@@ -57,6 +57,15 @@ pub struct RouteScratch {
     visits: Vec<Visit>,
     run: u32,
     heap: BinaryHeap<Reverse<u64>>,
+    /// Plan through hidden and secret items too (job offers need a road distance, not the GPS rule).
+    allow_hidden: bool,
+}
+
+impl RouteScratch {
+    /// Working memory for a search that may also use hidden and secret items.
+    pub fn allowing_hidden() -> Self {
+        Self { allow_hidden: true, ..Self::default() }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -268,9 +277,12 @@ impl Graph {
             scratch.run = 1;
         }
         let run = scratch.run;
+        let allow_hidden = scratch.allow_hidden;
         let visits = &mut scratch.visits;
         let heap = &mut scratch.heap;
         heap.clear();
+        // Spec world-content-2.md section 22.1: the planner never enters a hidden or secret item (offers set allow_hidden).
+        let hidden = |t: u32| self.edges[t as usize].flags & crate::eflag::HIDDEN != 0 && t != to.edge && !allow_hidden;
         // The lanes the start reaches by lane changes alone: (edge, cost at its start, index of the lane changed from).
         let mut beside = [(NONE, 0.0f32, NONE); BESIDE];
         beside[0] = (from.edge, -from.s, NONE);
@@ -280,7 +292,7 @@ impl Graph {
             let (e, cost, _) = beside[i];
             for &v in self.successors(e) {
                 let t = link::edge(v);
-                if link::kind(v) != link::CONTINUE && beside_len < BESIDE && !beside[..beside_len].iter().any(|b| b.0 == t) {
+                if link::kind(v) != link::CONTINUE && beside_len < BESIDE && !hidden(t) && !beside[..beside_len].iter().any(|b| b.0 == t) {
                     beside[beside_len] = (t, cost + LANE_CHANGE_COST, i as u32);
                     beside_len += 1;
                 }
@@ -301,6 +313,9 @@ impl Graph {
         let estimate = |e: u32| if landmarks { bound(&self.alt, e as usize, &goal_row) } else { self.start_distance(e, goal) };
         let relax = |visits: &mut [Visit], heap: &mut BinaryHeap<Reverse<u64>>, t: u32, ng: f32, parent: u32| {
             let ti = t as usize;
+            if hidden(t) {
+                return;
+            }
             let seen = visits[ti].state >> 1 == run;
             if seen && (visits[ti].state & 1 == 1 || visits[ti].cost <= ng) {
                 return;

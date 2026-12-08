@@ -158,10 +158,17 @@ fn is_collision_part(name: u64) -> bool {
 /// parts by index: a model with variants can carry one `coll` part per variant (a gate shut and
 /// swung either way, `tx_gate_metal_05`), and only the drawn variant's parts stand.
 pub fn collision_mesh(pmg: &[u8], keep: &dyn Fn(usize) -> bool) -> Result<(Vec<[f32; 3]>, Vec<[u32; 3]>)> {
+    collision_mesh_materials(pmg, keep).map(|(p, t, _)| (p, t))
+}
+
+/// [`collision_mesh`] with each triangle's material: its piece's index into the `.pmd` material list, which
+/// gives the piece's substance (spec item-collision-and-curves section 10).
+#[allow(clippy::type_complexity)]
+pub fn collision_mesh_materials(pmg: &[u8], keep: &dyn Fn(usize) -> bool) -> Result<(Vec<[f32; 3]>, Vec<[u32; 3]>, Vec<u32>)> {
     ensure!(u32_at(pmg, 0)? == PMG_MAGIC, "not a 0x15 pmg");
     let (piece_count, part_count) = (u32_at(pmg, 4)? as usize, u32_at(pmg, 8)? as usize);
     let (part_off, piece_off) = (u32_at(pmg, 0x4c)? as usize, u32_at(pmg, 0x54)? as usize);
-    let (mut points, mut tris) = (Vec::new(), Vec::new());
+    let (mut points, mut tris, mut mats) = (Vec::new(), Vec::new(), Vec::new());
     for i in 0..part_count {
         let p = part_off + i * PMG_PART;
         if !keep(i) || !crate::token_text(u64_at(pmg, p)?).starts_with("coll") {
@@ -182,10 +189,12 @@ pub fn collision_mesh(pmg: &[u8], keep: &dyn Fn(usize) -> bool) -> Result<(Vec<[
             }
             ensure!(index_at + 2 * index_count <= pmg.len(), "piece {k} indices out of range");
             let ix: Vec<u32> = pmg[index_at..index_at + 2 * index_count].chunks_exact(2).map(|b| u32::from(u16::from_le_bytes([b[0], b[1]]))).collect();
+            let before = tris.len();
             tris.extend(ix.chunks_exact(3).filter(|t| t.iter().all(|&i| (i as usize) < vertex_count)).map(|t| [t[0] + base, t[1] + base, t[2] + base]));
+            mats.resize(tris.len() - before + mats.len(), u32_at(pmg, q + 16)?);
         }
     }
-    Ok((points, tris))
+    Ok((points, tris, mats))
 }
 
 const PMG_MAGIC: u32 = u32::from_le_bytes([0x15, b'g', b'm', b'P']);
