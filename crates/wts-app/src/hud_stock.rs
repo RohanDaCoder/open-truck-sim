@@ -71,20 +71,23 @@ pub fn weight_mode(metric: bool) -> u8 {
 }
 
 /// 2.3: the job card's mass. Truncated, never rounded; m <= 0 writes nothing.
-/// The number is written without grouping and the unit follows with one space: both are open (re-questions.md).
+/// The spec leaves the number's text open (`%s`); a stock still on a job (run/hud-stock/pics/stock-right.png, 18 582 kg)
+/// reads "40,966 lb": grouped by thousands, one space before the unit. Asked in re-questions.md.
 pub fn write_mass<W: Write>(out: &mut W, kg: f32, mode: u8) {
     if kg <= 0.0 {
         return;
     }
-    let lb = (f64::from(kg) * 2.204_622_5) as u64;
-    let tons = |per_kg: f64| (f64::from(kg) * per_kg) as u64;
-    let _ = match mode {
-        0 if kg < 1000.0 => write!(out, "{} kg", kg as u64),
-        0 => write!(out, "{} t", tons(0.001)),
-        1 if tons(9.842_064e-4) >= 1 => write!(out, "{} t", tons(9.842_064e-4)),
-        2 if tons(1.102_311_3e-3) >= 1 => write!(out, "{} t", tons(1.102_311_3e-3)),
-        _ => write!(out, "{lb} lb"),
+    let lb = (f64::from(kg) * 2.204_622_5) as i64;
+    let tons = |per_kg: f64| (f64::from(kg) * per_kg) as i64;
+    let (n, unit) = match mode {
+        0 if kg < 1000.0 => (kg as i64, "kg"),
+        0 => (tons(0.001), "t"),
+        1 if tons(9.842_064e-4) >= 1 => (tons(9.842_064e-4), "t"),
+        2 if tons(1.102_311_3e-3) >= 1 => (tons(1.102_311_3e-3), "t"),
+        _ => (lb, "lb"),
     };
+    crate::ui::status::amount(out, n, "");
+    let _ = write!(out, " {unit}");
 }
 
 /// 2.3 and 2.4: "H h M min" (hours unpadded, minutes not zero padded); at 59 minutes or fewer only the minutes.
@@ -398,12 +401,13 @@ mod tests {
 
     #[test]
     fn mass_is_truncated_per_weight_mode() {
-        assert_eq!(text(|b| write_mass(b, 18_143.7, 3)), "40000 lb");
+        assert_eq!(text(|b| write_mass(b, 18_143.7, 3)), "40,000 lb");
         assert_eq!(text(|b| write_mass(b, 999.9, 0)), "999 kg");
         assert_eq!(text(|b| write_mass(b, 18_999.0, 0)), "18 t");
-        assert_eq!(text(|b| write_mass(b, 500.0, 1)), "1102 lb");
+        assert_eq!(text(|b| write_mass(b, 500.0, 1)), "1,102 lb");
         assert_eq!(text(|b| write_mass(b, 2_100.0, 1)), "2 t");
         assert_eq!(text(|b| write_mass(b, 0.0, 3)), "");
+        assert_eq!(text(|b| write_mass(b, 18_582.0, 3)), "40,966 lb"); // the stock still
     }
 
     #[test]
