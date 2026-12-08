@@ -876,6 +876,43 @@ impl GameSave {
         Ok(())
     }
 
+    /// Loading at the pickup finished (save-job-take.md 14.2): game time moves on by `load_minutes`
+    /// (L of 12.4 for a key or autopark load, 0 for dynamic loading) with the player's driving and break
+    /// timers left alone, then the 12.5 finish ([`Self::load_own_trailer`]). `autopark` marks the job
+    /// `autoload_used`. Dynamic loading's player flag (14.3) is cleared. The caller writes the second
+    /// `autosave_job` after this, so it carries the time after the skip.
+    pub fn finish_pickup(&mut self, loads: &[(f32, Option<TextUnit>)], load_minutes: u32, autopark: bool) -> Result<(), Error> {
+        let player = self.first("player")?;
+        let job = self.id(player, "current_job")?.ok_or_else(|| Error::Take("no job to load".into()))?;
+        if autopark {
+            let jb = self.block_of(&job)?;
+            if self.has(jb, "autoload_used") {
+                self.set(jb, "autoload_used", Value::Bool(1))?;
+            }
+        }
+        self.set_dynamic_loading(false)?;
+        if load_minutes > 0 {
+            let now = self.game_time()?;
+            self.set_game_time(now + load_minutes)?;
+        }
+        self.load_own_trailer(loads)
+    }
+
+    /// Player `flags` bit 0x800000: set while dynamic loading runs (save-job-take.md 14.3).
+    pub fn set_dynamic_loading(&mut self, on: bool) -> Result<(), Error> {
+        let player = self.first("player")?;
+        if !self.has(player, "flags") {
+            return Ok(());
+        }
+        let old = self.int(player, "flags")?;
+        let f = if on { old | 0x80_0000 } else { old & !0x80_0000 };
+        if f != old {
+            let nv = super::like(self.get(player, "flags")?, f).ok_or(Error::Type("player".into(), "flags"))?;
+            self.set(player, "flags", nv)?;
+        }
+        Ok(())
+    }
+
     /// A save unit of `u`'s kind with id `id`; names in `map` (the group's `.local` names) become
     /// the new ids.
     fn make_unit(&self, u: &TextUnit, map: &HashMap<String, Id>, id: Id, new_structs: &mut Vec<Struct>) -> Result<Unit, Error> {
@@ -925,5 +962,44 @@ impl GameSave {
             })
             .collect::<Result<Vec<_>, Error>>()?;
         Ok(Unit { struct_id: sid, id, values })
+    }
+}
+
+/// The parked test of save-job-take.md 14.1 step 2: the last trailer's test point within 1.2 m of
+/// the loading spot across the ground (x, z), and its forward axis (local -z) within 10 degrees of
+/// the spot's. `point` is the trailer origin moved along its local z by the trailer's length offset
+/// (which trailer field gives it is open, 14.6); rotations are the save's (w, x, y, z).
+pub fn parked_at(point: [f64; 3], rot: [f32; 4], spot: &Placement) -> bool {
+    let (dx, dz) = (point[0] - spot.pos[0], point[2] - spot.pos[2]);
+    dx * dx + dz * dz < 1.44 && dot(forward(rot), forward(spot.rot)) >= 0.984_807_7
+}
+
+/// The local -z axis of a (w, x, y, z) rotation.
+fn forward([w, x, y, z]: [f32; 4]) -> [f32; 3] {
+    [-(2.0 * (x * z + w * y)), -(2.0 * (y * z - w * x)), -(1.0 - 2.0 * (x * x + y * y))]
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+#[cfg(test)]
+mod pickup_tests {
+    use super::*;
+
+    /// 14.1 step 2: 1.2 m across the ground (height ignored), 10 degrees of heading, reversed fails.
+    #[test]
+    fn parked_test_follows_the_tolerances() {
+        let spot = Placement { pos: [100.0, 5.0, 200.0], rot: [1.0, 0.0, 0.0, 0.0] };
+        let id = [1.0, 0.0, 0.0, 0.0];
+        assert!(parked_at([101.1, 9.0, 200.0], id, &spot));
+        assert!(!parked_at([101.0, 5.0, 200.7], id, &spot));
+        let yaw = |deg: f32| {
+            let h = deg.to_radians() / 2.0;
+            [h.cos(), 0.0, h.sin(), 0.0]
+        };
+        assert!(parked_at([100.0, 5.0, 200.0], yaw(9.5), &spot));
+        assert!(!parked_at([100.0, 5.0, 200.0], yaw(10.5), &spot));
+        assert!(!parked_at([100.0, 5.0, 200.0], yaw(180.0), &spot));
     }
 }
