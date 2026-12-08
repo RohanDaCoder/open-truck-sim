@@ -209,6 +209,64 @@ impl QuadWord {
     }
 }
 
+/// What one stored cell draws with: the material key and the vertex colour of its corners V0..V3.
+///
+/// Key: A's `.mat` when no corner takes B or A = B, B's when all four do, else the generated two-layer pair
+/// `A+B` (`wts_render::scene::ground_pair`), per format-unknowns answers (b). Vertex colour: rgb = the corner's
+/// palette colour, linear, at half scale (the shader doubles it: a stored 0.5 is no tint, as for every mesh
+/// colour); alpha 255 where the corner takes B, else 0 ([inferred] direction, checked against a stock still).
+/// Palette entries are red-low (see [`keyed`]); a missing entry is white. `mats` are plain `.mat` paths.
+pub fn cell_paint(q: u32, per_corner: bool, mats: &[String], colors: &[u32]) -> (String, [[u8; 4]; 4]) {
+    let w = QuadWord(q);
+    let mat = |i: usize| mats.get(i).or(mats.first()).cloned().unwrap_or_default();
+    let b = w.takes_b(per_corner);
+    let key = if w.a() == w.b() || b.iter().all(|&x| !x) {
+        mat(w.a())
+    } else if b.iter().all(|&x| x) {
+        mat(w.b())
+    } else {
+        format!("{}+{}", mat(w.a()), mat(w.b()))
+    };
+    let lin = |v: u32| {
+        let x = f64::from(v & 0xff) / 255.0;
+        let l = if x < 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) };
+        (l * 128.0 + 0.5).floor() as u8
+    };
+    let cols = w.colors();
+    let col = std::array::from_fn(|k| {
+        let c = colors.get(cols[k]).copied().unwrap_or(0x00ff_ffff);
+        [lin(c), lin(c >> 8), lin(c >> 16), if b[k] { 255 } else { 0 }]
+    });
+    (key, col)
+}
+
+/// [`cell_paint`] for cell (`r`, `c`) of a drawn `along` x `across` grid laid over a stored `qy` x `qx` grid of quad
+/// words (`words`, one per stored cell, row-major). The drawn cell takes its stored cell's key (the cell its first
+/// corner falls in, as before); each drawn corner's colour is the stored cell's four corners interpolated at its
+/// place in that cell, so the alpha ramps exactly as over the stored cell when the two grids match.
+/// Corners come back in the strip builders' order: `[(0, 0), (0, 1), (1, 0), (1, 1)]` as (row, column) steps.
+/// `None` when the stored grid has no size or too few words.
+#[allow(clippy::too_many_arguments)]
+pub fn drawn_cell_paint(words: &[u32], qx: usize, qy: usize, along: usize, across: usize, r: usize, c: usize, per_corner: bool, mats: &[String], colors: &[u32]) -> Option<(String, [[u8; 4]; 4])> {
+    if qx == 0 || qy == 0 || along == 0 || across == 0 || words.len() < qx * qy {
+        return None;
+    }
+    let (qr, qc) = ((r * qy / along).min(qy - 1), (c * qx / across).min(qx - 1));
+    let (key, col) = cell_paint(words[qr * qx + qc], per_corner, mats, colors);
+    let out = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc): (usize, usize)| {
+        let fv = (((r + dr) * qy) as f64 / along as f64 - qr as f64).clamp(0.0, 1.0);
+        let fu = (((c + dc) * qx) as f64 / across as f64 - qc as f64).clamp(0.0, 1.0);
+        let at = |vr: usize, vc: usize| col[QuadWord::corner(vr, vc)].map(f64::from);
+        let (v0, v1, v2, v3) = (at(0, 0), at(1, 0), at(0, 1), at(1, 1));
+        std::array::from_fn(|k| {
+            let near = v0[k] + (v2[k] - v0[k]) * fu;
+            let far = v1[k] + (v3[k] - v1[k]) * fu;
+            (near + (far - near) * fv).round() as u8
+        })
+    });
+    Some((key, out))
+}
+
 /// Terrain item flag bit 18 (wiki "smooth detail vegetation"): the item's quads use per-corner
 /// mode ([`QuadWord::takes_b`]). Prefab ground always does. Roads test the same bit on the
 /// road item flags [code]; the wiki names that bit "invert railing", so road use is still open.
@@ -375,6 +433,40 @@ mod tests {
         assert_eq!([(0, 0), (1, 0), (0, 1), (1, 1)].map(|(r, c)| QuadWord::corner(r, c)), [0, 1, 2, 3]);
         // V1 bit 11 and V2 bit 8.
         assert_eq!(QuadWord(0x900).takes_b(true), [false, true, true, false]);
+    }
+
+    #[test]
+    fn cell_paint_keys_and_corner_colours() {
+        let mats = vec!["/m/a.mat".to_string(), "/m/b.mat".to_string()];
+        // Palette: 0 white, 1 the Barstow pink (red-low 0x00cacaec).
+        let pal = [0x00ff_ffff, 0x00ca_caec];
+        // A = 0, B = 1, V0 and V3 flagged, V1's colour 1.
+        let q = 0x0010_0000 | 0x600 | 0x10;
+        let (key, col) = cell_paint(q, true, &mats, &pal);
+        assert_eq!(key, "/m/a.mat+/m/b.mat");
+        assert_eq!(col.map(|c| c[3]), [255, 0, 0, 255]);
+        assert_eq!(col[0][..3], [128, 128, 128]);
+        assert!(col[1][0] > col[1][1] && col[1][1] == col[1][2], "{:?}", col[1]);
+        // Mode off: one flag gives all four corners B, so the cell is plain B.
+        let (key, col) = cell_paint(0x210, false, &mats, &pal);
+        assert_eq!((key.as_str(), col.map(|c| c[3])), ("/m/b.mat", [255; 4]));
+        // No flags, or A = B: plain A.
+        assert_eq!(cell_paint(0x10, true, &mats, &pal).0, "/m/a.mat");
+        assert_eq!(cell_paint(0xf00, true, &mats, &pal).0, "/m/a.mat");
+    }
+
+    #[test]
+    fn a_finer_drawn_grid_ramps_the_alpha_across_its_stored_cell() {
+        let mats = vec!["/m/a.mat".to_string(), "/m/b.mat".to_string()];
+        // One stored cell, A = 0, B = 1, the far row (V1 bit 11, V3 bit 10) takes B.
+        let words = [0xc10];
+        // Same grid: the corners as stored, in strip order (0,0), (0,1), (1,0), (1,1).
+        let (key, col) = drawn_cell_paint(&words, 1, 1, 1, 1, 0, 0, true, &mats, &[]).unwrap();
+        assert_eq!((key.as_str(), col.map(|c| c[3])), ("/m/a.mat+/m/b.mat", [0, 0, 255, 255]));
+        // Drawn twice as fine along: the second drawn row runs from half to full B.
+        let (_, col) = drawn_cell_paint(&words, 1, 1, 2, 1, 1, 0, true, &mats, &[]).unwrap();
+        assert_eq!(col.map(|c| c[3]), [128, 128, 255, 255]);
+        assert!(drawn_cell_paint(&words, 2, 1, 1, 1, 0, 0, true, &mats, &[]).is_none());
     }
 
     use wts_formats::sii;
