@@ -288,3 +288,35 @@ fn delivered_quick_job_hands_the_trailer_over_and_clears_the_job() {
     assert_eq!(Document::parse(&g.doc.to_bytes()).unwrap().to_bytes(), g.doc.to_bytes());
     assert!(!g.finish_delivered_job(false).unwrap());
 }
+
+#[test]
+fn delivery_log_entries_append_and_define_their_structure() {
+    use wts_save::game::LogEntry;
+    let s = |id: u32, name: &str, fields: Vec<Field>| Block::Struct(Struct { id, name: name.into(), fields });
+    let u = |sid: u32, id: Id, values: Vec<Value>| Block::Unit(Unit { struct_id: sid, id, values });
+    let doc = Document {
+        version: 3,
+        blocks: vec![
+            s(1, "economy", vec![f(0x27, "game_time")]),
+            s(2, "delivery_log", vec![f(0x27, "version"), f(0x3a, "entries"), f(0x27, "cached_jobs_count")]),
+            u(1, Id::Nameless(0x20), vec![Value::U32(900)]),
+            u(2, Id::Nameless(0x30), vec![Value::U32(1), Value::IdArr(vec![]), Value::U32(0)]),
+        ],
+        trailer: vec![],
+    };
+    let mut g = GameSave::new(doc);
+    let quick = LogEntry(vec!["1".to_string(); 24]);
+    assert!(g.add_delivery_log_entry(quick.0.clone(), true).unwrap());
+    assert!(g.add_delivery_log_entry(LogEntry::free_roam(900, 80, 161).0, false).unwrap());
+    let back = GameSave::new(Document::parse(&g.doc.to_bytes()).unwrap());
+    let log = back.first("delivery_log").unwrap();
+    let Value::IdArr(e) = back.get(log, "entries").unwrap() else { panic!() };
+    assert_eq!(e.len(), 2);
+    assert_eq!(back.get(log, "cached_jobs_count").unwrap(), &Value::U32(1));
+    let entries = back.all("delivery_log_entry");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(back.get(entries[0], "params").unwrap(), &Value::StrArr(quick.0));
+    let Value::StrArr(p) = back.get(entries[1], "params").unwrap() else { panic!() };
+    assert_eq!((p[0].as_str(), p[4].as_str(), p[6].as_str(), p[18].as_str(), p[22].as_str()), ("900", "80", "161", "freerm", "-1.000"));
+    assert_eq!(back.doc.structs().filter(|s| s.name == "delivery_log_entry").count(), 1);
+}
