@@ -1,8 +1,12 @@
 //! `Streamer::update` must not allocate, with the planned route and the
-//! adaptive budget both on. A counting allocator checks it.
+//! adaptive budget both on. A counting allocator checks it, counting only
+//! the test thread: the Tracy client's profiler thread (started by
+//! `wts_trace::init`) allocates whenever it wants, and a global count would
+//! fail the test by timing luck alone.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use glam::DVec3;
 use wts_stream::{
@@ -11,13 +15,16 @@ use wts_stream::{
 };
 
 struct Counting;
-static ARMED: AtomicBool = AtomicBool::new(false);
 static ALLOCS: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    static COUNT_THIS_THREAD: Cell<bool> = const { Cell::new(false) };
+}
 
-// SAFETY: forwards to the system allocator unchanged; only counts.
+// SAFETY: forwards to the system allocator unchanged; only counts, and only
+// on the thread that set the flag (the one whose update is under test).
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if ARMED.load(Ordering::Relaxed) {
+        if COUNT_THIS_THREAD.try_with(Cell::get).unwrap_or(false) {
             ALLOCS.fetch_add(1, Ordering::Relaxed);
         }
         // SAFETY: the caller's contract is passed on.
@@ -28,7 +35,7 @@ unsafe impl GlobalAlloc for Counting {
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if ARMED.load(Ordering::Relaxed) {
+        if COUNT_THIS_THREAD.try_with(Cell::get).unwrap_or(false) {
             ALLOCS.fetch_add(1, Ordering::Relaxed);
         }
         // SAFETY: the caller's contract is passed on.
@@ -63,7 +70,7 @@ fn update_does_not_allocate_with_route_and_adaptive_budget() {
     let mut cam = WorldPos::new(8000.0, 3.0, 30_000.0);
     // One frame first: the trace zone registers itself on its first use.
     st.update(cam, DVec3::ZERO, dt, &mut l);
-    ARMED.store(true, Ordering::Relaxed);
+    COUNT_THIS_THREAD.with(|c| c.set(true));
     for frame in 0..40_000u32 {
         let detour = (9000..15_000).contains(&frame);
         let v = if cam.0.x < 60_000.0 {
@@ -84,7 +91,7 @@ fn update_does_not_allocate_with_route_and_adaptive_budget() {
         }
         st.update(shown, v, dt, &mut l);
     }
-    ARMED.store(false, Ordering::Relaxed);
+    COUNT_THIS_THREAD.with(|c| c.set(false));
     let stats = *st.stats();
     assert!(
         stats.route_frames > 20_000 && stats.route_leaves >= 1 && stats.route_joins >= 2,
