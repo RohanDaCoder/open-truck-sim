@@ -140,6 +140,15 @@ impl Templates {
                 }
             }
         }
+        // The profile card's "incompatible profile" line is only for a profile the game cannot read; the look has no
+        // condition for it, so it is cut here.
+        if let Some(b) = buttons.get_mut("btn.widget.profile.launcher") {
+            for l in [&mut b.n, &mut b.s, &mut b.s2, &mut b.p, &mut b.d] {
+                if let Some(i) = l.find("<offset vshift=93>") {
+                    l.truncate(i);
+                }
+            }
+        }
         Templates { buttons }
     }
 }
@@ -265,6 +274,21 @@ impl Screen {
         Ok(Screen { items })
     }
 
+    /// Replaces the values of a card button (`|` values written into its look: the title, picture and so on).
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_card(&mut self, vfs: &Vfs, assets: &mut Assets, locale: &Locale, templates: &Templates, o: &mut Overlay, r: &mut Renderer, id: i32, template: &str, value: &str) {
+        let base = templates.buttons.get(template).cloned().unwrap_or_default();
+        let Some(item) = self.items.iter_mut().find(|i| i.id == id && id != 0) else { return };
+        let width = item.coords[1] - item.coords[0];
+        let args: Vec<String> = locale.expand(value).split('|').map(str::to_string).collect();
+        let mut fill = |m: &str| {
+            let t = fill_args(vfs, assets, o, r, &locale.expand(m), &args, width);
+            assets.compile(vfs, o, r, &t)
+        };
+        let looks = [fill(&base.n), fill(&base.s), fill(&base.p), fill(&base.d)];
+        item.kind = Kind::Button { looks, values: [String::new(), String::new()] };
+    }
+
     /// Adds a button the script does not have (a row the game's code makes), drawn with the look template `template`.
     #[allow(clippy::too_many_arguments)]
     pub fn add_button(&mut self, vfs: &Vfs, assets: &mut Assets, locale: &Locale, templates: &Templates, o: &mut Overlay, r: &mut Renderer, id: i32, template: &str, value: &str, coords: [f32; 4], layer: i32) {
@@ -281,7 +305,10 @@ impl Screen {
     /// Adds a text the script does not have, drawn with the text template `template`; `args` are its `|` values.
     #[allow(clippy::too_many_arguments)]
     pub fn add_text(&mut self, vfs: &Vfs, assets: &mut Assets, locale: &Locale, o: &mut Overlay, r: &mut Renderer, id: i32, template: &str, args: &[&str], coords: [f32; 4], layer: i32) {
-        let Some(t) = assets.template(template).map(str::to_string) else { return };
+        let Some(t) = assets.template(template).map(str::to_string) else {
+            eprintln!("ots ui: no text template {template}: item {id} is not drawn");
+            return;
+        };
         let t = t.trim_start_matches(|c: char| c == '"' || c.is_whitespace()).to_string();
         let t = locale.expand(&t);
         let markup = assets.compile(vfs, o, r, &t);
