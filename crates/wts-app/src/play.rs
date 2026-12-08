@@ -1202,6 +1202,29 @@ fn road_pose(graph: &Graph, p: [f64; 3], what: &str) -> Option<([f64; 3], [f64; 
     pose_at(graph, hit)
 }
 
+/// Where to stand when neither a lane of the drivable network nor any road
+/// is near `p` (a city whose streets are all prefab curves, so its position
+/// has no road item lane near it): the lane a road vehicle can drive nearest
+/// the nearest fuel station — the station's own curve, as a rule — and the
+/// driving direction on it. `what` names the location in the note the start
+/// prints; the distance returned is from `p` to that lane.
+fn station_pose(
+    graph: &Graph,
+    stations: &[[f64; 3]],
+    p: [f64; 3],
+    what: &str,
+) -> Option<([f64; 3], [f64; 2], f32)> {
+    let i = start::nearest_station(stations, p)?;
+    let station = stations[i];
+    let hit = graph.nearest_road_or_curve(station, 1.0)?;
+    println!(
+        "ots play: no lane of the drivable network or road near {what}; the truck starts at the nearest fuel station, {} m away",
+        (station[0] - p[0]).hypot(station[2] - p[2]).round()
+    );
+    let (q, h, _) = pose_at(graph, hit)?;
+    Some((q, h, ((q[0] - p[0]).hypot(q[2] - p[2])) as f32))
+}
+
 /// The pose at a lane `hit`: a point on it, the driving direction there (x, z) and the distance to the queried position.
 fn pose_at(graph: &Graph, hit: Hit) -> Option<([f64; 3], [f64; 2], f32)> {
     let mut pts = [LanePoint::default(); 8];
@@ -1459,15 +1482,20 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let nav_path = wts_nav::cache::path_for(&c.game)?;
     let last_key = format!("last_city.{}", c.map);
     let mut opened: Option<(Arc<Vfs>, Jobs)> = None;
-    let cities = match start::cached_cities(&nav_path, &c.map) {
-        Some(list) => list,
-        None => {
-            println!("ots play: reading the map's cities (once per game version) ...");
+    let (cities, stations) = match (
+        start::cached_cities(&nav_path, &c.map),
+        start::cached_stations(&nav_path, &c.map),
+    ) {
+        (Some(list), Some(fuel)) => (list, fuel),
+        _ => {
+            println!(
+                "ots play: reading the map's cities and fuel stations (once per game version) ..."
+            );
             let vfs = Arc::new(Vfs::open(&c.game).with_context(|| c.game.display().to_string())?);
             let jobs = Jobs::new(c.jobs);
-            let list = start::read_cities(&vfs, &jobs, &c.map, &nav_path)?;
+            let (list, fuel) = start::read_places(&vfs, &jobs, &c.map, &nav_path)?;
             opened = Some((vfs, jobs));
-            list
+            (list, fuel)
         }
     };
     phases.mark("city list");
@@ -1624,9 +1652,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         (Some(i), _, _) => start::city_pose(&graph, cities[i].position, 0)
             .or_else(|| lane_pose(&graph, cities[i].position, wts_nav::eflag::MAIN))
             .or_else(|| road_pose(&graph, cities[i].position, &cities[i].name))
+            .or_else(|| station_pose(&graph, &stations, cities[i].position, &cities[i].name))
             .with_context(|| {
                 format!(
-                    "no lane of the drivable network or road near {}",
+                    "no lane of the drivable network, no road and no fuel station near {}",
                     cities[i].name
                 )
             })?,
@@ -3707,9 +3736,9 @@ mod tests {
         (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - bits)) as usize
     }
 
-    /// One sector (0, 0) with one straight 50 m road lane from
+    /// One sector (0, 0) with one straight 50 m lane of `kind` from
     /// (100, 0, 130) to (100, 0, 180), in the one grid cell it lies in.
-    fn graph_with_one_road() -> Graph {
+    fn graph_with_one_lane(kind: u8) -> Graph {
         let mut g = Graph {
             sectors: vec![SectorInfo {
                 x: 0,
@@ -3736,7 +3765,7 @@ mod tests {
             traffic_rule: u16::MAX,
             lane: 0,
             succ_count: 0,
-            kind: kind::ROAD,
+            kind,
             speed_kph: 0,
             semaphore: -1,
             truck_kph: 0,
@@ -3767,6 +3796,11 @@ mod tests {
         g
     }
 
+    /// One road lane: `graph_with_one_lane(kind::ROAD)`.
+    fn graph_with_one_road() -> Graph {
+        graph_with_one_lane(kind::ROAD)
+    }
+
     #[test]
     fn a_start_without_a_lane_of_the_network_takes_the_nearest_road() {
         let g = graph_with_one_road();
@@ -3779,6 +3813,36 @@ mod tests {
         // Facing along the lane, towards +z.
         assert!(h[0].abs() < 1e-3 && (h[1] - 1.0).abs() < 1e-3, "{h:?}");
         assert!((d - 10.0).abs() < 0.01, "{d}");
+    }
+
+    #[test]
+    fn a_start_without_a_lane_or_road_takes_the_nearest_fuel_station() {
+        // A city whose only lane is a prefab curve: neither the drivable
+        // network search nor the road search finds it, and the start falls
+        // back to the lane nearest the nearest fuel station.
+        let g = graph_with_one_lane(kind::PREFAB);
+        let p = [110.0, 0.0, 155.0];
+        assert!(super::lane_pose(&g, p, eflag::MAIN).is_none());
+        assert!(super::road_pose(&g, p, "the test city").is_none());
+        let stations = [[112.0, 0.0, 155.0]];
+        let (q, h, d) =
+            super::station_pose(&g, &stations, p, "the test city").expect("the station's curve");
+        assert!((q[0] - 100.0).abs() < 1e-3 && (q[2] - 155.0).abs() < 1e-3);
+        // Facing along the curve, towards +z.
+        assert!(h[0].abs() < 1e-3 && (h[1] - 1.0).abs() < 1e-3, "{h:?}");
+        // The lane the bus stands on is 10 m from the city position.
+        assert!((d - 10.0).abs() < 0.01, "{d}");
+    }
+
+    #[test]
+    fn a_start_with_no_lane_to_drive_and_no_station_has_none_to_take() {
+        let g = graph_with_one_lane(kind::FERRY);
+        let p = [110.0, 0.0, 155.0];
+        assert!(super::station_pose(&g, &[], p, "the test city").is_none());
+        assert!(
+            super::station_pose(&g, &[[112.0, 0.0, 155.0]], p, "the test city").is_none(),
+            "a ferry link is not a lane to stand on"
+        );
     }
 
     #[test]

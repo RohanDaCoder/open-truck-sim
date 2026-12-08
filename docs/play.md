@@ -293,7 +293,8 @@ is solid, then it is set down. The terminal prints how long that took.
 
 1. The city list comes from the map's City items. A city has several; the one with the largest
    area is used, because the small ones are often signs out of town. The list is cached beside
-   the lane-graph cache. The first read of the ATS map took 15 s, later reads 0.7 s.
+   the lane-graph cache, and the fuel station list (every FuelPump item) with it. The first read
+   of the ATS map took 15 s, later reads 0.7 s.
 2. Road lanes on main roads are searched in rings of 150 m around the city's position. A lane must
    be 40 m or longer, and the spot is 15 m or more from its ends.
 3. A lane with a bridge, a roof or terrain above it is skipped (a ray upward from the spot).
@@ -304,8 +305,15 @@ is solid, then it is set down. The terminal prints how long that took.
    files, say), the nearest road lane is taken instead, whatever network it belongs to (a scenery
    road, a dead end): `Graph::nearest_road`, which takes only road-item lanes and not prefab
    curves, ferry or train links, or rails. The terminal says so (`the truck starts on the
-   nearest road, N m away`). A start with neither a drivable lane nor a road within the 2 km the
-   nearest-lane search reaches still stops with an error.
+   nearest road, N m away`).
+6. When no road lane is near the city either (the city's streets are all prefab curves, so the
+   city's map position has no road item lane near it), the bus is put at the nearest fuel station
+   instead: the map's FuelPump items, whose positions are kept beside the city list in the same
+   once-per-game-version read, and the lane a road vehicle can drive nearest the station — the
+   station's own prefab curve, as a rule (`Graph::nearest_road_or_curve`, which takes road lanes
+   and prefab curves, and never ferry or train links or rails). The terminal says so (`the truck
+   starts at the nearest fuel station, N m away`). Only a start with no drivable lane, no road and
+   no fuel station on the whole map still stops with an error.
 
 ### The long drive
 
