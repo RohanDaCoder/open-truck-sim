@@ -1586,12 +1586,13 @@ impl Job {
                 }
                 Stage::Delivered => {
                     let (driven, planned, unit) = if self.metric { (self.driven_m / 1000.0, self.planned_m / 1000.0, "km") } else { (self.driven_m / 1609.344, self.planned_m / 1609.344, "mi") };
-                    let minutes = (time_s / 60.0).floor();
+                    let whole_s = time_s.round(); // rounded first: 59.6 s reads "1 min 00 s", not "0 min 60 s"
+                    let minutes = (whole_s / 60.0).floor();
                     println!("delivery complete: {}", self.summary);
                     println!(
                         "delivery complete: drove {driven:.2} {unit} (route {planned:.2} {unit}; {:.1} {unit} on the map's scale) in {minutes:.0} min {:02.0} s; trailer {:.2} m beside the place's axis, {:.2} m along it, {:.1} degrees off; pay {:.0}",
                         driven * self.scale,
-                        time_s - minutes * 60.0,
+                        whole_s - minutes * 60.0,
                         fit.side,
                         fit.along,
                         fit.yaw_deg,

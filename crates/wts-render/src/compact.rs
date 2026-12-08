@@ -174,9 +174,11 @@ mod tests {
 
     #[test]
     fn buffers_hold_whole_blocks() {
-        assert_eq!(sizes(1), [8, 64 * 50 * 4, 50 * 4, 50 * 4]);
-        assert_eq!(sizes(4096)[1], 64 * 50 * 4);
-        assert_eq!(sizes(4097)[1], 2 * 64 * 50 * 4);
+        // 2 + 32 blend bins + 4 cascades + MAX_MIRRORS (5) x 3 mirror passes.
+        assert_eq!(COLS, 2 + 32 + 4 + crate::gpu_types::MAX_MIRRORS as u64 * 3);
+        assert_eq!(sizes(1), [8, 64 * COLS * 4, COLS * 4, COLS * 4]);
+        assert_eq!(sizes(4096)[1], 64 * COLS * 4);
+        assert_eq!(sizes(4097)[1], 2 * 64 * COLS * 4);
         assert_eq!(sizes(1_000_000)[0], 8_000_000);
     }
 }

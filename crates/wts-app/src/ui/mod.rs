@@ -1,5 +1,5 @@
 //! The game's own UI data, read from the player's install at run time and
-//! drawn with `wts_render::odebug: std::env::var("OTS_UI_DEBUG").is_ok_and(|v| v == "1")}erlay`: fonts, icon materials, colors, text
+//! drawn with `wts_render::Overlay`: fonts, icon materials, colors, text
 //! templates and layout scripts. `docs/ui.md` lists where each piece lives.
 //!
 //! What is here:
@@ -22,6 +22,8 @@ pub mod driven;
 pub mod map;
 pub mod route;
 pub mod screen;
+pub mod menu_controls;
+pub mod menu_faces;
 pub mod menu_main;
 pub mod menu_mods;
 pub mod front_end;
@@ -409,6 +411,10 @@ impl Assets {
                     "bottom" => Side::End,
                     _ => Side::Start,
                 });
+                // `bottom=N`: the block is placed inside the top N units of the box.
+                if let Some(n) = get("bottom").and_then(|v| v.parse::<f32>().ok()) {
+                    ops.push(Op::Box(n));
+                }
                 ops.push(Op::Align(h, v));
             }
             "font" => {
@@ -424,6 +430,10 @@ impl Assets {
             }
             "br" => ops.push(Op::Br),
             "ret" => ops.push(Op::Ret),
+            "margin" => {
+                let n = |k: &str| get(k).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                ops.push(Op::Margin(n("left"), n("right")));
+            }
             "offset" => {
                 let n = |k: &str| get(k).and_then(|v| v.parse().ok()).unwrap_or(0.0);
                 ops.push(Op::Offset(n("hshift"), n("vshift")));
@@ -467,17 +477,30 @@ impl Assets {
     /// pixels), `u` pixels per design unit. `args` fill `%0`, `%1`, ...
     /// `alpha` fades the whole thing.
     pub fn draw(&self, o: &mut Overlay, m: &Markup, args: &[&str], rect: [f32; 4], u: f32, alpha: f32) {
-        let mut state = State { font: None, sx: 1.0, sy: 1.0, color: [255; 4], color_set: false, h: Side::Start, v: Side::Start };
+        let mut state = State { font: None, sx: 1.0, sy: 1.0, color: [255; 4], color_set: false, h: Side::Start, v: Side::Start, box_h: 0.0, margin: [0.0; 2] };
         // Layers: `<ret>` goes back to the start and draws over.
         let mut start = 0;
         while start <= m.ops.len() {
-            let end = m.ops[start..].iter().position(|op| matches!(op, Op::Ret)).map_or(m.ops.len(), |i| start + i);
+            // A vertical alignment that follows pictures or text starts a layer of its own (the
+            // window background's bottom corners sit on the bottom edge, not after the fill).
+            let drawn = |op: &Op| matches!(op, Op::Text(_) | Op::Img { .. });
+            let end = (start..m.ops.len())
+                .find(|&i| matches!(m.ops[i], Op::Ret) || (matches!(m.ops[i], Op::Align(_, Some(_))) && m.ops[start..i].iter().any(drawn)))
+                .unwrap_or(m.ops.len());
             let layer = &m.ops[start..end];
+            let next = if matches!(m.ops.get(end), Some(Op::Ret)) { end + 1 } else { end };
             let mut lines = Lines::default();
             let mut probe = state;
             self.run(None, layer, args, rect, u, alpha, &mut probe, &mut lines);
             self.run(Some(o), layer, args, rect, u, alpha, &mut state, &mut lines);
-            start = end + 1;
+            if matches!(m.ops.get(end), Some(Op::Ret)) {
+                // Each layer starts with the default alignment.
+                (state.h, state.v, state.box_h, state.margin) = (Side::Start, Side::Start, 0.0, [0.0; 2]);
+            }
+            start = next;
+            if end >= m.ops.len() {
+                break;
+            }
         }
     }
 
@@ -496,15 +519,15 @@ impl Assets {
         // (measured on the two-line speed texts of a stock picture); the last line keeps its full height.
         let last = lines.n.max(1) - 1;
         let total: f32 = lines.adv[..last].iter().sum::<f32>() + lines.h[last];
-        let top = |v: Side| match v {
+        let top = |v: Side, h: f32| match v {
             Side::Start => rect[1],
-            Side::Center => rect[1] + (rect[3] - total) * 0.5,
-            Side::End => rect[1] + rect[3] - total,
+            Side::Center => rect[1] + (h - total) * 0.5,
+            Side::End => rect[1] + h - total,
         };
-        let left = |h: Side, width: f32| match h {
-            Side::Start => rect[0],
-            Side::Center => rect[0] + (rect[2] - width) * 0.5,
-            Side::End => rect[0] + rect[2] - width,
+        let left = |h: Side, width: f32, m: [f32; 2]| match h {
+            Side::Start => rect[0] + m[0],
+            Side::Center => rect[0] + m[0] + (rect[2] - m[0] - m[1] - width) * 0.5,
+            Side::End => rect[0] + rect[2] - m[1] - width,
         };
         let (mut line, mut x, mut y, mut started) = (0usize, 0.0f32, 0.0f32, false);
         let (mut shift_x, mut shift_y) = (0.0f32, 0.0f32);
@@ -518,12 +541,17 @@ impl Assets {
             // The alignment in force when a line starts places it.
             if drawing && !started && matches!(op, Op::Text(_) | Op::Img { .. }) {
                 if line == 0 {
-                    y = top(st.v);
+                    y = top(st.v, if st.box_h > 0.0 { st.box_h } else { rect[3] });
                 }
-                x = left(st.h, lines.w[line.min(MAX_LINES - 1)]);
+                x = left(st.h, lines.w[line.min(MAX_LINES - 1)], st.margin);
                 started = true;
             }
             match op {
+                Op::Box(n) => st.box_h = n * u,
+                Op::Margin(l, r) => {
+                    let right = if *r < 0.0 { -r * u } else if *r > 0.0 { (rect[2] - r * u).max(0.0) } else { 0.0 };
+                    st.margin = [l * u, right];
+                }
                 Op::Align(h, v) => {
                     st.h = h.unwrap_or(st.h);
                     st.v = v.unwrap_or(st.v);
@@ -573,7 +601,7 @@ impl Assets {
                             Some(o) => {
                                 // The glyph table is in x units; a different y scale is rare and small.
                                 let ty = y + shift_y + (lines.h[l] - height) * 0.5;
-                                x = f.draw(o, (x + shift_x).round() - shift_x, ty.round(), px, fade(st.color), s);
+                                x = f.draw(o, (x + shift_x).round(), ty.round(), px, fade(st.color), s) - shift_x;
                                 used += f.width(px, s);
                             }
                         }
@@ -654,6 +682,10 @@ struct State {
     color_set: bool,
     h: Side,
     v: Side,
+    /// Height of the place an alignment works in (0: the whole box).
+    box_h: f32,
+    /// Left and right inset of the box a margin leaves (pixels).
+    margin: [f32; 2],
 }
 
 enum Piece {
@@ -710,6 +742,10 @@ enum Crop {
 
 enum Op {
     Align(Option<Side>, Option<Side>),
+    /// Height of the place an alignment works in (design units); 0 is the whole box.
+    Box(f32),
+    /// Left inset, and the right edge: negative is an inset from the right, positive a distance from the left (design units).
+    Margin(f32, f32),
     Font(Option<usize>, f32, f32),
     FontEnd,
     Color(ColorSrc),
