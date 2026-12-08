@@ -19,6 +19,7 @@ pub enum MainAction {
     Careers,
     Load,
     Options,
+    Mods,
     Quit,
     /// A button whose screen is not built yet (academy, DLC browser, mod manager, extras).
     Unbuilt(&'static str),
@@ -32,6 +33,7 @@ pub const CONTINUE: i32 = 1002;
 pub const CAREERS: i32 = 1004;
 pub const LOAD: i32 = 1003;
 pub const OPTIONS: i32 = 1045;
+pub const MODS: i32 = 1029;
 pub const QUIT: i32 = 20;
 
 impl MainMenu {
@@ -60,7 +62,7 @@ impl MainMenu {
             QUIT => MainAction::Quit,
             1040 => MainAction::Unbuilt("Driving Academy"),
             1027 => MainAction::Unbuilt("DLC Browser"),
-            1029 => MainAction::Unbuilt("Mods"),
+            MODS => MainAction::Mods,
             1090 => MainAction::Unbuilt("Extras"),
             _ => return None,
         })
