@@ -992,7 +992,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let vram_report = flag(&mut args, "--vram-report"); // memory hook (docs/vram.md): video memory by kind at the end of the run
     let texture_mib: Option<u64> = take(&mut args, "--texture-mib").and_then(|a| a.parse().ok()); // memory hook, measuring aid: the streamed-texture budget in place of the view step's own
     let thread_report = flag(&mut args, "--thread-report"); // threads hook (docs/threads.md)
-    if thread_report {
+    let cost = crate::cost_hook::CostHook::parse(&mut args); // cost report hook (cost_hook.rs): --cost-report [PATH]
+    if thread_report || cost.on {
         wts_trace::threads::begin();
     }
     let fixed_step = flag(&mut args, "--fixed-step"); // for the run-to-run check: every frame is 1/60 s and waits for its simulation steps
@@ -1213,7 +1214,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if job.is_none() && let Some(s) = save_hook.loaded.as_ref().filter(|s| s.stock_job.is_some()) { // save hook: a stock save's job (stock_job.rs)
         match stock_job::job(s, c, &vfs, &jobs, &graph, &spec, script) {
             Ok(Some(mut j)) => {
-                j.restore_from_save(&jobs, lane, &crate::save::JobSave { city: String::new(), seed: 0, offer: 1, stage: "driving".into(), driven_m: 0.0 });
+                j.restore_from_save(&jobs, lane, &crate::save::JobSave { city: String::new(), seed: 0, offer: 1, stage: "driving".into(), driven_m: 0.0, stock: None });
                 job = Some(j);
             }
             Ok(None) => {}
@@ -1617,8 +1618,11 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut last = init_state;
     let mut last_drawn = spawn;
     let mut gpu_ms_shown = 0.0f64;
-    if thread_report {
-        print!("start-up, {}", wts_trace::threads::report().table(5));
+    if thread_report || cost.on {
+        let r = wts_trace::threads::report();
+        if thread_report {
+            print!("start-up, {}", r.table(5));
+        }
         wts_trace::threads::begin();
     }
     crate::spikes::start();
@@ -2148,8 +2152,14 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
         save_hook.save_on_exit(&crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())));
     }
-    if thread_report {
-        print!("{}", wts_trace::threads::report().table(5));
+    if thread_report || cost.on {
+        let r = wts_trace::threads::report();
+        if thread_report {
+            print!("{}", r.table(5));
+        }
+        if cost.on {
+            cost.finish(&r);
+        }
     }
     sound.finish(); // sound hook: the audio thread's timing, and the --sound-wav measurements
 
