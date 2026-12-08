@@ -1167,8 +1167,13 @@ fn km_pairs_env() -> anyhow::Result<()> {
     worst.sort_by_key(|w| -w.0.abs());
     ratios.sort_by(f64::total_cmp);
     println!("pairs {n} (no yard or no road {missing}): same km {same}, off by one {one}; ours/stock median {:.3}, 10% {:.3}, 90% {:.3}", ratios[n / 2], ratios[n / 10], ratios[n * 9 / 10]);
+    let (short, long) = (worst.iter().filter(|w| w.0 <= -2).count(), worst.iter().filter(|w| w.0 >= 2).count());
+    println!("ours shorter by 2+ km {short}, longer by 2+ km {long}");
     for (d, l) in worst.iter().take(15) {
         println!("  {d:+} km: {l}");
+    }
+    if let Ok(out) = std::env::var("OTS_KM_OUT") {
+        std::fs::write(out, worst.iter().map(|(d, l)| format!("{d} {l}\n")).collect::<String>())?;
     }
     jobs.shutdown();
     Ok(())

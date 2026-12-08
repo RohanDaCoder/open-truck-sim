@@ -76,6 +76,8 @@ pub mod eflag {
     pub const HIDDEN: u16 = 2048;
     /// The lane's map item is slow-time: its node 0 has flag bit 25 (cities). Spec route-advisor.md 1.5.
     pub const SLOW_TIME: u16 = 4096;
+    /// The start node's vehicle restriction field closes the lane to trucks (job-offers-answers.md 11.2).
+    pub const TRUCK_CLOSED: u16 = 8192;
 }
 
 /// The time compression of a lane by its flags (route-advisor.md): 3 on slow-time items, else 19.
@@ -257,6 +259,9 @@ pub struct Graph {
     pub segs: Vec<Seg>,
     /// Landmark distances, [`alt::WIDTH`] per edge; empty when not built.
     pub alt: Vec<f32>,
+    /// Per edge: the item curve length the route advisor sums (route-advisor 2.2): road, the
+    /// centre line node to node; prefab, the stored nav-curve length. Empty: use [`Edge::length`].
+    pub curve_len: Vec<f32>,
     /// The build's table, as `wts-nav stats` prints it.
     pub report: String,
 }

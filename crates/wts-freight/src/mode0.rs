@@ -3,7 +3,7 @@
 //! the cost the search minimizes and the scaled length D = tc x L it sums.
 //!
 //! Inputs not in our lane graph yet, so not applied (each a gap against stock): the roundabout
-//! multiplier (prefab descriptor flag), GPS-avoid items (road flag and prefab `gps_avoid`, Q3 open),
+//! multiplier (prefab descriptor flag; the spec names no bit)
 //! and the truck restriction field of map nodes. Our graph is per lane, stock's per item: a lane
 //! change costs nothing here and adds no length. Stop signs are read from the prefab curve's traffic
 //! rule token (`[inferred]` in 1.4) and turns from its blinker flags, own side = right.
@@ -12,10 +12,13 @@ use std::collections::HashMap;
 
 use wts_formats::defs::units;
 use wts_formats::vfs::Vfs;
-use wts_nav::{Graph, curve, eflag, kind, time_compression};
+use wts_nav::{Graph, curve, eflag, kind};
 
 /// Stock `map_data` values (route-advisor.md 2.1), routing set, truck.
 pub struct Params {
+    /// The map header's `time_compression_normal` and `time_compresion_city` (rules.md 1.3.1): 20 and 3 in usa.mbd.
+    pub tc_normal: f32,
+    pub tc_city: f32,
     pub v_fast: f32,
     pub narrow_usage: f32,
     pub road_usage: f32,
@@ -24,16 +27,20 @@ pub struct Params {
     pub stop_wait: f32,
     pub own_turn: f32,
     pub opposite_turn: f32,
+    /// `navigation_gps_avoid_additive_penalty` (2.1).
+    pub gps_avoid: f32,
 }
 
 impl Default for Params {
     fn default() -> Self {
-        Params { v_fast: 30.6, narrow_usage: 0.8, road_usage: 0.9, city_or_slow: 0.25, semaphore_wait: 90.0, stop_wait: 60.0, own_turn: 15.0, opposite_turn: 45.0 }
+        Params { tc_normal: 20.0, tc_city: 3.0, v_fast: 30.6, narrow_usage: 0.8, road_usage: 0.9, city_or_slow: 0.25, semaphore_wait: 90.0, stop_wait: 60.0, own_turn: 15.0, opposite_turn: 45.0, gps_avoid: 20000.0 }
     }
 }
 
 const V_MIN: f32 = 2.78;
 const V_UNKNOWN: f32 = 8.33;
+/// Road flag word: GPS avoid (docs/formats/map-sectors.md).
+const ROAD_GPS_AVOID: u32 = 1 << 28;
 
 /// Truck speed limits per country id, m/s: by lane speed class (rural, urban), and the lowest of each column.
 #[derive(Default)]
@@ -84,13 +91,15 @@ pub fn costs(graph: &Graph, limits: &Limits, classes: &HashMap<String, String>, 
     graph
         .edges
         .iter()
-        .map(|e| {
-            let l = e.length;
+        .enumerate()
+        .map(|(i, e)| {
+            // 2.2: L is the item curve (road centre line node to node, prefab nav curve).
+            let l = graph.curve_len.get(i).copied().unwrap_or(e.length);
             if e.kind == kind::FERRY || e.kind == kind::TRAIN {
                 return (l, l);
             }
             let slow = e.flags & eflag::SLOW_TIME != 0;
-            let d = time_compression(e.flags) as f32 * l;
+            let d = if slow { p.tc_city } else { p.tc_normal } * l;
             // 2.3 step 2: the base speed. In city only on a slow-time item (1.5), and a slow-time item's
             // start node is a city node, so in city = slow-time.
             let col = |r: (f32, f32)| if slow { r.1 } else { r.0 };
@@ -132,8 +141,11 @@ pub fn costs(graph: &Graph, limits: &Limits, classes: &HashMap<String, String>, 
                 }
             }
             let t = d / v + w;
-            // 2.2 steps 7-8, m = 1 (no roundabout or GPS-avoid data), A = 0.
-            let cost = l.max(d.max(p.v_fast * t) / 3.0);
+            // 2.2 step 5: A = 20000 on a road with the GPS-avoid flag (road flag word bit 28,
+            // job-offers-answers 11.5 (1)). Prefabs: stock sets no `nav_mode` and ignores the obsolete
+            // `gps_avoid` (route-advisor 1.2), so none. Steps 7-8 with m = 1 (no roundabout data).
+            let a = if e.kind == kind::ROAD && graph.items.get(e.item as usize).is_some_and(|it| it.flags & ROAD_GPS_AVOID != 0) { p.gps_avoid } else { 0.0 };
+            let cost = l.max((d.max(p.v_fast * t) + a) / 3.0);
             (cost, d)
         })
         .collect()
@@ -143,7 +155,7 @@ pub fn costs(graph: &Graph, limits: &Limits, classes: &HashMap<String, String>, 
 mod tests {
     #[test]
     fn worked_example_rural_freeway() {
-        // route-advisor.md 2.3: 55 mph freeway, no events: cost = 19 L x 30.6 / (24.6 x 0.9) / 3 = 8.77 L.
+        // route-advisor.md 2.3 (tc 19 there): 55 mph freeway, no events: cost = 19 L x 30.6 / (24.6 x 0.9) / 3 = 8.77 L.
         let (l, v) = (100.0f32, 55.0 * 0.447_04f32 * 0.9);
         let d = 19.0 * l;
         let cost = l.max(d.max(30.6 * d / v) / 3.0);

@@ -23,7 +23,7 @@ pub const NONE: u32 = u32::MAX;
 /// The trailer length the start lane is picked for (a 53 ft box; the place only moves the start a few metres).
 const START_TRAILER_M: f32 = 16.2;
 /// Bump the last byte when the search changes.
-const MAGIC: &[u8; 8] = b"OTSKM\0\0\x03";
+const MAGIC: &[u8; 8] = b"OTSKM\0\0\x06";
 
 /// km from every yard to every yard, a row a source.
 pub struct KmTable {
@@ -82,7 +82,8 @@ pub fn scaled_from(graph: &Graph, cost: &[(f32, f32)], from: Hit, targets: &[Opt
                     best[t as usize] = (ng, nd);
                     // A hidden or secret item is never driven through (job-offers-answers.md 11.4); a
                     // route may still end on one, as `Graph::route` lets it.
-                    if graph.edges[t as usize].flags & eflag::HIDDEN == 0 {
+                    // Lanes closed to trucks are skipped the same way (11.2).
+                    if graph.edges[t as usize].flags & (eflag::HIDDEN | eflag::TRUCK_CLOSED) == 0 {
                         heap.push(Reverse((ng.to_bits(), t)));
                     }
                 }
