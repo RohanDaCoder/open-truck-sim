@@ -305,6 +305,13 @@ fn variant_units(vfs: &Vfs, variant: &str) -> Result<Vec<TextUnit>> {
 /// The offer's trailer def (`def/vehicle/trailer_defs/<name>[.<pack>].sii`): `volume` and
 /// `mass_ratio[]` (empty for a single trailer).
 fn trailer_def(vfs: &Vfs, name: &str) -> Result<(f32, Vec<f32>)> {
+    let u = trailer_def_unit(vfs, name)?;
+    let ratios = u.get("mass_ratio").map(|r| r.iter().filter_map(|x| x.trim().parse().ok()).collect()).unwrap_or_default();
+    Ok((num(&u, "volume").unwrap_or(0.0), ratios))
+}
+
+/// The `trailer_def` unit called `name`, from `def/vehicle/trailer_defs` or a cargo folder.
+fn trailer_def_unit(vfs: &Vfs, name: &str) -> Result<TextUnit> {
     let stem = name.strip_prefix("trailer_def.").unwrap_or(name);
     let (files, _) = vfs.list("def/vehicle/trailer_defs");
     let mut paths: Vec<String> = files.iter().filter(|f| f.strip_prefix(stem).is_some_and(|r| r == ".sii" || (r.starts_with('.') && r.ends_with(".sii")))).map(|f| format!("def/vehicle/trailer_defs/{f}")).collect();
@@ -316,8 +323,7 @@ fn trailer_def(vfs: &Vfs, name: &str) -> Result<(f32, Vec<f32>)> {
     }
     for path in paths {
         if let Some(u) = read_def(vfs, &path)?.into_iter().find(|u| u.name == name) {
-            let ratios = u.get("mass_ratio").map(|r| r.iter().filter_map(|x| x.trim().parse().ok()).collect()).unwrap_or_default();
-            return Ok((num(&u, "volume").unwrap_or(0.0), ratios));
+            return Ok(u);
         }
     }
     bail!("trailer def {name} not found")

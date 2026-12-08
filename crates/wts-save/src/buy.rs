@@ -29,6 +29,20 @@ pub struct Purchase {
     pub owned: String,
 }
 
+/// One trailer purchase (save-dealer.md 8).
+#[derive(Clone, Debug)]
+pub struct TrailerPurchase {
+    /// The `trailer` first, then its accessories in the offer's order, plate set. Its
+    /// `trailer_definition` names `def`.
+    pub trailer: Vec<TextUnit>,
+    /// The `trailer_def` copy: the def file's fields, `trailer: ""`, `source_name` = the def's name.
+    pub def: TextUnit,
+    /// Sum of the accessories' prices.
+    pub price: i64,
+    /// The chosen garage, `garage.<city>`.
+    pub garage: String,
+}
+
 impl GameSave {
     /// Gives a career with no truck its first one (section 2). Returns the truck's id.
     pub fn buy_first_truck(&mut self, p: &Purchase) -> Result<Id, Error> {
@@ -146,6 +160,95 @@ impl GameSave {
             self.unlock_screen(s)?;
         }
         Ok(truck_id)
+    }
+
+    /// Buys a trailer into `garage` (save-dealer.md 8, measured 2026-12-08: Dry Van 28 into the HQ
+    /// garage of profile 5257). Returns the trailer's id. The trailer is not set on the own truck.
+    pub fn buy_trailer(&mut self, p: &TrailerPurchase) -> Result<Id, Error> {
+        let player = self.first("player")?;
+        let Some(root) = p.trailer.first().filter(|u| u.kind == "trailer") else {
+            return Err(Error::Take("the trailer's first unit is not a trailer".into()));
+        };
+        if p.def.kind != "trailer_def" {
+            return Err(Error::Take("the trailer definition is not a trailer_def unit".into()));
+        }
+        let garage = crate::text::parse_id(&p.garage).ok_or_else(|| Error::Take(format!("bad garage id {}", p.garage)))?;
+        let gb = self.block_of(&garage)?;
+        if !self.has(gb, "trailers") {
+            return Err(Error::Take(format!("{} has no trailers list", p.garage)));
+        }
+        let money = self.money()?;
+        if money < p.price {
+            return Err(Error::Take(format!("price {} is over the balance {money}", p.price)));
+        }
+
+        // trailer_defs are shared by name: link one the player already has with the same source.
+        let source = p.def.get("source_name").and_then(|v| v.first()).map(|s| s.trim().trim_matches('"').to_string());
+        let mut known: HashMap<String, Id> = HashMap::new();
+        let mut new_def = true;
+        for d in self.ids(player, "trailer_defs")? {
+            let b = self.block_of(&d)?;
+            if source.is_some() && self.text(b, "source_name").ok() == source {
+                known.insert(p.def.name.clone(), d);
+                new_def = false;
+                break;
+            }
+        }
+
+        let mut units = p.trailer.clone();
+        let log_name = "trailer_utilization_log.new".to_string();
+        let mut log = TextUnit { kind: "trailer_utilization_log".into(), name: log_name.clone(), fields: vec![] };
+        log.set_arr("entries", vec![]);
+        log.set("total_driven_distance_km", "0");
+        log.set("total_transported_cargoes", "0");
+        log.set("total_transported_weight", "0");
+        units.push(log);
+        if new_def {
+            units.push(p.def.clone());
+        }
+        // Stock writes them after the player's own records, before the owned trucks.
+        let at = match self.ids(player, "trucks")?.first() {
+            Some(t) => self.block_of(t)?,
+            None => self.first("driver_player").unwrap_or(self.doc.blocks.len()),
+        };
+        let names = self.insert_units(&units, known, at)?;
+        let trailer_id = names[&root.name].clone();
+
+        self.set_money(money - p.price)?;
+        let player = self.first("player")?;
+        self.push_id(player, "trailers", trailer_id.clone())?;
+        self.push_id(player, "trailer_utilization_logs", names[&log_name].clone())?;
+        if new_def {
+            self.push_id(player, "trailer_defs", names[&p.def.name].clone())?;
+        }
+        let gb = self.block_of(&garage)?;
+        self.push_id(gb, "trailers", trailer_id.clone())?;
+        self.unlock_screen("screen.trailerman")?;
+        Ok(trailer_id)
+    }
+
+    /// Adds `units` (text units naming each other by `name`) as new blocks starting at block `at`, with
+    /// fresh nameless ids; `known` maps names to units already in the save. Returns every name's id.
+    fn insert_units(&mut self, units: &[TextUnit], mut known: HashMap<String, Id>, at: usize) -> Result<HashMap<String, Id>, Error> {
+        let mut next = self.by_id.keys().filter_map(|i| if let Id::Nameless(n) = i { Some(*n) } else { None }).max().unwrap_or(0) + 0x10;
+        for u in units {
+            known.insert(u.name.clone(), Id::Nameless(next));
+            next += 0x10;
+        }
+        let mut new_structs: Vec<Struct> = vec![];
+        let mut made = vec![];
+        for u in units {
+            made.push(self.make_unit(u, &known, known[&u.name].clone(), &mut new_structs)?);
+        }
+        let first_unit = self.doc.blocks.iter().position(|b| matches!(b, Block::Unit(_))).unwrap_or(self.doc.blocks.len());
+        for (i, u) in made.into_iter().enumerate() {
+            self.doc.blocks.insert(at + i, Block::Unit(u));
+        }
+        for (i, s) in new_structs.into_iter().enumerate() {
+            self.doc.blocks.insert(first_unit + i, Block::Struct(s));
+        }
+        self.reindex();
+        Ok(known)
     }
 
     fn money(&self) -> Result<i64, Error> {
