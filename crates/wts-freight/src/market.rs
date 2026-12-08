@@ -117,6 +117,8 @@ pub struct CompanyIn {
     pub city: String,
     /// Country or state of the city.
     pub country: String,
+    /// Where the company item stands, map metres (the first job's straight-line distance).
+    pub position: [f64; 3],
     /// The flag words of the spawn nodes of its map item: one offer slot each. Empty without an item.
     pub nodes: Vec<u32>,
     /// Indices into [`World::cargoes`], in definition order.
@@ -659,9 +661,38 @@ impl Market {
     }
 }
 
+/// The first job of a new career (`first-job.md` 2.2): of the live offers of the companies in
+/// `hq_city`, the one whose destination company stands nearest in a straight line
+/// (`first_job_preferred_radius` 0), a source named `trs_whs` scored 1,000,000 m further; ties go
+/// to the earlier company and slot. `None`: stock logs "Error generating first job!" and quits.
+/// The spec's second penalty (an offer class not yet resolved) is not applied.
+pub fn first_job(world: &World, market: &Market, hq_city: &str) -> Option<(usize, usize)> {
+    let mut best: Option<(f64, usize, usize)> = None;
+    for (c, co) in world.companies.iter().enumerate() {
+        if co.city != hq_city || !co.live || co.nodes.is_empty() {
+            continue;
+        }
+        for (s, slot) in market.slots[c].iter().enumerate() {
+            let Some(o) = &slot.offer else { continue };
+            let to = &world.companies[o.target];
+            if o.expiry <= market.now || !to.live || to.nodes.is_empty() {
+                continue;
+            }
+            let (a, b) = (co.position, to.position);
+            let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+            let score = d + if co.token == "trs_whs" { 1_000_000.0 } else { 0.0 };
+            if best.is_none_or(|b| score < b.0) {
+                best = Some((score, c, s));
+            }
+        }
+    }
+    best.map(|b| (b.1, b.2))
+}
+
 /// 4.1 on one company's queue.
 pub fn refill(seeds: &mut Vec<u32>, now: u32, mt: &mut Mt, validity: (u32, u32)) {
-    seeds.retain(|&s| s >= now);
+    // A seed at the current minute has expired too (S2: seed 7988 gone in the save at 7988).
+    seeds.retain(|&s| s > now);
     while seeds.len() < SEEDS {
         seeds.push(mt.between(now + validity.0, now + validity.1));
     }
@@ -746,7 +777,9 @@ mod tests {
         let cos = world(&cargoes);
         let m = run(&cargoes, &cos, Skills::default(), 7);
         let offers: Vec<&Offer> = m.slots.iter().flatten().filter_map(|s| s.offer.as_ref()).collect();
-        assert!(offers.len() > 100);
+        // 160 slots; a refill that draws a cargo another slot of the company holds stays empty
+        // (3.3 step 6), so with 6 cargoes and 4 slots many are empty.
+        assert!(offers.len() > 40, "{} offers", offers.len());
         assert!(offers.iter().all(|o| o.km <= 403));
         assert!(offers.iter().any(|o| o.km > 300));
         for c in &m.slots {
@@ -802,6 +835,29 @@ mod tests {
         assert_eq!(b.slots.iter().flatten().map(|s| s.offer.clone()).collect::<Vec<_>>(), a.slots.iter().flatten().map(|s| s.offer.clone()).collect::<Vec<_>>());
         b.advance(&w, first);
         assert!(b.slots.iter().flatten().all(|s| s.due > first));
+    }
+
+    #[test]
+    fn first_job_is_the_nearest_destination_in_the_hq_city() {
+        let cargoes: Vec<CargoIn> = (0..5).map(|i| cargo(&format!("k{i}"))).collect();
+        let mut cos = world(&cargoes);
+        for (i, c) in cos.iter_mut().enumerate() {
+            c.position = [i as f64 * 1000.0, 0.0, 0.0];
+            c.city = if i < 4 { "hq".into() } else { format!("t{i}") };
+        }
+        let w = World { companies: &cos, cargoes: &cargoes, trucks: Trucks::default(), units: &Ten, rules: Rules::default(), skills: Skills::default() };
+        let mut m = Market::new(&w, 5, 600);
+        m.start(&w);
+        let (c, s) = first_job(&w, &m, "hq").unwrap();
+        assert!(c < 4);
+        let pick = m.slots[c][s].offer.as_ref().unwrap();
+        let d = |c: usize, t: usize| (cos[c].position[0] - cos[t].position[0]).abs();
+        for c2 in 0..4 {
+            for x in m.slots[c2].iter().filter_map(|s| s.offer.as_ref()) {
+                assert!(d(c, pick.target) <= d(c2, x.target));
+            }
+        }
+        assert_eq!(first_job(&w, &m, "nowhere"), None);
     }
 
     #[test]

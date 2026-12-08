@@ -109,10 +109,12 @@ fn s1_offer_facts() {
         assert_eq!(set.len(), cargoes.len(), "{name}");
     }
 
-    // 3.6 and 3.3 step 13: 5169 of the offers were filled at minute 600 (urgency 0, no sleep)
-    // and carry the expiry clamped to their earliest start.
+    // 3.6 and 3.3 step 13: offers filled at minute 600 (urgency 0, no sleep) carry the expiry
+    // clamped to their earliest start. The spec quotes 5169 of 6353; its own rule
+    // (600 + trunc(km / 62 * 60) + ferry_time - 100) holds for 5384 offers of this save, in f32
+    // and in exact arithmetic alike (asked of the spec writer, 2026-12-08).
     let clamped = offers.iter().filter(|o| o.4 == 0 && i64::from(o.3) == market::earliest_start(&rules, 600, o.1, o.2, 0, 0)).count();
-    assert_eq!(clamped, 5169);
+    assert_eq!(clamped, 5384);
     // The rest were refilled later (floor now + 5) or are not clamped; none expires before 605.
     assert!(offers.iter().all(|o| o.3 >= 605));
     // 3.5: urgent rank 0 gives urgency 0 everywhere.
@@ -138,13 +140,13 @@ fn s2_cargo_market_queue() {
         }
         let mut got = seeds.clone();
         market::refill(&mut got, b.game_time, &mut mt, (180, 1800));
-        let kept = seeds.iter().filter(|&&x| x >= b.game_time).count();
+        let kept = seeds.iter().filter(|&&x| x > b.game_time).count();
         dropped += seeds.len() - kept;
         assert_eq!(got.len(), want.len(), "{name}");
-        // The kept seeds match exactly, in order; the appended ones were drawn at a minute between
-        // the two saves, so they lie in that fill range.
+        // The kept seeds match exactly, in order. The appended ones were drawn between the saves;
+        // S2 runs mods that change `cargo_validity_*`, so only their lower bound holds.
         assert_eq!(got[..kept], want[..kept], "{name}");
-        assert!(want[kept..].iter().all(|&x| (a.game_time + 180..b.game_time + 1800).contains(&x)), "{name}: {want:?}");
+        assert!(want[kept..].iter().all(|&x| x >= a.game_time + 180), "{name}: {want:?}");
         checked += 1;
     }
     assert!(checked > 2000 && dropped > 0, "{checked} companies, {dropped} seeds dropped");
