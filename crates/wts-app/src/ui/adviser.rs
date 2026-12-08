@@ -143,7 +143,7 @@ impl CardText {
         let mut pay = String::new();
         // The euro sign as a Rust escape: "{20ac}" without the `\u` prints those six characters.
         super::status::amount(&mut pay, c.pay.round() as i64, if metric { "\u{20ac}" } else { "$" });
-        CardText { generation, on: true, name: super::route::cargo_name(&c.cargo), mass: { let mut m = String::new(); crate::hud_stock::write_mass(&mut m, c.mass_kg, crate::hud_stock::weight_mode(metric)); m }, pay, dest: dest_line(places, &c.city, &c.company) }
+        CardText { generation, on: true, name: if c.name.is_empty() { super::route::cargo_name(&c.cargo) } else { c.name.clone() }, mass: { let mut m = String::new(); crate::hud_stock::write_mass(&mut m, c.mass_kg, crate::hud_stock::weight_mode(metric)); m }, pay, dest: dest_line(places, &c.city, &c.company) }
     }
 }
 
@@ -640,7 +640,7 @@ mod card_text_tests {
     #[test]
     fn card_pay_uses_the_currency_sign() {
         let places = std::collections::HashMap::new();
-        let card = JobCard { cargo: "hay_bales".into(), mass_kg: 9_000.0, pay: 12_340.4, city: "berlin".into(), company: "Posped".into() };
+        let card = JobCard { cargo: "hay_bales".into(), name: String::new(), mass_kg: 9_000.0, pay: 12_340.4, city: "berlin".into(), company: "Posped".into() };
         let t = CardText::of(3, Some(&card), true, &places);
         assert_eq!(t.pay, "\u{20ac}12,340");
         assert!(t.on && t.generation == 3);
@@ -680,5 +680,11 @@ mod dest_tests {
         let places = std::collections::HashMap::from([("san_diego".to_string(), "San Diego (CA)".to_string())]);
         assert_eq!(super::dest_line(&places, "san_diego", "GPW"), "San Diego (CA) GPW");
         assert_eq!(super::dest_line(&places, "san_diego", ""), "San Diego (CA)");
+    }
+
+    #[test]
+    fn card_shows_the_cargo_definitions_name() {
+        let card = crate::ui::route::JobCard { cargo: "util_pole".into(), name: "Utility Poles".into(), ..Default::default() };
+        assert_eq!(super::CardText::of(1, Some(&card), false, &Default::default()).name, "Utility Poles");
     }
 }
