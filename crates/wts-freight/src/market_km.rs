@@ -12,7 +12,7 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use wts_jobs::Jobs;
 use wts_nav::query::{Hit, LANE_CHANGE_COST};
-use wts_nav::{Graph, link, time_compression};
+use wts_nav::{Graph, eflag, link, time_compression};
 
 use crate::offers::{arrive, leave};
 use crate::sites::Site;
@@ -21,7 +21,8 @@ use crate::sites::Site;
 pub const NONE: u32 = u32::MAX;
 /// The trailer length the start lane is picked for (a 53 ft box; the place only moves the start a few metres).
 const START_TRAILER_M: f32 = 16.2;
-const MAGIC: &[u8; 8] = b"OTSKM\0\0\x01";
+/// Bump the last byte when the search changes.
+const MAGIC: &[u8; 8] = b"OTSKM\0\0\x02";
 
 /// km from every yard to every yard, a row a source.
 pub struct KmTable {
@@ -70,7 +71,11 @@ pub fn scaled_from(graph: &Graph, from: Hit, targets: &[Option<Hit>]) -> Vec<f64
                 let ng = g + if link::kind(v) == link::CONTINUE { len } else { LANE_CHANGE_COST };
                 if ng < dist[t as usize] {
                     dist[t as usize] = ng;
-                    heap.push(Reverse((ng.to_bits(), t)));
+                    // A hidden or secret item is never driven through (job-offers-answers.md 11.4); a
+                    // route may still end on one, as `Graph::route` lets it.
+                    if graph.edges[t as usize].flags & eflag::HIDDEN == 0 {
+                        heap.push(Reverse((ng.to_bits(), t)));
+                    }
                 }
             }
         }
@@ -85,12 +90,24 @@ pub fn scaled_from(graph: &Graph, from: Hit, targets: &[Option<Hit>]) -> Vec<f64
     })
 }
 
+/// Where a source's search starts: the company's gate, not a place inside the yard (the stock search
+/// starts at the company's node, job-offers-answers.md 11.2, and the yard's own roads are hidden from
+/// the map, so a route from inside the yard would be blocked). The gate nearest the yard's first easy
+/// unloading place (as route-advisor.md 10 picks the end gate), its lane out within 8 m; a yard
+/// without such a gate starts at its load place ([`leave`]).
+fn start(graph: &Graph, site: &Site) -> Option<Hit> {
+    let place = site.spots.iter().find(|s| s.is_unload() && s.difficulty() == crate::sites::spot::EASY).map_or(site.position, |s| s.position);
+    let away = |g: &[f64; 3]| (g[0] - place[0]).hypot(g[2] - place[2]);
+    let gate = site.gates.iter().min_by(|a, b| away(a).total_cmp(&away(b)));
+    gate.and_then(|g| graph.nearest_with(*g, 1.0, eflag::TO_MAIN).filter(|h| h.distance < 8.0)).or_else(|| leave(graph, site, START_TRAILER_M, 0).map(|l| l.0))
+}
+
 /// The table for every yard, one search a yard on the pool.
 pub fn build(graph: &Graph, sites: &[Site], jobs: &Jobs) -> KmTable {
     let targets: Vec<Option<Hit>> = sites.iter().map(|s| arrive(graph, s).map(|a| a.0)).collect();
     let ids: Vec<usize> = (0..sites.len()).collect();
     let rows = jobs.map(&ids, 1, &|&a: &usize| {
-        let Some((from, _)) = leave(graph, &sites[a], START_TRAILER_M, 0) else { return vec![NONE; sites.len()] };
+        let Some(from) = start(graph, &sites[a]) else { return vec![NONE; sites.len()] };
         scaled_from(graph, from, &targets).into_iter().map(|m| if m.is_finite() { KmTable::km_of(m) } else { NONE }).collect::<Vec<u32>>()
     });
     KmTable { n: sites.len(), km: rows.concat() }

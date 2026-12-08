@@ -1151,6 +1151,9 @@ fn km_pairs_env() -> anyhow::Result<()> {
         let want: i64 = f[4].parse()?;
         let Some(ours) = table.get(a, b) else {
             missing += 1;
+            if missing <= 12 {
+                println!("  no road: {l}");
+            }
             continue;
         };
         n += 1;

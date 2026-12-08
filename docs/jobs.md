@@ -754,5 +754,17 @@ Price Paper (35:3) delivers this way: a 106 m way after the yard driver left the
 axis. American Lines (9:1) and Rail Export (3:4, 3:6) have no forward way to the axis; they need reversing in the
 search.
 
-### Hidden-road rule for the route planner: tried, taken out (2026-12-08)
-Spec W (world-content-2 22.1) says stock's route planner never enters roads with item flag bit 25 or 16 and prefabs with bit 17 or 5. Implemented in `wts-nav/src/query.rs` (never entering such an edge from an ordinary one). It did not change the starter job's route (2.38 km), and it made job 45 seed 34 end `Ok(Driving)` where main delivers, so it was reverted. Open: which edge on that route carries the flag, and whether the rule applies to the scripted run's guidance route or only to the in-game advisor. Question for the specs lane; nothing is lost by leaving the planner as it was.
+### Hidden-item rule (2026-12-08)
+Spec: world-content-2.md 22.1 (the planner never enters roads with item flag bit 25 or 16, prefabs with bit 17 or 5) and
+job-offers-answers.md 11.4 (the offer distance search gives secret and not-on-UI-map items infinite cost). The code:
+- `wts-nav` `Graph::route` never enters a HIDDEN edge except the route's last one (back on main since a7a9255e). The drive
+  route of a job (`route::search`) uses it, so a job whose way out of its yard needs a hidden item does not route.
+- `offers.rs` plans its own road metres with `RouteScratch::allowing_hidden` (8263f5ab): an offer starts at a load place
+  inside the yard, on the yard's own roads. Without it, 44 of the 155 Barstow offers of seeds 34, 1 and 3 have no road
+  (most of sg_whs, cm_brx_pln and ed_mkt, every Oxnard job of ed_mkt). How stock routes from inside a yard is not in the specs.
+- `market_km.rs` (the stock generator's km) never drives through a HIDDEN edge and starts at the source's gate. Against
+  the stock save S1, 265 of 6313 company pairs then have no road although stock gives them a km; most are farms (bn_farm
+  El Centro, sc_frm Indio, evg_frm Council Bluffs) as source or target. So the bits we mark HIDDEN likely include items
+  stock routes through. Asked the specs lane which flags those are.
+- Job 35:3 (ed_mkt Barstow to Page & Price Paper, Oxnard): its way out of the ed_mkt yard needs a hidden item, so the
+  drive does not route on main though the offer exists.
