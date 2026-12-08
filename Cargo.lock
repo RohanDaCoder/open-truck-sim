@@ -13611,6 +13611,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "bytemuck",
+ "memmap2",
  "wts-formats",
  "wts-jobs",
  "wts-trace",

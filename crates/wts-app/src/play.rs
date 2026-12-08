@@ -1176,7 +1176,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             if let Err(e) = wts_nav::cache::save(&g, &nav_path) {
                 eprintln!("lane graph not cached: {e:#}");
             }
-            g
+            wts_nav::cache::load(&nav_path).unwrap_or(g) // read back mapped: file-backed, not heap
         }
     };
     let graph = Arc::new(graph); // traffic hook (traffic.rs): the step job shares the lane graph
@@ -2278,6 +2278,10 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
             if f.streamer.stats().failed > 0 {
                 failures.push(format!("{} sectors failed to load", f.streamer.stats().failed));
+            }
+            // The lane graph is read in place from the mapped cache file (wts-nav table.rs); it was 0.46 GB of heap.
+            if graph.heap_bytes() > 64 << 20 {
+                failures.push(format!("the lane graph holds {:.0} MiB in the heap (bound 64 MiB): its arrays are no longer read from the mapped cache", mib(graph.heap_bytes())));
             }
             // Uploaded world textures keep no CPU pixels (tex_reload.rs); they were 3.9 GB of heap on this drive.
             let cpu_tex = f.renderer.texture_stats().cpu_bytes;

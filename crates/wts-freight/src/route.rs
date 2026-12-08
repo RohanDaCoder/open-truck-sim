@@ -272,10 +272,10 @@ mod tests {
         let lane = |i: u32, flags: u16| Edge { first_point: 2 * i, succ_start: i, succ_count: u8::from(i < 2), length: 50.0, point_count: 2, flags, ..Edge::zeroed() };
         let points = (0..6).map(|i| [(i / 2 * 50 + i % 2 * 50) as f32, 0.0, 0.0]).collect();
         let graph = Graph {
-            sectors: vec![SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 3, point_start: 0, point_count: 6 }],
+            sectors: vec![SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 3, point_start: 0, point_count: 6 }].into(),
             points,
-            edges: vec![lane(0, eflag::HIDDEN), lane(1, eflag::HIDDEN), lane(2, 0)],
-            succ: vec![1, 2],
+            edges: vec![lane(0, eflag::HIDDEN), lane(1, eflag::HIDDEN), lane(2, 0)].into(),
+            succ: vec![1, 2].into(),
             ..Graph::default()
         };
         let hit = |edge, s| Hit { edge, s, distance: 0.0, position: [0.0; 3] };
