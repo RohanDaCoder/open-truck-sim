@@ -224,6 +224,10 @@ struct Band<'a> {
     /// vertices (spec yard-rows-14-17 7.1: plant height is the surface of the terrain grid's own vertices).
     nodes: (&'a Node, &'a Node),
     section: crate::build::Section<'a>,
+    /// Sphere inclusion mode (spec world-content-2 18.4.3): only points inside some sphere are kept.
+    inclusion: bool,
+    /// The side's noise level and join rows (spec terrain-noise.md 2, 3): plant height follows the ground mesh.
+    noise: crate::terrain::SideNoise,
 }
 
 /// The nine (min, max) scale pairs, indexed by `scale_type`.
@@ -236,6 +240,29 @@ const NO_DISTANCE: u32 = 0x4000_0000;
 const FORCE_DISTANCE: u32 = 0x6000_0000;
 /// Item flag bit 13: no distance hi-poly for the whole item.
 const ITEM_NO_DISTANCE: u32 = 1 << 13;
+
+/// Sphere inclusion mode (spec world-content-2 18.4.3): on only for a curve item (type 0x27, our `BezierPatch`) whose
+/// header flags have bit 8 (0x100) set; any other item kind with that bit stays in normal mode.
+fn inclusion_mode(type_id: u32, flags: u32) -> bool {
+    type_id == 0x27 && flags & 0x100 != 0
+}
+
+/// The item's spheres against one plant point (spec world-content-2 18.4.1): the first sphere in list order that holds
+/// the point (edge inside) decides. `None`: the point is removed (normal mode: kind 1; inclusion mode: no sphere holds
+/// it). `Some(kind)`: kept, with the kind of the sphere that holds it, if any (2 forces the sprite, 3 the hi model).
+fn sphere_test(spheres: &[([f64; 3], f64, u32)], pos: DVec3, inclusion: bool) -> Option<Option<u32>> {
+    let kind = spheres
+        .iter()
+        .find(|(c, rad, _)| {
+            let (ex, ey, ez) = (pos.x - c[0], pos.y - c[1], pos.z - c[2]);
+            ex * ex + ey * ey + ez * ez <= rad * rad
+        })
+        .map(|s| s.2);
+    match (inclusion, kind) {
+        (true, None) | (false, Some(1)) => None,
+        _ => Some(kind),
+    }
+}
 
 /// A distribution map (`.dmd`): one 8-bit channel, row-major, repeating every `tex_gen` metres.
 pub struct DistMap {
@@ -321,17 +348,36 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
     let origin = DVec3::from(node_position(a));
     let size = band.width as f32;
     let sec = &band.section;
+    // The join and the noise follow the ground's own rule (`build::terrain_strip`, spec terrain-noise.md 2 and 3): over
+    // the first K stored rows the previous profile blends in by smoothstep (column distances linearly), and the noise of
+    // the world position is added to the height of the vertices that take it.
+    let noise = band.noise;
+    let k = if noise.join_rows > 0 { noise.join_rows.min(qy) } else { 0 };
+    let prev_cross: Option<Vec<f32>> = sec.from.and_then(|(p0, _)| p0).map(|p0| p0.vertices(size).into_iter().map(|(d, _)| d).collect()).filter(|v: &Vec<f32>| v.len() == qx + 1);
     let mut grid = Vec::with_capacity((qy + 1) * (qx + 1));
     for r in 0..=qy {
         let t = r as f64 / qy as f64;
         let (p, right, up, _) = crate::build::frame(a, b, t);
         for c in 0..=qx {
-            let d = dist(c);
+            let mut d = dist(c);
             let mut h = crate::terrain::height(sec.profile, sec.coef, d as f32, size);
             if let Some((p0, c0)) = sec.from {
-                h = crate::terrain::height(p0, c0, d as f32, size) * (1.0 - t as f32) + h * t as f32;
+                if k > 0 {
+                    let lin = (r as f32 / k as f32).min(1.0);
+                    if let Some(pc) = &prev_cross {
+                        d = f64::from(pc[c] + (d as f32 - pc[c]) * lin);
+                    }
+                    let prev = crate::terrain::height(p0, c0, d as f32, size);
+                    h = prev + (h - prev) * crate::terrain::join_weight(r, k);
+                } else {
+                    h = crate::terrain::height(p0, c0, d as f32, size) * (1.0 - t as f32) + h * t as f32;
+                }
             }
-            let mut w = p + right * (band.side * (band.base + d)) + up * f64::from(h);
+            let across = p + right * (band.side * (band.base + d));
+            if noise.factor > 0.0 && crate::terrain::noisy(r, c, qy, k, noise.quiet) {
+                h += crate::terrain::noise(across.x, across.z) * noise.factor;
+            }
+            let mut w = across + up * f64::from(h);
             if let Some(o) = crate::terrain::quad_offset(band.quads, r as u16, c as u16) {
                 let moved_to = origin + DVec3::new(f64::from(o[0]), f64::from(o[1]), f64::from(o[2]));
                 if moved_to.distance(w) < crate::sidewalk::MOVED_LIMIT {
@@ -377,6 +423,10 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
             if d3 > e2 && d3 > d1 {
                 v3 = o1.lerp(o3, (e2 - d1) / (d3 - d1));
             }
+            // A cell whose four corners all sit inside one kind-1 sphere is dropped before any draw (spec yard-rows-14-17 7.3).
+            if !band.inclusion && spheres.iter().any(|(c, rad, k)| *k == 1 && [v0, v1, v2, v3].iter().all(|v| (*v - DVec3::from(*c)).length_squared() <= rad * rad)) {
+                continue;
+            }
             let corners = [v0, v1, v2, v3];
             let (min_x, max_x) = corners.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.x), a.1.max(p.x)));
             let (min_z, max_z) = corners.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.z), a.1.max(p.z)));
@@ -397,14 +447,6 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                             continue;
                         };
                         let pos = DVec3::new(p.0, y, p.1);
-                        // The first sphere that holds the point decides: kind 1 removes it, kind 2 forces the sprite, kind 3 forces hi-poly.
-                        let held = spheres.iter().find(|(c, rad, _)| {
-                            let (ex, ey, ez) = (pos.x - c[0], pos.y - c[1], pos.z - c[2]);
-                            ex * ex + ey * ey + ez * ez <= rad * rad
-                        });
-                        if held.is_some_and(|s| s.2 == 1) {
-                            continue;
-                        }
                         // Draw order per kept point: model, scale (when the range is not one value), rotation.
                         // A distribution map picks the model from its byte (0 drops the point before any draw).
                         let plant = if let Some(m) = band.dmap {
@@ -420,6 +462,8 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                         let scale = if hi > lo { lo + mt.unit() as f32 * (hi - lo) } else { lo };
                         let scale = (scale * 127.5).trunc() / 127.5;
                         let yaw = ((mt.unit() * 256.0).trunc() / 256.0 * std::f64::consts::TAU) as f32;
+                        // The draws come first: a point a sphere then removes has still used them (spec prefab-vegetation 1.5).
+                        let Some(held) = sphere_test(spheres, pos, band.inclusion) else { continue };
                         if out.len() >= cap {
                             return;
                         }
@@ -432,7 +476,7 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                         }
                         // Hi or sprite, decided once: inside the hi-poly distance of the row's reference point (3D); kinds 2 and 3 override.
                         let inside = (pos - mid).length_squared() < hi_d2;
-                        let low = match held.map(|s| s.2) {
+                        let low = match held {
                             Some(2) => true,
                             Some(3) => false,
                             _ => !(distance_rule && inside),
@@ -765,8 +809,8 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
             .flat_map(|(_, width, bands, ..)| bands.iter().map(|v| v.end.to_f64().min(*width)))
             .fold(0.0, f64::max)
             + base[0].max(base[1]);
-        // Spheres: only this item's own list (spec world-content-2 18.4), centres moved to world by the item origin
-        // (taken as node 0's position: the spec does not name the origin; the one item with spheres near b28 fits its bounds).
+        // Spheres: only this item's own list (spec world-content-2 18.4), centres moved to world by the item's stored
+        // position, never its box (18.4.3): node 0 (for roads node 0 against the node midpoint is still open; node 0 until a still settles it).
         let mut spheres = Vec::new();
         match (&item.data, map.data.get(&item.header.uid)) {
             (ItemData::Road(_), Some(DataPayload::Road(d))) => spheres_of(&d.vegetation_spheres, &mut spheres),
@@ -799,6 +843,11 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
         }
         for (si, (side, width, bands, quads, profile)) in sides.iter().enumerate() {
             let is_road = matches!(item.data, ItemData::Road(_));
+            let noise = match &item.data {
+                ItemData::Road(_) => crate::terrain::SideNoise::road(item.header.flags, si == 1),
+                ItemData::Terrain(_) => crate::terrain::SideNoise::terrain(item.header.flags, si == 1),
+                _ => crate::terrain::SideNoise::default(),
+            };
             let base = base[si];
             let ground = crate::build::terrain_profile(defs, profile);
             let cols: Vec<f32> = match &ground {
@@ -824,7 +873,7 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
                 let item_flags = if matches!(item.data, ItemData::Terrain(_)) { item.header.flags } else { 0 };
                 let stream = stream_seed(side_index(*side), bi as u32, seed);
                 let first = out.len();
-                place_band(&curve, &Band { veg, models: &set.weighted, unique: &set.unique, dmap, item_flags, side: *side, base, width: *width, seed: stream, quads, cols: &cols, nodes: (a, b), section: crate::build::Section { profile: ground.as_ref(), coef, from: previous.as_ref().map(|(p, c)| (p.as_ref(), *c)) } }, &spheres, &area, &mut out, cap);
+                place_band(&curve, &Band { veg, models: &set.weighted, unique: &set.unique, dmap, item_flags, side: *side, base, width: *width, seed: stream, quads, cols: &cols, nodes: (a, b), inclusion: inclusion_mode(item.data.type_id(), item.header.flags), noise, section: crate::build::Section { profile: ground.as_ref(), coef, from: previous.as_ref().map(|(p, c)| (p.as_ref(), *c)) } }, &spheres, &area, &mut out, cap);
                 // `WTS_PROBE_VEG=x,z,radius` prints every band plant near a point with the band it came from.
                 if let Some(at) = probe.as_ref() {
                     for p in out[first..].iter().filter(|p| (p.position[0] - at[0]).hypot(p.position[2] - at[1]) <= at[2]) {
@@ -885,13 +934,18 @@ mod tests {
     }
 
     fn run_full(v: &Vegetation, words: Vec<u32>, qx: u16, spheres: &[([f64; 3], f64, u32)], seed: u32, item_flags: u32, dmap: Option<&DistMap>) -> Vec<Placement> {
+        run_noise(v, words, qx, spheres, seed, item_flags, dmap, crate::terrain::SideNoise::default())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_noise(v: &Vegetation, words: Vec<u32>, qx: u16, spheres: &[([f64; 3], f64, u32)], seed: u32, item_flags: u32, dmap: Option<&DistMap>, noise: crate::terrain::SideNoise) -> Vec<Placement> {
         let curve = Curve::from_nodes(&node(0.0, 0.0), &node(0.0, -100.0));
         let models = vec![Plant { hi: "/a.pmd".into(), sprite: Some("/a_sprite.pmd".into()) }, Plant { hi: "/b.pmd".into(), sprite: None }];
         let quads = QuadInfo { size_x: qx, size_y: 25, quads: words, ..Default::default() };
         let cols: Vec<f32> = (1..=qx).map(|c| f32::from(c) * 10.0).collect();
         let mut out = Vec::new();
         let (a, b) = (node(0.0, 0.0), node(0.0, -100.0));
-        place_band(&curve, &Band { veg: v, models: &models, unique: &models, dmap, item_flags, side: 1.0, base: 0.0, width: f64::from(qx) * 10.0, seed, quads: &quads, cols: &cols, nodes: (&a, &b), section: crate::build::Section { profile: None, coef: 0.0, from: None } }, spheres, &big(), &mut out, 100_000);
+        place_band(&curve, &Band { veg: v, models: &models, unique: &models, dmap, item_flags, side: 1.0, base: 0.0, width: f64::from(qx) * 10.0, seed, quads: &quads, cols: &cols, nodes: (&a, &b), inclusion: false, noise, section: crate::build::Section { profile: None, coef: 0.0, from: None } }, spheres, &big(), &mut out, 100_000);
         out
     }
 
@@ -930,6 +984,23 @@ mod tests {
         let right = DVec3::new(-tan.z, 0.0, tan.x).normalize();
         let moved = curve_plant_sample(&path, t, 2.0, (0.5, 1.0));
         assert!((moved - got).distance(right * 1.5 + DVec3::Y) < 1e-9);
+    }
+
+    #[test]
+    fn plants_follow_the_noisy_ground_height() {
+        // Flat ground (no profile): without noise every plant stands at 0; with the side's noise the interior vertices move
+        // by noise x factor (spec terrain-noise.md 2), so the plants rise and sink within the table's range.
+        let v = veg(20.0, 0.0, 100.0, 5);
+        let flat = run(&v, vec![0; 25], 3, &[], 1);
+        assert!(flat.iter().all(|p| p.position[1] == 0.0));
+        let noise = crate::terrain::SideNoise { factor: 1.5, join_rows: 0, quiet: false };
+        let bumpy = run_noise(&v, vec![0; 75], 3, &[], 1, 0, None, noise);
+        assert!(bumpy.iter().any(|p| p.position[1].abs() > 0.05));
+        assert!(bumpy.iter().all(|p| p.position[1].abs() <= 1.5 * 0.76 + 1e-6));
+        // Row 0 and the last row, and columns 0 and 1, stay flat: a plant in the first row's cells is bounded by the
+        // noisy vertices of row 1 only.
+        let quiet = crate::terrain::SideNoise { factor: 0.0, ..noise };
+        assert!(run_noise(&v, vec![0; 75], 3, &[], 1, 0, None, quiet).iter().all(|p| p.position[1] == 0.0));
     }
 
     #[test]
@@ -983,6 +1054,20 @@ mod tests {
     }
 
     #[test]
+    fn inclusion_mode_keeps_only_points_inside_a_sphere() {
+        // Only a curve item (0x27) with flag bit 8 turns it on.
+        assert!(inclusion_mode(0x27, 0x100) && inclusion_mode(0x27, 0x101));
+        assert!(!inclusion_mode(0x27, 0x80) && !inclusion_mode(0x03, 0x100) && !inclusion_mode(0x04, 0x100) && !inclusion_mode(0x01, 0x100));
+        let s = [([0.0, 0.0, 0.0], 2.0, 1), ([10.0, 0.0, 0.0], 2.0, 2)];
+        let (inside1, inside2, edge, out) = (DVec3::ZERO, DVec3::new(10.0, 0.0, 0.0), DVec3::new(2.0, 0.0, 0.0), DVec3::new(5.0, 0.0, 0.0));
+        // Normal mode: kind 1 removes, the edge counts as inside, outside keeps.
+        assert_eq!((sphere_test(&s, inside1, false), sphere_test(&s, edge, false)), (None, None));
+        assert_eq!((sphere_test(&s, inside2, false), sphere_test(&s, out, false)), (Some(Some(2)), Some(None)));
+        // Inclusion mode: inside any sphere (kind 1 too) keeps, outside all removes.
+        assert_eq!((sphere_test(&s, inside1, true), sphere_test(&s, inside2, true), sphere_test(&s, out, true)), (Some(Some(1)), Some(Some(2)), None));
+    }
+
+    #[test]
     fn kind_2_forces_the_sprite_and_kind_3_the_hi_poly_model() {
         let c = [5.0, 0.0, -50.0];
         let low = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 2)], 1);
@@ -993,8 +1078,12 @@ mod tests {
         let hi = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 3)], 1);
         assert!(hi.iter().all(|p| !p.low && p.drawn_pmd() == p.model_pmd));
         // The first sphere in list order decides.
-        let first = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 3), (c, 1000.0, 1)], 1);
+        // (A small kind-1 sphere: one that held a whole cell would drop the cell before any point is tested.)
+        let first = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 3), (c, 3.0, 1)], 1);
         assert_eq!(first.len(), hi.len());
+        // A kind-1 sphere that holds every corner of a cell drops the cell whole, even behind an earlier kind-3 sphere (spec 7.3).
+        let whole = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 3), (c, 1000.0, 1)], 1);
+        assert!(whole.is_empty());
     }
 
     fn hi_veg(dist: u8) -> Vegetation {

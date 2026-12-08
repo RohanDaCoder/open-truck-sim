@@ -279,7 +279,7 @@ struct Paint {
     qx: usize,
     qy: usize,
     words: Vec<u32>,
-    /// The side's palette: `QuadInfo::colors`, 0xRRGGBB per entry (0xffffff = no tint).
+    /// The side's palette: `QuadInfo::colors`, 0x00BBGGRR per entry, red in the low byte (spec format-unknowns A.13; 0xffffff = no tint).
     colors: Vec<u32>,
     /// Distance of each cross-section vertex from the strip's inner edge, metres (the first is 0).
     cross: Vec<f32>,
@@ -384,7 +384,7 @@ impl Paint {
             let entry = self.colors.get(((w >> shift) & 0xf) as usize).copied().unwrap_or(0xff_ffff) & 0xff_ffff;
             let a = (w & 0xf) as usize;
             let bytes = if entry != 0xff_ffff {
-                [entry >> 16, entry >> 8, entry].map(|v| srgb_to_linear_byte(v & 0xff))
+                [entry, entry >> 8, entry >> 16].map(|v| srgb_to_linear_byte(v & 0xff))
             } else {
                 let f = far.get(a).map_or([[1.0; 3]; 2], |f| *f)[usize::from(w & flag != 0)];
                 f.map(|v| (v * 255.0 + 0.5).floor().clamp(0.0, 255.0) as u32)
