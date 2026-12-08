@@ -182,6 +182,10 @@ pub enum StockSlot {
     Exit,
     Drive,
     Delivery,
+    /// `autosave_job`: written when a job is taken, before the job exists (menus-and-autosave.md 4.15;
+    /// save-job-take.md 6 step 2). The job menu calls it with the pre-take state.
+    #[allow(dead_code)] // the job-menu lane calls it before `save_take::build`
+    Job,
 }
 
 /// Real seconds between `autosave_drive` writes (4.14; 120 s on special-transport jobs, which
@@ -195,6 +199,7 @@ impl StockSlot {
             // Autosaves carry an empty name; the load list shows "- Autosave -" (4.13).
             StockSlot::Exit | StockSlot::Delivery => ("autosave".into(), ""),
             StockSlot::Drive => (profile.next_rotating_slot("autosave_drive"), ""),
+            StockSlot::Job => (profile.next_rotating_slot("autosave_job"), ""),
         }
     }
 }
@@ -258,7 +263,9 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: Stock
     }
     game.set_money(crate::ui::status::balance()).map_err(err)?;
     // The live camera (save-delivery.md 10.2): ots has interior (2) and chase (1).
-    game.set_camera_mode(if state.view == "chase" { 1 } else { 2 }).map_err(err)?;
+    // `autosave_job` is written from the job screen: stock records its UI camera, 14 (save-job-take.md 5).
+    let camera = if kind == StockSlot::Job { 14 } else if state.view == "chase" { 1 } else { 2 };
+    game.set_camera_mode(camera).map_err(err)?;
     if let Some((litres, tank)) = *FUEL.lock().unwrap_or_else(|e| e.into_inner()) {
         if tank > 0.0 {
             game.set_fuel(litres / tank, tank).map_err(err)?;
@@ -703,6 +710,24 @@ mod tests {
         let back = load_stock(&dir, p.file_name().unwrap().to_str().unwrap()).unwrap();
         assert!((back.truck.position[0] - state.truck.position[0]).abs() < 0.01);
         assert_eq!(back.stock_job.is_some(), state.stock_job.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The pre-take `autosave_job` (menus-and-autosave.md 4.15): the next rotating job slot, the job
+    /// screen camera (14), no job. `OTS_TEST_PROFILE` as below.
+    #[test]
+    fn pre_take_autosave_job_lands_in_the_job_slot() {
+        let Ok(src) = std::env::var("OTS_TEST_PROFILE") else { return };
+        let dir = temp_path("job-slot");
+        let _ = std::fs::remove_dir_all(&dir);
+        copy_dir(Path::new(&src), &dir).unwrap();
+        let profile = wts_save::profile::Profile::open(&dir).unwrap();
+        let expect = profile.next_rotating_slot("autosave_job");
+        let state = load_stock(&dir, "autosave").unwrap();
+        let p = write_stock(&dir, "autosave", &state, StockSlot::Job).unwrap();
+        assert!(p.ends_with(&expect), "{} vs {expect}", p.display());
+        let g = profile.load_game(&expect).unwrap();
+        assert_eq!(g.camera_mode(), Some(14));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
