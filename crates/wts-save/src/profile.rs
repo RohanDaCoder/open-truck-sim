@@ -109,7 +109,7 @@ impl Profile {
             name: unquote(get("profile_name")),
             company_name: unquote(get("company_name")),
             map: if map_path.contains("usa") { "usa".into() } else { "europe".into() },
-            brand: get("brand").into(),
+            brand: unquote(get("brand")),
             experience: get("cached_experience").parse().unwrap_or(0),
             distance_km: get("cached_distance").parse().unwrap_or(0),
         })
