@@ -32,13 +32,18 @@ pub fn describe(d: &ItemData) -> String {
             a.tags.iter().map(ToString::to_string).collect::<Vec<_>>()
         ),
         ItemData::Hinge(h) => format!(" model {} look {}", h.model, h.look),
-        ItemData::Company(c) => format!(
-            " company {} city {} spawn nodes {} flags {:x?}",
-            c.company,
-            c.city,
-            c.spawn_node_uids.len(),
-            c.spawn_node_flags
-        ),
+        ItemData::Company(c) => {
+            // Both layouts: 898 keeps its spawn nodes in six lists, 900+ in one
+            // list with a flag word per node; `spawn_points` merges them.
+            let spawns = c.spawn_points();
+            format!(
+                " company {} city {} spawn nodes {} flags {:x?}",
+                c.company,
+                c.city,
+                spawns.len(),
+                spawns.iter().map(|(_, f)| *f).collect::<Vec<_>>()
+            )
+        }
         ItemData::Gate(g) => format!(" model {}", g.model),
         ItemData::TrafficArea(t) => format!(
             " rule {} range {} tags {:?}",
