@@ -97,7 +97,9 @@ pub struct Adviser {
     /// `OTS_HUD=all`: the parking brake lamp is drawn whatever the brake does (pictures).
     pub lamp_test: bool,
     /// The speed limit shown, and seconds since the lane under the truck was looked up.
-    limit: u32,
+    limit: crate::hud_stock::LimitSign,
+    /// The per-frame limit L, m/s, from the last lane lookup (hud-driving.md A.1).
+    lane_limit: f32,
     limit_age: f64,
     /// Country id to the zone abbreviation of the state's `time_zone_name`, and the country the truck is in.
     zones: HashMap<u8, String>,
@@ -317,7 +319,7 @@ impl Adviser {
         Ok(Adviser {
             bars: Default::default(),
             dial_step: [step, divisor],
-            sel, assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: MINI_START, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: 0, limit_age: f64::INFINITY, zones: adviser_parity::zone_names(vfs), country: 0, vfs: vfs.clone(), job_icon: None, card: CardText { generation: u64::MAX, ..CardText::default() }, places: city_places(vfs), rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
+            sel, assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: MINI_START, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: crate::hud_stock::LimitSign::default(), lane_limit: 0.0, limit_age: f64::INFINITY, zones: adviser_parity::zone_names(vfs), country: 0, vfs: vfs.clone(), job_icon: None, card: CardText { generation: u64::MAX, ..CardText::default() }, places: city_places(vfs), rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
     }
 
     /// What the world shows this frame: the clock's hour (none while it is off) and whether the truck's lights are on.
@@ -379,22 +381,25 @@ impl Adviser {
         crate::hud::clock_shown(hours); // the dash clock reads this one
         self.limit_age += dt;
         if self.limit_age > 0.25 {
-            self.limit_age = 0.0;
-            // Junction curves carry no limit: the last road's stays up, as in the game.
+            let looked = std::mem::take(&mut self.limit_age) as f32;
             // The state under the truck: any road within 400 m (a yard is off the lanes), for the clock's zone.
             if let Some(c) = graph.nearest(s.position, 1.0).filter(|hit| hit.distance < 400.0).map(|hit| graph.edges[hit.edge as usize].country).filter(|&c| c != 0) {
                 self.country = c;
             }
-            if let Some(hit) = graph.nearest(s.position, 1.0).filter(|hit| hit.distance < 12.0) {
+            let hit = graph.nearest(s.position, 1.0);
+            if let Some(hit) = hit.filter(|hit| hit.distance < 12.0) {
                 self.driven.visit(o, graph, hit.edge); // driven.rs: the road under the truck turns to the driven color
+            }
+            // HUD lane (hud-driving.md A.1 to A.3): L comes from the lane match (sideways offset up to 2.7 m, kept 3 s),
+            // 0 with no lane. A lane with no limit in our data counts as "no speed class" (-1: the last number stays).
+            let matched = hit.filter(|hit| hit.distance <= crate::hud_stock::LANE_SIDE_M).map(|hit| {
                 let e = &graph.edges[hit.edge as usize];
                 let kph = f32::from(if e.truck_kph > 0 { e.truck_kph } else { e.speed_kph });
-                if kph > 0.0 {
-                    // HUD lane (hud-driving.md 2.6): m/s x 3.6 x unit factor, half up.
-                    self.limit = crate::hud_stock::display_speed(kph / 3.6, crate::hud_stock::unit_factor(self.metric));
-                }
-            }
+                if kph > 0.0 { kph / 3.6 } else { -1.0 }
+            });
+            self.lane_limit = self.limit.limit(matched, looked);
         }
+        self.limit.update(self.lane_limit, crate::hud_stock::unit_factor(self.metric));
 
         // The texts this frame, formatted on the stack.
         let (mut speed, mut limit, mut clock, mut gear): (TextBuf<8>, TextBuf<8>, TextBuf<24>, TextBuf<8>) = (TextBuf::new(), TextBuf::new(), TextBuf::new(), TextBuf::new());
@@ -404,15 +409,15 @@ impl Adviser {
         let factor = hs::unit_factor(self.metric);
         let shown_speed = hs::display_speed(s.speed, factor);
         let _ = write!(speed, "{shown_speed}");
-        let _ = write!(limit, "{}", self.limit);
+        let _ = write!(limit, "{}", self.limit.shown().unwrap_or(0));
         let mut speed_hex: TextBuf<8> = TextBuf::new();
-        hs::write_abgr(&mut speed_hex, hs::speed_colour(shown_speed, (self.limit > 0).then_some(self.limit), hs::SPEED_WARNING, factor));
+        hs::write_abgr(&mut speed_hex, hs::speed_colour(shown_speed, self.limit.shown(), hs::SPEED_WARNING, factor));
         let now_min = (u64::from(day) * 1440 + ((hours.rem_euclid(24.0) * 60.0 + 1e-4) as u64).min(1439)) % 10_080;
         let zone = self.zones.get(&self.country).map(String::as_str);
         // The zone offset is not loaded: with `g_time_zones` 0 (fresh profile) it is not used.
         hs::write_clock(&mut clock, hs::local_minutes(now_min, 0, hs::TIME_ZONES), self.metric, zone, hs::TIME_ZONES);
         let (reverse, crawl_f, crawl_r) = hs::feed::gearbox_now();
-        hs::write_gear(&mut gear, s.gear, None, reverse, crawl_f, crawl_r, hs::AUTO_PREFIX);
+        hs::write_gear(&mut gear, s.gear, None, reverse, crawl_f, crawl_r, hs::auto_prefix(hs::feed::transmission_now()));
         let (fuel_v, fuel_warn) = hs::feed::fuel_now().unwrap_or((1.0, false));
         let mut fuel_text: TextBuf<16> = TextBuf::new();
         let _ = write!(fuel_text, "{fuel_v}");
@@ -521,7 +526,7 @@ impl Adviser {
                     }
                     match item.id {
                         1301 | 2301 => args = [speed.as_str(), unit, speed_hex.as_str(), ""],
-                        1302 if self.limit == 0 => continue,
+                        1302 if self.limit.shown().is_none() => continue,
                         1302 => args[0] = limit.as_str(),
                         1101 => args[0] = clock.as_str(),
                         4020 => args = [money.as_str(), week.as_str(), "", ""],
