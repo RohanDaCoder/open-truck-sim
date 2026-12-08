@@ -413,6 +413,17 @@ pub fn set_looking(on: bool) {
     s.looking = on;
 }
 
+/// The right stick past its dead zone (x right, y up), each -1 to 1, zero while LB holds it for shifting. Not gated
+/// by [`set_looking`]: the chase camera reads it too.
+pub fn look_stick() -> (f64, f64) {
+    let s = state();
+    if s.raw[LB] > 0.5 {
+        return (0.0, 0.0);
+    }
+    let dead = |v: f32| if v.abs() < LOOK_DEAD { 0.0 } else { f64::from((v.abs() - LOOK_DEAD) / (1.0 - LOOK_DEAD) * v.signum()) };
+    (dead(s.raw[RX]), dead(s.raw[RY]))
+}
+
 /// Where the head is turned, degrees: yaw to the right, pitch up.
 pub fn look() -> (f64, f64) {
     let s = state();
