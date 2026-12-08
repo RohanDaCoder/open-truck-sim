@@ -68,7 +68,7 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
     ground.set_known(builder_ground.sectors());
 
     let nav_path = wts_nav::cache::path_for(&c.game)?;
-    let graph = Arc::new(wts_nav::cache::load(&nav_path)?);
+    let graph = Arc::new(wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?);
     let spec = TruckSpec::load(&vfs, &TruckChoice { truck: "kenworth.w900", chassis: Some("6x4_mid"), engine: Some("isx15_550"), transmission: Some("18_speed_retarder") })?;
 
     let fdefs = Defs::load(&vfs);
@@ -802,7 +802,7 @@ fn arrive_env() -> anyhow::Result<()> {
     let vfs = Arc::new(Vfs::open(Path::new(&game))?);
     let jobs = Jobs::new(0);
     let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
-    let graph = wts_nav::cache::load(&nav_path)?;
+    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
     let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
     let lane = |e: u32| {
         let ed = &graph.edges[e as usize];
@@ -881,7 +881,7 @@ fn offer_list_env() -> anyhow::Result<()> {
     let vfs = Arc::new(Vfs::open(Path::new(&game))?);
     let jobs = Jobs::new(0);
     let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
-    let graph = wts_nav::cache::load(&nav_path)?;
+    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
     let fdefs = Defs::load(&vfs);
     let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
     for seed in std::env::var("OTS_SIM_SEEDS").unwrap_or_else(|_| "1".into()).split(',').filter_map(|s| s.trim().parse::<u64>().ok()) {

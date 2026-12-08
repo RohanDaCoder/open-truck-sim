@@ -152,6 +152,11 @@ impl Look {
     }
 }
 
+/// Spec route-advisor.md 1.5: a map item whose node 0 carries flag bit 25 (`0x02000000`) is slow-time.
+pub fn slow_time(node0_flags: u32) -> bool {
+    node0_flags & 1 << 25 != 0
+}
+
 struct RawNode {
     uid: u64,
     pos: P3,
@@ -789,6 +794,11 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
             };
             if hidden {
                 e.flags |= eflag::HIDDEN;
+            }
+            // Spec route-advisor.md 1.5: an item is slow-time (time compression 3) when its node 0 has flag bit 25.
+            let node0 = if road { Some(raw.roads[e.item as usize].n0) } else { raw.prefabs.get(e.item as usize - raw.roads.len()).and_then(|p| p.nodes.first().copied()) };
+            if node0.and_then(|u| node_index.get(&u)).is_some_and(|&i| slow_time(nodes[i as usize].flags)) {
+                e.flags |= eflag::SLOW_TIME;
             }
             e
         }));
@@ -1891,4 +1901,20 @@ pub fn road_lanes(look: &wts_formats::sii::Unit, left_hand: bool, a: ([f64; 3], 
         }
     }
     out
+}
+
+#[cfg(test)]
+mod slow_time_tests {
+    use super::*;
+
+    #[test]
+    fn city_item_is_slow_time_and_road_is_not() {
+        // A city prefab's node 0 with bit 25 (and its companion bit 24): time compression 3.
+        let city = slow_time(0x0300_0000);
+        assert!(city);
+        assert_eq!(crate::time_compression(eflag::SLOW_TIME), 3.0);
+        // An open road's node 0 without it: 19.
+        assert!(!slow_time(0x0100_0000));
+        assert_eq!(crate::time_compression(0), 19.0);
+    }
 }
