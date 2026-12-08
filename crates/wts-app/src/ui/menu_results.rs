@@ -198,7 +198,7 @@ impl Results {
             let i = v.result.reward;
             (v.defs.reward_medal.get(i).cloned().unwrap_or_else(|| "delivery2".into()), locale.expand(v.defs.reward_title.get(i).map(String::as_str).unwrap_or("")))
         };
-        screen.set_args(MEDAL_TEXT, &[&medal, &title]);
+        screen.set_value(vfs, &mut assets, o, r, MEDAL_TEXT, &[&medal, &title]);
 
         let table = rows(v);
         let ids = Layout::ids();
@@ -214,15 +214,15 @@ impl Results {
             }
         }
         let green = "<color value=@@clr_green@@>";
-        screen.set_args(TOTAL_MONEY, &[&format!("{green}{}", money_cell(v.result.payout.max(0)))]);
+        screen.set_value(vfs, &mut assets, o, r, TOTAL_MONEY, &[&format!("{green}{}", money_cell(v.result.payout.max(0)))]);
         let gained = v.result.xp.gained();
         let xp_color = if gained < 0 { "<color value=@@clr_red@@>" } else { green };
-        screen.set_args(TOTAL_XP, &[&format!("{xp_color}{}{}", if gained < 0 { "" } else { "+ " }, xp_cell(gained, &xp_word))]);
+        screen.set_value(vfs, &mut assets, o, r, TOTAL_XP, &[&format!("{xp_color}{}{}", if gained < 0 { "" } else { "+ " }, xp_cell(gained, &xp_word))]);
 
         let level_word = locale.get("profile_level").unwrap_or("Level").to_string();
         let now = v.level;
-        screen.set_args(LEVEL_LOW, &[&format!("{level_word} <color value=@@clr_white@@>{}", now)]);
-        screen.set_args(LEVEL_HIGH, &[&format!("{level_word} <color value=@@clr_white@@>{}", now + 1)]);
+        screen.set_value(vfs, &mut assets, o, r, LEVEL_LOW, &[&format!("{level_word} <color value=@@clr_white@@>{}", now)]);
+        screen.set_value(vfs, &mut assets, o, r, LEVEL_HIGH, &[&format!("{level_word} <color value=@@clr_white@@>{}", now + 1)]);
         screen.set_args(NAME_LOW, &[v.level_name]);
         screen.set_args(NAME_HIGH, &[v.next_level_name]);
         let (frac, _, cost) = bar_fraction(&v.defs.level_xp, v.level, v.xp);

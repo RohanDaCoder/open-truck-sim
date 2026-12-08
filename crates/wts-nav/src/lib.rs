@@ -76,6 +76,12 @@ pub mod eflag {
     pub const HIDDEN: u16 = 2048;
     /// The lane's map item is slow-time: its node 0 has flag bit 25 (cities). Spec route-advisor.md 1.5.
     pub const SLOW_TIME: u16 = 4096;
+    /// The start node's vehicle restriction field closes the lane to trucks (job-offers-answers.md 11.2).
+    pub const TRUCK_CLOSED: u16 = 8192;
+    /// Slow-time and in a city (job-offers-answers.md 11.8 (1)): the route planner takes the urban speed limit.
+    pub const IN_CITY: u16 = 16384;
+    /// A roundabout prefab (prefab item header bit 3, 11.8 (4)): the planner's cost x2.
+    pub const ROUNDABOUT: u16 = 32768;
 }
 
 /// The time compression of a lane by its flags (route-advisor.md): 3 on slow-time items, else 19.
@@ -195,6 +201,15 @@ pub struct ItemInfo {
     pub aux: u32,
 }
 
+/// A prefab exit map point (nav flag 0x400) in world space (job-offers-answers.md 11.9).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct Exit {
+    /// Uid of the prefab item.
+    pub prefab: u64,
+    pub pos: [f64; 3],
+}
+
 /// Road look of a road item (`def/world/road_look*.sii`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -257,6 +272,15 @@ pub struct Graph {
     pub segs: Vec<Seg>,
     /// Landmark distances, [`alt::WIDTH`] per edge; empty when not built.
     pub alt: Vec<f32>,
+    /// Per edge: the item curve length the route advisor sums (route-advisor 2.2): road, the
+    /// centre line node to node; prefab, the stored nav-curve length. Empty: use [`Edge::length`].
+    pub curve_len: Vec<f32>,
+    /// Map nodes an offer route may start or end at (job-offers-answers.md 11.7 (3)), world position.
+    pub snap_nodes: Vec<[f64; 3]>,
+    /// Per edge: index into [`Graph::snap_nodes`] of its start and end map node, `u32::MAX` for none.
+    pub edge_snap: Vec<[u32; 2]>,
+    /// Prefab exit points, by prefab uid, each prefab's in file order.
+    pub exits: Vec<Exit>,
     /// The build's table, as `wts-nav stats` prints it.
     pub report: String,
 }

@@ -100,6 +100,10 @@ pub struct Descriptor {
     pub sign_count: u32,
     pub semaphore_count: u32,
     pub map_point_count: u32,
+    /// Map points whose navigation flags have 0x400 (prefab exit), model space, file order. Record of
+    /// 48 bytes at the table of header 0x50: nav flags u32 at +0x04, position at +0x08 (SCS Blender Tools
+    /// `consts.py` MPNF and `exp/pip/map_point.py`; ts-map `TsPrefab.cs`).
+    pub exits: Vec<[f32; 3]>,
 }
 
 /// Spawn point type names, as listed by ts-map.
@@ -332,6 +336,11 @@ pub fn parse(data: &[u8]) -> Result<Descriptor, Error> {
         })
         .collect::<Result<_, Error>>()?;
 
+    // Map points (prefab exit = nav flag 0x400); a table that does not fit leaves the list empty.
+    let exits = b
+        .table(b.u32(0x50)? as usize, map_point_count, 48)
+        .map(|at| at.into_iter().filter(|&p| b.u32(p + 4).is_ok_and(|f| f & 0x400 != 0)).filter_map(|p| b.floats(p + 8).ok()).collect())
+        .unwrap_or_default();
     Ok(Descriptor {
         version,
         semaphores,
@@ -342,5 +351,6 @@ pub fn parse(data: &[u8]) -> Result<Descriptor, Error> {
         sign_count,
         semaphore_count,
         map_point_count,
+        exits,
     })
 }

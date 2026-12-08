@@ -56,16 +56,16 @@ impl Xp {
     pub fn sum(&self) -> i64 {
         self.base + self.long_distance + self.adr + self.valuable + self.fragile + self.urgent + self.parking
     }
-    /// XP gained; negative when the penalties are larger (the floor at the level start is `Economy::deliver`'s).
+    /// XP gained: the parts minus the penalties, never below 0 (skills.md B8, economy.md 3 step 11).
     pub fn gained(&self) -> i64 {
-        self.sum() - self.late - self.damage
+        (self.sum() - self.late - self.damage).max(0)
     }
 }
 
 /// Cargo damage at or below this counts as none (spec `damage-effects.md` 9).
 pub const DAMAGE_NEGLIGIBLE: f32 = 0.01;
 
-fn counted_damage(pct: f32) -> f32 {
+pub fn counted_damage(pct: f32) -> f32 {
     if pct <= DAMAGE_NEGLIGIBLE { 0.0 } else { pct }
 }
 
@@ -176,12 +176,13 @@ mod tests {
     }
 
     #[test]
-    fn penalties_can_make_the_xp_negative() {
+    fn penalties_above_the_parts_give_zero_xp() {
         let mut r = job();
         r.cargo_damage_pct = 40.0;
         r.distance_xp_km = 1.0;
         let x = xp(&defs(), &r, &Skills::default());
-        assert!(x.gained() < 0);
+        assert!(x.sum() < x.late + x.damage);
+        assert_eq!(x.gained(), 0);
     }
 
     #[test]

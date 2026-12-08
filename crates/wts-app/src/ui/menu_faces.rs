@@ -16,6 +16,8 @@ const COLUMNS: u32 = 20;
 pub struct Faces {
     /// The picture numbers (file names), ascending.
     pub ids: Vec<u32>,
+    /// Whether each face is a woman's: the "+" of its entry in `driver_names.sii`.
+    pub female: Vec<bool>,
     atlas: Option<AtlasId>,
     rows: u32,
 }
@@ -24,8 +26,13 @@ impl Faces {
     pub fn load(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer) -> Faces {
         let (files, _) = vfs.list("/material/ui/driver");
         let mut ids: Vec<u32> = files.iter().filter_map(|f| f.strip_suffix(".mat")).filter_map(|n| n.parse().ok()).collect();
-        ids.sort_unstable();
+        // Plain string order of the file names ("10" < "100" < "11"), as stock sorts them (spec P4.2).
+        ids.sort_unstable_by_key(|i| i.to_string());
         ids.dedup();
+        // The per-language table gives each face its gender; a face the table lacks is not listed (spec 10.18).
+        let table = driver_table(vfs);
+        ids.retain(|i| table.contains_key(i));
+        let female: Vec<bool> = ids.iter().map(|i| table[i]).collect();
         let rows = (ids.len() as u32).div_ceil(COLUMNS).max(1);
         let (w, h) = (TILE * COLUMNS, TILE * rows);
         let mut rgba = vec![0u8; (w * h * 4) as usize];
@@ -48,7 +55,7 @@ impl Faces {
             }
         }
         let atlas = o.add_atlas(r, &rgba, w, h).ok();
-        Faces { ids, atlas, rows }
+        Faces { ids, female, atlas, rows }
     }
 
     /// Draws face number `index` (position in `ids`) into a window rectangle.
@@ -135,4 +142,19 @@ mod tests {
         assert_eq!(px[2], [170, 0, 85, 255]);
         assert_eq!(px[3], [85, 0, 170, 255]);
     }
+}
+
+/// Face number -> is a woman, from `/locale/<language>/driver_names.sii` (`en_gb` when the language has none):
+/// entries `name[N]: "+Sophie I."`, female names start with "+".
+fn driver_table(vfs: &Vfs) -> std::collections::HashMap<u32, bool> {
+    let text = vfs.read("/locale/en_gb/driver_names.sii").map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    let mut out = std::collections::HashMap::new();
+    for line in text.lines() {
+        let Some(rest) = line.trim().strip_prefix("name[") else { continue };
+        let Some((n, value)) = rest.split_once("]:") else { continue };
+        if let Ok(n) = n.parse::<u32>() {
+            out.insert(n, value.trim().trim_start_matches('"').starts_with('+'));
+        }
+    }
+    out
 }

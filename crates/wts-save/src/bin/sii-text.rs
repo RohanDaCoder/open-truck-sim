@@ -1,6 +1,10 @@
 //! `sii-text <in> <out>`: writes any save (ScsC, BSII or text) as game-style text.
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
+    if a.len() != 2 {
+        eprintln!("usage: sii-text <in> <out>");
+        std::process::exit(2);
+    }
     let b = std::fs::read(&a[0]).unwrap();
     let d = wts_save::container::decode(&b).unwrap();
     let t = if d.bytes.starts_with(b"BSII") {

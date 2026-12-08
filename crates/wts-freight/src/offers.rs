@@ -168,6 +168,9 @@ pub fn arrive(graph: &Graph, site: &Site) -> Option<(Hit, Option<usize>)> {
     best.or_else(|| Some((graph.nearest_with(site.position, 1.0, eflag::MAIN)?, None)))
 }
 
+// The drive of an offer starts at a load place inside the yard, on the yard's own roads, which are hidden
+// from the map; the hidden-item rule (world-content-2.md 22.1) is for routes between gates, and how stock
+// routes from inside a yard is not in the specs yet (asked). The offer distance is `market_km`'s.
 thread_local! {
     static SCRATCH: RefCell<(RouteScratch, Vec<u32>)> = RefCell::new((RouteScratch::allowing_hidden(), Vec::new()));
 }
@@ -236,7 +239,7 @@ mod tests {
 
     fn site(flags: &[u32]) -> Site {
         let spots = flags.iter().map(|&flags| Spot { position: [0.0; 3], heading: [0.0, 1.0], flags }).collect();
-        Site { company: String::new(), city: String::new(), position: [0.0; 3], spots, gates: Vec::new() }
+        Site { company: String::new(), city: String::new(), position: [0.0; 3], spots, gates: Vec::new(), prefab: 0, uid: 0, timed: false }
     }
 
     #[test]

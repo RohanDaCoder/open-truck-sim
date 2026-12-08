@@ -14,7 +14,7 @@ use bytemuck::Pod;
 use crate::Graph;
 
 /// Bump when the build's output or the file layout changes.
-pub const FORMAT_VERSION: u32 = 5;
+pub const FORMAT_VERSION: u32 = 10;
 const MAGIC: &[u8; 8] = b"WTSNAV\0\0";
 const DEFAULT_DIR: &str = "A:/dev/cache/wts-nav";
 
@@ -90,6 +90,10 @@ pub fn save(graph: &Graph, path: &Path) -> Result<()> {
         put(&mut w, &graph.cells)?;
         put(&mut w, &graph.segs)?;
         put(&mut w, &graph.alt)?;
+        put(&mut w, &graph.curve_len)?;
+        put(&mut w, &graph.snap_nodes)?;
+        put(&mut w, &graph.edge_snap)?;
+        put(&mut w, &graph.exits)?;
         w.flush()?;
     }
     std::fs::rename(&part, path).with_context(|| path.display().to_string())
@@ -120,5 +124,5 @@ pub fn load(path: &Path) -> Result<Graph> {
     let map = text(get(&mut r)?);
     let names = text(get(&mut r)?).split('\n').map(str::to_string).collect();
     let report = text(get(&mut r)?);
-    Ok(Graph { map, names, report, sectors: get(&mut r)?, edges: get(&mut r)?, succ: get(&mut r)?, points: get(&mut r)?, items: get(&mut r)?, looks: get(&mut r)?, cells: get(&mut r)?, segs: get(&mut r)?, alt: get(&mut r)? })
+    Ok(Graph { map, names, report, sectors: get(&mut r)?, edges: get(&mut r)?, succ: get(&mut r)?, points: get(&mut r)?, items: get(&mut r)?, looks: get(&mut r)?, cells: get(&mut r)?, segs: get(&mut r)?, alt: get(&mut r)?, curve_len: get(&mut r)?, snap_nodes: get(&mut r)?, edge_snap: get(&mut r)?, exits: get(&mut r)? })
 }

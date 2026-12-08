@@ -41,13 +41,13 @@ start_position; float3 end_position; quaternion start_rotation; quaternion end_r
 i32 x 4 next_lines; i32 x 4 prev_lines; i32 next_count; i32 prev_count; i32 semaphore_id; token
 traffic_rule; i32 nav_node_idx. The 1.62 field order was verified by R round trips.
 
-Nav curve flags: bits 0-2 and 3-4 are blinker/turn indicator bits; 5-6 allowed vehicles (older PNCF
+Nav curve flags (specs/format-unknowns.md B.1): bit 2 force no blinker, bit 3 right blinker, bit 4 left blinker; 5-6 allowed vehicles (older PNCF
 flags); bit 13 low probability; bit 14 limit displacement; bit 15 additive priority; bits 16-19 priority
 (0-15). Details of the lower bits are in W; the older wiki lists the 1.9 era flags: forced, priority,
 etc. (open question 3).
 
-**Sign (52 bytes)**: u32 type; float3 position; quaternion rotation; token model; token sign_id (or
-area); u32 flags. (Layout from W; R reads as 52 bytes.) The sign model and sign definition live in
+**Sign (52 bytes)** (specs/format-unknowns.md B.3): token name (the prefab sign locator name); float3 position (+8); quaternion rotation (+20); token model = sign id (+36); token part (+44).
+The sign model and sign definition live in
 `/def/world/sign.sii`.
 
 **Semaphore (84 bytes)**: float3 position; quaternion rotation; u32 type; f32 x 4 timing (cycle); u32

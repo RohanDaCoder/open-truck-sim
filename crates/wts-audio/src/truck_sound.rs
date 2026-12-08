@@ -96,9 +96,9 @@ pub struct TruckSoundState {
     pub wnd_right: f32,
     /// Global parameter `cabin_rot`, -pi..pi: camera yaw against the truck. Carried; nothing reads it (the spec gives no use).
     pub cabin_rot: f32,
-    /// Distance from the listener to the truck's sound sources, meters. 0 = at the source (no roll-off). The roll-off
-    /// shape and the source offsets are placeholders (`truck_buses::rolloff`); `play.rs` passes 0 for now.
-    pub source_distance: f32,
+    /// The listener (the camera) from the cab eye point in truck axes, meters: x right, y up, z back
+    /// (`truck_buses::source_offset`). Zeros: at the eye point.
+    pub listener: [f32; 3],
     /// Stalk and switch positions, for the click sounds (`sound-rules` section 8): the blinker stalk's side
     /// (not the hazard), the hazard switch, the wiper stalk's mode, the retarder lever's level, the light switch
     /// (0 off, 1 parking, 2 low beam), the high beam and the flash-to-pass.
@@ -141,7 +141,7 @@ impl Default for TruckSoundState {
             wnd_left: 0.0,
             wnd_right: 0.0,
             cabin_rot: 0.0,
-            source_distance: 0.0,
+            listener: [0.0; 3],
             stalk: TurnSignal::Off,
             hazard_switch: false,
             wiper_mode: 0,

@@ -32,6 +32,7 @@ use wts_save::profile::Profile;
 
 use super::menu_career::{self, Careers};
 use super::menu_controls::{self, Controls};
+use super::menu_intro::{self, Intro};
 use super::menu_load::{self, LoadGame};
 use super::menu_mods::{self, ModManager};
 use super::menu_options::{self, Options as OptionsPage};
@@ -62,6 +63,10 @@ struct Input {
     wheel: i32,
     quit: bool,
     resized: bool,
+    /// The right button is down.
+    right: bool,
+    /// The cursor at the last frame, for the map drag.
+    last: [f32; 2],
 }
 
 /// Which screen is up.
@@ -70,6 +75,8 @@ enum Page {
     Main,
     Wizard,
     Input,
+    /// The intro boxes (shown here by `--do intro` until the world draws them).
+    Intro,
     Careers,
     Load,
     Options,
@@ -85,6 +92,7 @@ pub struct FrontEnd {
     /// The new-career steps.
     wizard: Wizard,
     controls: Controls,
+    intro: Intro,
     careers: Option<Careers>,
     load: Option<LoadGame>,
     options: Option<OptionsPage>,
@@ -107,16 +115,17 @@ pub struct FrontEnd {
 }
 
 impl FrontEnd {
-    pub fn new(vfs: &Arc<Vfs>, o: &mut Overlay, r: &mut Renderer, profiles: Option<PathBuf>, settings_path: PathBuf) -> Result<FrontEnd> {
+    pub fn new(vfs: &Arc<Vfs>, game: PathBuf, o: &mut Overlay, r: &mut Renderer, profiles: Option<PathBuf>, settings_path: PathBuf) -> Result<FrontEnd> {
         let mut assets = Assets::new(vfs)?;
         super::screen::fix_text_templates(vfs, &mut assets);
         let locale = Locale::load(vfs);
         let templates = Templates::load(vfs);
         let current = profiles.as_deref().and_then(|p| Profile::list(p).into_iter().next());
         let main = MainMenu::new(vfs, &mut assets, &locale, &templates, o, r, current.is_none())?;
-        let wizard = Wizard::new(vfs, &mut assets, o, r, profiles.clone())?;
+        let wizard = Wizard::new(vfs, game, &mut assets, o, r, profiles.clone())?;
         let controls = Controls::new(vfs, &mut assets, o, r)?;
-        let mut fe = FrontEnd { assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, careers: None, load: None, options: None, mods: None, mods_help_seen: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
+        let intro = Intro::new(vfs, &mut assets, o, r)?;
+        let mut fe = FrontEnd { assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, intro, careers: None, load: None, options: None, mods: None, mods_help_seen: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
         fe.mods_label();
         fe.continue_label();
         Ok(fe)
@@ -189,6 +198,7 @@ impl FrontEnd {
             Page::Main => &self.main.screen,
             Page::Wizard => self.wizard.screen(),
             Page::Input => self.controls.screen(),
+            Page::Intro => self.intro.screen(),
             Page::Careers => &self.careers.as_ref().expect("careers page is built").screen,
             Page::Load => &self.load.as_ref().expect("load page is built").screen,
             Page::Options => self.options.as_ref().expect("options page is built").screen(),
@@ -221,7 +231,8 @@ impl FrontEnd {
     }
 
     fn new_career(&mut self) {
-        self.wizard.begin_new();
+        let first = self.profiles.as_deref().map(Profile::list).unwrap_or_default().is_empty();
+        self.wizard.begin_new(first);
         self.go(Page::Wizard);
     }
 
@@ -265,6 +276,11 @@ impl FrontEnd {
             Page::Wizard => match self.wizard.act(id) {
                 ev => self.wizard_event(ev),
             },
+            Page::Intro => {
+                if self.intro.act(id) == menu_intro::Event::Done {
+                    self.go(Page::Main);
+                }
+            }
             Page::Input => match self.controls.act(id) {
                 menu_controls::Event::None => {}
                 menu_controls::Event::Cancel => self.go(Page::Main),
@@ -348,6 +364,7 @@ impl FrontEnd {
     fn wizard_event(&mut self, ev: menu_profile::Event) {
         match ev {
             menu_profile::Event::Cancel => self.go(Page::Main),
+            menu_profile::Event::Quit => self.outcome = Some(Outcome::Quit),
             menu_profile::Event::Done => self.finish(),
             menu_profile::Event::Created => {
                 if let Some(p) = self.wizard.created.clone() {
@@ -365,8 +382,16 @@ impl FrontEnd {
         let career = self.wizard.choices.clone();
         // The first save is the economy lane's: the choices are only logged here.
         self.log.push(career.save());
+        // first-job.md 2.1-2.2: the career starts on its first job, picked from the HQ city's offers of a
+        // market seeded from the clock (stock's generator is wall-clock seeded, job-offers.md 1), at game
+        // minute 600 (10:00, the career start, 2.3).
+        let mut args = self.settings.play_args();
+        if !career.hq_city.is_empty() {
+            let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() & 0xffff_ffff);
+            args.extend(["--first-job".to_string(), "--city".to_string(), career.hq_city.clone(), "--seed".to_string(), seed.to_string(), "--time".to_string(), "10:00".to_string()]);
+        }
         self.career = Some(career);
-        self.outcome = Some(Outcome::Drive(None, self.settings.play_args()));
+        self.outcome = Some(Outcome::Drive(None, args));
     }
 
     /// Mouse and keys for one frame, then the frame's quads.
@@ -382,6 +407,11 @@ impl FrontEnd {
             let t = std::mem::take(&mut input.text);
             self.wizard.type_text(&t);
         }
+        if self.page == Page::Wizard {
+            let drag = if input.right { [(input.cursor[0] - input.last[0]) / fit.u, (input.cursor[1] - input.last[1]) / fit.u] } else { [0.0, 0.0] };
+            self.wizard.tick(at, drag);
+        }
+        input.last = input.cursor;
         if self.page == Page::Wizard {
             self.wizard.wheel(std::mem::take(&mut input.wheel));
             if input.clicked && self.wizard.click(at) {
@@ -406,6 +436,11 @@ impl FrontEnd {
                 (KeyCode::Escape, Page::Main) => {}
                 (KeyCode::Escape, Page::Mods) => self.mods.as_mut().map_or((), |m| m.escape()),
                 (KeyCode::Backspace, Page::Mods) => self.mods.as_mut().map_or((), |m| m.backspace()),
+                (KeyCode::Escape, Page::Intro) => {
+                    if self.intro.escape() == menu_intro::Event::Done {
+                        self.go(Page::Main);
+                    }
+                }
                 (KeyCode::Escape, Page::Wizard) => {
                     let ev = self.wizard.escape();
                     self.wizard_event(ev);
@@ -430,6 +465,11 @@ impl FrontEnd {
                 (KeyCode::ArrowLeft, Page::Careers) => self.careers.as_mut().map_or((), |c| c.arrow(-1)),
                 (KeyCode::ArrowRight, Page::Careers) => self.careers.as_mut().map_or((), |c| c.arrow(1)),
                 (KeyCode::Backspace, Page::Wizard) => self.wizard.backspace(),
+                (KeyCode::Enter | KeyCode::NumpadEnter, Page::Intro) => {
+                    if self.intro.enter() == menu_intro::Event::Done {
+                        self.go(Page::Main);
+                    }
+                }
                 (KeyCode::Enter | KeyCode::NumpadEnter, Page::Wizard) => {
                     let ev = self.wizard.enter();
                     self.wizard_event(ev);
@@ -469,7 +509,7 @@ impl FrontEnd {
             && let Some(under) = self.wizard.behind()
         {
             under.draw(o, &self.assets, fit, None, None);
-            self.wizard.draw_extra(o, fit);
+            self.wizard.draw_extra(o, fit, &self.assets);
             o.rect(0.0, 0.0, window.0, window.1, [0, 0, 0, 170]);
         }
         match (&self.page, &self.mods) {
@@ -477,7 +517,7 @@ impl FrontEnd {
             _ => self.current().draw(o, &self.assets, fit, self.selected, self.pressed),
         }
         if self.page == Page::Wizard && self.wizard.behind().is_none() {
-            self.wizard.draw_extra(o, fit);
+            self.wizard.draw_extra(o, fit, &self.assets);
         }
         if self.page == Page::Main {
             // Our own small mark, in our own text: this is Open Truck Sim, not the stock game.
@@ -518,6 +558,7 @@ impl ApplicationHandler for App {
                 };
                 self.input.wheel -= rows.round() as i32;
             }
+            WindowEvent::MouseInput { state, button: MouseButton::Right, .. } => self.input.right = state == ElementState::Pressed,
             WindowEvent::CursorMoved { position, .. } => self.input.cursor = [position.x as f32, position.y as f32],
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 self.input.down = state == ElementState::Pressed;
@@ -564,7 +605,7 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
     let mut o = Overlay::new(&mut r, &system_font()?, &[16.0])?;
     let profiles = take(&mut args, "--profiles").map(PathBuf::from);
     let settings_path = take(&mut args, "--settings").map_or_else(|| profiles.as_deref().and_then(|p| p.parent()).unwrap_or(std::path::Path::new(".")).join("ots_settings.txt"), PathBuf::from);
-    let mut fe = FrontEnd::new(&vfs, &mut o, &mut r, profiles, settings_path)?;
+    let mut fe = FrontEnd::new(&vfs, c.game.clone(), &mut o, &mut r, profiles, settings_path)?;
     let window = (size.0 as f32, size.1 as f32);
     if let (Some(path), Some(row)) = (&shot, take(&mut args, "--pause")) {
         // The in-game pause menu over black, row `row` highlighted (ui/menu_pause.rs): a picture without the world.
@@ -588,6 +629,16 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
             match verb {
                 "type" => {
                     input.text = id.to_string();
+                    fe.frame(&mut o, &mut r, window, &mut input);
+                    continue;
+                }
+                "intro" => {
+                    fe.intro.begin("Bitumen", "Sanbrix", "Barstow");
+                    fe.go(Page::Intro);
+                    continue;
+                }
+                "wait" => {
+                    std::thread::sleep(Duration::from_millis(id.parse().context("--do wait:MS")?));
                     fe.frame(&mut o, &mut r, window, &mut input);
                     continue;
                 }

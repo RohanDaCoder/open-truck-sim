@@ -355,6 +355,16 @@ impl SideNoise {
 
 /// The table of [`noise`] (spec terrain-noise.md 1.2), row i (from x) high byte, column j (from z) low byte.
 fn noise_table() -> Box<[f32]> {
+    build_table(false)
+}
+
+/// The colour table (spec terrain-vertex-colour.md 2): the same base noise on the index maps (i, j), (i/2, j/2), (2i, 2j) with weights 0.25, 1, 0.0625.
+#[allow(dead_code)]
+fn colour_table() -> Box<[f32]> {
+    build_table(true)
+}
+
+fn build_table(colour: bool) -> Box<[f32]> {
     // Hashed lattice value, -1..1, wrapping i32.
     fn r(x: i32, y: i32) -> f32 {
         let n = x.wrapping_add(57i32.wrapping_mul(y));
@@ -378,7 +388,12 @@ fn noise_table() -> Box<[f32]> {
         let fi = i as f32;
         for j in 0..256 {
             let fj = j as f32;
-            t[i << 8 | j] = 0.25 * n(2.0 * fi, fj) + n(fi, fj / 2.0) + 0.0625 * n(4.0 * fi, 2.0 * fj);
+            t[i << 8 | j] = if colour {
+                // Integer halving of the index, as the spec says.
+                0.25 * n(fi, fj) + n((i / 2) as f32, (j / 2) as f32) + 0.0625 * n(2.0 * fi, 2.0 * fj)
+            } else {
+                0.25 * n(2.0 * fi, fj) + n(fi, fj / 2.0) + 0.0625 * n(4.0 * fi, 2.0 * fj)
+            };
         }
     }
     t
@@ -496,6 +511,15 @@ pub fn cell_materials(quads: &[u32], cols: usize, rows: usize) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colour_table_range() {
+        let t = colour_table();
+        let (lo, hi) = t.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+        let mean = t.iter().sum::<f32>() / t.len() as f32;
+        let below = t.iter().filter(|&&v| v < 0.0).count();
+        println!("Tc range {lo} .. {hi} mean {mean} negative {below} brightness {} .. {}", 0.5 + 0.2 * lo, (0.5 + 0.2 * hi).min(1.0));
+    }
 
     #[test]
     fn a_concave_cell_is_split_along_the_other_diagonal() {

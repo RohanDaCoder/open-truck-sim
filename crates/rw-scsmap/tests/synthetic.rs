@@ -56,3 +56,29 @@ fn sign_with_board_overrides_round_trips_at_906() {
     let bytes = s.to_bytes();
     assert_eq!(Sector::parse(&bytes).unwrap().to_bytes(), bytes);
 }
+
+#[test]
+fn prefab_vegetation_part_fields_sit_at_the_spec_offsets() {
+    use rw_scsmap::items::PrefabVegetationPart;
+    use rw_scsmap::wire::{Reader, Writer};
+    let token = |s: &str| s.parse::<Token>().unwrap();
+    // +0 part, +8 set 1, +16 density 1, +18 scale 1, +20 set 2, +28 density 2, +30 scale 2.
+    let mut bytes = Vec::new();
+    bytes.extend(token("veg_1").0.to_le_bytes());
+    bytes.extend(token("or_4").0.to_le_bytes());
+    bytes.extend(1500u16.to_le_bytes());
+    bytes.extend(3u16.to_le_bytes());
+    bytes.extend(token("or_9").0.to_le_bytes());
+    bytes.extend(4000u16.to_le_bytes());
+    bytes.extend(2u16.to_le_bytes());
+    assert_eq!(bytes.len(), 32);
+    let part: PrefabVegetationPart = Reader::new(&bytes).read().unwrap();
+    assert_eq!(part.part_name, token("veg_1"));
+    assert_eq!(part.vegetation1, token("or_4"));
+    assert_eq!((part.density1.to_f64(), part.scale1), (150.0, 3));
+    assert_eq!(part.vegetation2, token("or_9"));
+    assert_eq!((part.density2.to_f64(), part.scale2), (400.0, 2));
+    let mut w = Writer::new(907);
+    w.put(&part);
+    assert_eq!(w.into_bytes(), bytes);
+}
