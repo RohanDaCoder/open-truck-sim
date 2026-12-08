@@ -237,18 +237,6 @@ impl Graph {
         ((p[0] - goal[0]).powi(2) + (p[1] - goal[1]).powi(2) + (p[2] - goal[2]).powi(2)).sqrt() as f32
     }
 
-    /// Roads and prefabs stock's route planner never enters (spec world-content-2.md 22.1): item header
-    /// bit 25 "hide in UI map" or bit 16 "secret" on a road, bit 17 or bit 5 on a prefab.
-    fn closed_to_routes(&self, edge: u32) -> bool {
-        let e = &self.edges[edge as usize];
-        let item = &self.items[e.item as usize];
-        match e.kind {
-            kind::ROAD => item.aux & (1 << 25 | 1 << 16) != 0,
-            kind::PREFAB => item.flags & (1 << 17 | 1 << 5) != 0,
-            _ => false,
-        }
-    }
-
     /// Shortest route between two lane positions (A* over lane edges; the
     /// estimate is the landmark bound of [`crate::alt`], or the straight-line
     /// distance for a graph without landmark tables). `path` receives the edges in
@@ -320,11 +308,7 @@ impl Graph {
             for &v in &self.succ[edge.succ_start as usize..edge.succ_start as usize + edge.succ_count as usize] {
                 let t = link::edge(v);
                 let ti = t as usize;
-                // A route may start inside a closed stretch and drive out of it, and may end in one.
-                if t != to.edge && self.closed_to_routes(t) && !self.closed_to_routes(e) {
-                    continue;
-                }
-                let ng = g +if link::kind(v) == link::CONTINUE { edge.length } else { LANE_CHANGE_COST };
+                let ng = g + if link::kind(v) == link::CONTINUE { edge.length } else { LANE_CHANGE_COST };
                 let seen = visits[ti].state >> 1 == run;
                 if seen && (visits[ti].state & 1 == 1 || visits[ti].cost <= ng) {
                     continue;
