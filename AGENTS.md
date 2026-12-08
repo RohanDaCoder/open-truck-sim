@@ -5,7 +5,7 @@ Read `docs/goal.md` first: the goal, the performance rules and the milestones.
 
 Checked by code, not repeated here: `just lint` (crates/wts-lint: no Python, no SCS or decompiler files,
 no executable addresses, no user paths, parser sources cited, no `target-cpu=native` in configs, this
-file's links and size budget) and the `just land-self` gate (cargo check, job simulation, identity and
+file's links and size budget) and the `just land-self` gate (scoped build, job simulations, identity and
 name scan). A rule that a check can enforce goes into crates/wts-lint, not into this file.
 
 ## Fastest tool, Rust by default (owner 2026-12-08)
@@ -75,8 +75,10 @@ spec states it, stop and send the question to the coordinator.
   hook of a few lines behind a flag. Two workers never edit the same file in one round; the brief
   names your files. `crates/wts-render/src/lib.rs` and the shaders have one owner per round.
 - Land your own branch: merge main, then `just land-self "<one line: what this adds>"` from your
-  worktree. Land small and often. Run `just drive-check` first only when the change touches drawing,
-  streaming or the frame loop. If it prints MAIN WATCH FAILED, message the coordinator at once.
+  worktree (`just land-gate` runs the same gate without landing). Land small and often. The gate
+  builds in a shared warm checkout and decides from the changed paths whether the window drive check
+  runs; GATE KILLED or OUT OF MEMORY means rerun, not a code fault. If it prints MAIN WATCH FAILED,
+  message the coordinator at once.
   A conflict outside your files goes to the coordinator.
 - A job stopped delivering and you do not know which commit did it: `just bisect-job GOOD BAD JOB SEED [SECONDS]`
   (throwaway worktree, no window, about 10 min a step) prints the first bad commit and the job's end stage.
