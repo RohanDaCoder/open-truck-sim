@@ -32,6 +32,7 @@ use wts_save::profile::Profile;
 
 use super::menu_career::{self, Careers};
 use super::menu_controls::{self, Controls};
+use super::menu_intro::{self, Intro};
 use super::menu_load::{self, LoadGame};
 use super::menu_mods::{self, ModManager};
 use super::menu_options::{self, Options as OptionsPage};
@@ -74,6 +75,8 @@ enum Page {
     Main,
     Wizard,
     Input,
+    /// The intro boxes (shown here by `--do intro` until the world draws them).
+    Intro,
     Careers,
     Load,
     Options,
@@ -89,6 +92,7 @@ pub struct FrontEnd {
     /// The new-career steps.
     wizard: Wizard,
     controls: Controls,
+    intro: Intro,
     careers: Option<Careers>,
     load: Option<LoadGame>,
     options: Option<OptionsPage>,
@@ -120,7 +124,8 @@ impl FrontEnd {
         let main = MainMenu::new(vfs, &mut assets, &locale, &templates, o, r, current.is_none())?;
         let wizard = Wizard::new(vfs, game, &mut assets, o, r, profiles.clone())?;
         let controls = Controls::new(vfs, &mut assets, o, r)?;
-        let mut fe = FrontEnd { assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, careers: None, load: None, options: None, mods: None, mods_help_seen: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
+        let intro = Intro::new(vfs, &mut assets, o, r)?;
+        let mut fe = FrontEnd { assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, intro, careers: None, load: None, options: None, mods: None, mods_help_seen: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
         fe.mods_label();
         fe.continue_label();
         Ok(fe)
@@ -193,6 +198,7 @@ impl FrontEnd {
             Page::Main => &self.main.screen,
             Page::Wizard => self.wizard.screen(),
             Page::Input => self.controls.screen(),
+            Page::Intro => self.intro.screen(),
             Page::Careers => &self.careers.as_ref().expect("careers page is built").screen,
             Page::Load => &self.load.as_ref().expect("load page is built").screen,
             Page::Options => self.options.as_ref().expect("options page is built").screen(),
@@ -269,6 +275,11 @@ impl FrontEnd {
             Page::Wizard => match self.wizard.act(id) {
                 ev => self.wizard_event(ev),
             },
+            Page::Intro => {
+                if self.intro.act(id) == menu_intro::Event::Done {
+                    self.go(Page::Main);
+                }
+            }
             Page::Input => match self.controls.act(id) {
                 menu_controls::Event::None => {}
                 menu_controls::Event::Cancel => self.go(Page::Main),
@@ -415,6 +426,11 @@ impl FrontEnd {
                 (KeyCode::Escape, Page::Main) => {}
                 (KeyCode::Escape, Page::Mods) => self.mods.as_mut().map_or((), |m| m.escape()),
                 (KeyCode::Backspace, Page::Mods) => self.mods.as_mut().map_or((), |m| m.backspace()),
+                (KeyCode::Escape, Page::Intro) => {
+                    if self.intro.escape() == menu_intro::Event::Done {
+                        self.go(Page::Main);
+                    }
+                }
                 (KeyCode::Escape, Page::Wizard) => {
                     let ev = self.wizard.escape();
                     self.wizard_event(ev);
@@ -439,6 +455,11 @@ impl FrontEnd {
                 (KeyCode::ArrowLeft, Page::Careers) => self.careers.as_mut().map_or((), |c| c.arrow(-1)),
                 (KeyCode::ArrowRight, Page::Careers) => self.careers.as_mut().map_or((), |c| c.arrow(1)),
                 (KeyCode::Backspace, Page::Wizard) => self.wizard.backspace(),
+                (KeyCode::Enter | KeyCode::NumpadEnter, Page::Intro) => {
+                    if self.intro.enter() == menu_intro::Event::Done {
+                        self.go(Page::Main);
+                    }
+                }
                 (KeyCode::Enter | KeyCode::NumpadEnter, Page::Wizard) => {
                     let ev = self.wizard.enter();
                     self.wizard_event(ev);
@@ -599,6 +620,11 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
                 "type" => {
                     input.text = id.to_string();
                     fe.frame(&mut o, &mut r, window, &mut input);
+                    continue;
+                }
+                "intro" => {
+                    fe.intro.begin("Bitumen", "Sanbrix", "Barstow");
+                    fe.go(Page::Intro);
                     continue;
                 }
                 "wait" => {
