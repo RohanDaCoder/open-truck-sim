@@ -86,19 +86,21 @@ pub struct Kind {
     pub safe_distance: f32,
     /// It pulls trailers (patience +0.2, bend grip x0.4).
     pub trailer: bool,
+    /// `displacement_limit` (spec 18.14.2): -1 leaves the lateral offset free, 0 turns it off, above 0 clamps it.
+    pub displacement_limit: f32,
 }
 
 impl Kind {
     /// A car or truck of this size with its type's stock mover defaults.
     pub fn sized(front: f32, back: f32, half_width: f32, truck: bool) -> Kind {
         let d = if truck { TypeDefaults::TRUCK } else { TypeDefaults::OTHER };
-        Kind { front, back, half_width, truck, max_speed: d.max_speed, drive: Drive { engine_power: d.engine_power, mass: d.mass, deceleration_limit: d.deceleration_limit }, safe_distance: d.safe_distance, trailer: false }
+        Kind { front, back, half_width, truck, max_speed: d.max_speed, drive: Drive { engine_power: d.engine_power, mass: d.mass, deceleration_limit: d.deceleration_limit }, safe_distance: d.safe_distance, trailer: false, displacement_limit: -1.0 }
     }
 
     /// The mover fields of a vehicle definition. `trailer` stays as it is: it
     /// holds only when the caller spawns the trailer chain (and adds its mass).
     pub fn with_def(self, def: &crate::vehicles::VehicleDef) -> Kind {
-        Kind { max_speed: def.max_speed_kph / 3.6, drive: Drive { engine_power: def.engine_power, mass: def.mass, deceleration_limit: def.deceleration_limit }, safe_distance: def.safe_distance, ..self }
+        Kind { max_speed: def.max_speed_kph / 3.6, drive: Drive { engine_power: def.engine_power, mass: def.mass, deceleration_limit: def.deceleration_limit }, safe_distance: def.safe_distance, displacement_limit: def.displacement_limit, ..self }
     }
 }
 
@@ -232,11 +234,16 @@ struct Car {
     prev_edge: u32,
     position: [f64; 3],
     forward: [f32; 3],
+    /// Random lateral offset (spec 14): the applied offset, its target and the seconds to the next target move, meters
+    /// right of travel (18.14.2).
+    lat: f32,
+    lat_target: f32,
+    lat_timer: f32,
 }
 
 /// A vehicle that has not yet met speed-limit data: 50 km/h posted (ours).
 const NO_LIMITS: LaneLimits = LaneLimits { posted_default: 13.9, cap_default: f32::INFINITY, posted_own: 13.9, cap_own: f32::INFINITY, urban: false, k: 1, n: 1, no_speed_class: false };
-const NO_CAR: Car = Car { alive: false, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0] };
+const NO_CAR: Car = Car { alive: false, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0], lat: 0.0, lat_target: 0.0, lat_timer: 0.0 };
 
 /// Counters of a run.
 #[derive(Clone, Copy, Debug, Default)]
@@ -268,6 +275,9 @@ pub struct Stats {
     /// Smallest bumper gap between two vehicles of one lane chain, meters.
     pub min_gap: f32,
     pub candidates: u32,
+    /// Sum and count of the applied lateral offset of vehicles above 5 m/s, sampled every step (spec 18.7 check 17).
+    pub lat_sum: f64,
+    pub lat_n: u64,
 }
 
 pub struct Sim {
@@ -691,7 +701,10 @@ impl Sim {
             let speed = ls.min((2.0 * SPAWN_BRAKE * (nearest as f32 - 15.0).max(0.0)).sqrt());
             // Start acceleration -0.3 x deceleration_limit: it starts gently braking (spec 3.7).
             let a = -0.3 * kind.drive.deceleration_limit;
-            self.cars[slot] = Car { alive: true, edge, s, speed, rng: seed, limit, lanes, lanes_edge: edge, ch, a, position, forward, ..NO_CAR };
+            // Random lateral target lerp(-0.6, 1.4, u)(1 - s) and its first timer (u' + 1 + s) x 20 s (spec 14); the applied
+            // offset starts at 0 and eases toward it (18.14.2). displacement_limit 0 turns it off, above 0 clamps it.
+            let (lat_target, lat_timer) = crate::lateral::lateral_start(unit(self.random()), unit(self.random()), ch.s, kind.displacement_limit);
+            self.cars[slot] = Car { alive: true, edge, s, speed, rng: seed, limit, lanes, lanes_edge: edge, ch, a, position, forward, lat_target, lat_timer, ..NO_CAR };
             self.stats.spawned += 1;
         }
         true
@@ -991,6 +1004,23 @@ impl Sim {
                 if len > AXLE {
                     c.forward = d.map(|x| x / len);
                 }
+            }
+            // ---- random lateral offset (spec 14), right of travel = forward x up
+            c.lat_timer -= dt;
+            if c.lat_timer <= 0.0 {
+                let n = crate::lateral::normal(unit(xorshift(&mut c.rng)), unit(xorshift(&mut c.rng)));
+                (c.lat_target, c.lat_timer) = crate::lateral::lateral_retarget(c.lat_target, n, unit(xorshift(&mut c.rng)), c.ch.s, 2.0 * kind_i.half_width, c.speed, kind_i.displacement_limit);
+            }
+            c.lat = crate::lateral::lateral_ease(c.lat, c.lat_target, dt, c.speed);
+            if c.speed > 5.0 {
+                self.stats.lat_sum += f64::from(c.lat);
+                self.stats.lat_n += 1;
+            }
+            if c.lat != 0.0 {
+                let f = c.forward;
+                let h = f[0].hypot(f[2]).max(1e-6);
+                c.position[0] += f64::from(-f[2] / h * c.lat);
+                c.position[2] += f64::from(f[0] / h * c.lat);
             }
             c.held = holds_red;
             c.queued = by_player;
