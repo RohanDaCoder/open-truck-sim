@@ -3,12 +3,14 @@
 //! through [`wts_rules::RulesInput`], the events come out and are printed (the economy lane books
 //! the money events, the HUD lane draws the view).
 //!
-//! Not wired yet: city areas (the time scale assumes the open road), speed limits, wrong way, red
+//! The time scale follows the item under the truck (rules.md 1.3.1, see [`Under`]).
+//! Not wired yet: speed limits, wrong way, red
 //! lights, map offence triggers, police, contacts, the country, rest areas and gas station zones.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 use wts_drive::{Truck, TruckSpec, TruckState};
+use wts_nav::{Graph, eflag};
 use wts_formats::vfs::Vfs;
 use wts_rules::{Rules, RulesDefs, RulesEvent, RulesInput, fuel};
 
@@ -30,6 +32,48 @@ pub struct Hook {
     events: Vec<RulesEvent>,
     start_liters: f32,
     told: usize,
+    under: Under,
+}
+
+/// The map item under the truck for the time scale (rules.md 1.3.1, "Which item is under the truck").
+/// Stock looks it up every 0.1 s and keeps the old answer in between. Its first try is a ray down onto
+/// the item's collision; we have no item ids on collision shapes yet, so we use stock's fallback
+/// (step 3): the road or prefab whose lane or nav curve passes within 3.125 m of the truck point.
+/// Not done: the per-truck held state (placed or parked by the game), and the look/definition flag
+/// the fallback also checks (the spec does not name the field).
+struct Under {
+    acc: f32,
+    /// (an item is under the truck, its node 0 has the city bit 25), from the last lookup.
+    item: (bool, bool),
+}
+
+impl Default for Under {
+    /// Starts due, so the first frame looks up at once.
+    fn default() -> Under {
+        Under { acc: Self::PERIOD, item: (false, false) }
+    }
+}
+
+impl Under {
+    const PERIOD: f32 = 0.1;
+    const REACH_M: f32 = 3.125;
+
+    fn step(&mut self, graph: &Graph, p: [f64; 3], dt: f32) -> (bool, bool) {
+        self.acc += dt;
+        if self.acc >= Self::PERIOD {
+            self.acc = (self.acc - Self::PERIOD).max(0.0);
+            let item = match graph.nearest(p, 1.0) {
+                Some(h) if h.distance <= Self::REACH_M => (true, graph.edges[h.edge as usize].flags & eflag::SLOW_TIME != 0),
+                _ => (false, false),
+            };
+            if item != self.item {
+                let what = match item { (false, _) => "no road or prefab under the truck", (true, true) => "city item (node 0 bit 25)", (true, false) => "open-road item" };
+                println!("rules: time scale item at x {:.1} z {:.1}: {what}", p[0], p[2]);
+            }
+            self.item = item;
+        }
+        self.item
+    }
 }
 
 impl Hook {
@@ -46,14 +90,15 @@ impl Hook {
         println!("rules: {tank:?}");
         let rules = Rules::new(defs, tank, 1.0);
         let start_liters = rules.fuel.liters();
-        Hook { rules, events: Vec::with_capacity(8), start_liters, told: 0 }
+        Hook { rules, events: Vec::with_capacity(8), start_liters, told: 0, under: Under::default() }
     }
 
     /// Once a frame while the truck is simulated.
-    pub fn frame(&mut self, s: &TruckState, dt: f32, lights: bool, night: bool, engine_on: bool) {
+    pub fn frame(&mut self, graph: &Graph, s: &TruckState, dt: f32, lights: bool, night: bool, engine_on: bool) {
+        let (on_item, in_city) = self.under.step(graph, s.position, dt);
         let input = RulesInput {
             dt,
-            time_scale: fuel::time_scale(s.speed, false, true),
+            time_scale: fuel::time_scale(s.speed, in_city, on_item),
             speed_mps: s.speed,
             rpm: s.rpm,
             gross_torque_nm: f32::from_bits(TORQUE.load(Relaxed)),
