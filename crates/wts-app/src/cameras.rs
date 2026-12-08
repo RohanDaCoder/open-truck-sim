@@ -191,7 +191,6 @@ pub fn select(n: u8) {
 }
 
 /// The camera picked, 3 to 8, or 0.
-#[cfg(test)]
 pub fn selected() -> u8 {
     state().selected
 }
