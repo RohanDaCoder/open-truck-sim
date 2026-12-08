@@ -530,7 +530,16 @@ impl GameSave {
             Value::Place(p) => Value::Place(carry(p)),
             _ => return Ok(()),
         };
-        self.set(b, trailer_f, moved)
+        // A chain in the player layout keeps its dollies and rear trailers in a second array.
+        let slaves = match (matches!(poses, Poses::Player(_)) && self.has(b, "slave_trailer_placements")).then(|| self.get(b, "slave_trailer_placements")).transpose()? {
+            Some(Value::PlaceArr(a)) if !a.is_empty() => Some(Value::PlaceArr(a.iter().map(carry).collect())),
+            _ => None,
+        };
+        self.set(b, trailer_f, moved)?;
+        if let Some(s) = slaves {
+            self.set(b, "slave_trailer_placements", s)?;
+        }
+        Ok(())
     }
 
     /// Sets the stored pose of the first trailer (for an uncoupled trailer that stayed put
@@ -539,7 +548,23 @@ impl GameSave {
         let pv = match self.poses()?.ok_or(Error::NoUnit("player_vehicles"))? {
             Poses::Player(p) => {
                 if self.id(p, "assigned_trailer")?.is_some() {
+                    let from = self.place(p, "trailer_placement")?;
                     self.set(p, "trailer_placement", Value::Place(self.encode_place(to.pos, to.rot)))?;
+                    // The rest of a chain keeps its layout behind the head trailer.
+                    if self.has(p, "slave_trailer_placements") {
+                        if let Value::PlaceArr(a) = self.get(p, "slave_trailer_placements")?.clone() {
+                            let turn = qmul(to.rot, qconj(from.rot));
+                            let moved: Vec<_> = a
+                                .iter()
+                                .map(|s| {
+                                    let (pos, rot) = bsii::placement(s);
+                                    let r = qrot(turn, [pos[0] - from.pos[0], pos[1] - from.pos[1], pos[2] - from.pos[2]]);
+                                    self.encode_place([to.pos[0] + r[0], to.pos[1] + r[1], to.pos[2] + r[2]], qmul(turn, rot))
+                                })
+                                .collect();
+                            self.set(p, "slave_trailer_placements", Value::PlaceArr(moved))?;
+                        }
+                    }
                     self.set(p, "assigned_trailer_connected", Value::Bool(attached as u8))?;
                 }
                 return Ok(());

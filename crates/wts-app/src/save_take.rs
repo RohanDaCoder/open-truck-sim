@@ -475,6 +475,33 @@ mod tests {
         }
     }
 
+    /// p1 save `1` keeps its triple's dollies and rear trailers in `player.slave_trailer_placements`:
+    /// moving the truck (or setting the head trailer) must carry them along, layout unchanged.
+    #[test]
+    fn chain_poses_move_with_the_truck() {
+        let Ok(dir) = std::env::var("OTS_TEST_PROFILE_P1") else { return };
+        let Ok(mut g) = Profile::open(std::path::Path::new(&dir)).unwrap().load_game("1") else { return };
+        let player = g.first("player").unwrap();
+        let slaves = |g: &GameSave| match g.get(g.first("player").unwrap(), "slave_trailer_placements").unwrap() {
+            Value::PlaceArr(a) => a.iter().map(|p| wts_save::bsii::placement(p).0).collect::<Vec<_>>(),
+            _ => panic!(),
+        };
+        let before = slaves(&g);
+        assert_eq!(before.len(), 4);
+        let truck = g.place(player, "truck_placement").unwrap();
+        let shift = [100.0, 0.0, -50.0];
+        g.move_truck(Placement { pos: [truck.pos[0] + shift[0], truck.pos[1], truck.pos[2] + shift[2]], rot: truck.rot }).unwrap();
+        for (a, b) in before.iter().zip(slaves(&g)) {
+            assert!((b[0] - a[0] - shift[0]).abs() < 0.01 && (b[2] - a[2] - shift[2]).abs() < 0.01, "{a:?} -> {b:?}");
+        }
+        let head = g.place(player, "trailer_placement").unwrap();
+        let moved = slaves(&g);
+        g.set_trailer(Placement { pos: [head.pos[0] - shift[0], head.pos[1], head.pos[2] - shift[2]], rot: head.rot }, true).unwrap();
+        for (a, b) in moved.iter().zip(slaves(&g)) {
+            assert!((a[0] - b[0] - shift[0]).abs() < 0.01 && (a[2] - b[2] - shift[2]).abs() < 0.01, "{a:?} -> {b:?}");
+        }
+    }
+
     /// p1's job in save `1` (OTS_TEST_PROFILE_P1): 8 ins_panel on the flatbed triple
     /// `trailer.scs_flat_3`, `cargo_model_index` 1088. Our chain from the variant must give the same
     /// members, parts, loads and load models (7.2, 7.3).
