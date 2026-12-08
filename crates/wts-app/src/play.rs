@@ -1752,6 +1752,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if std::mem::take(&mut app.quick_save) {
             let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
             save_hook.spawn_quick_save(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())));
+        } else if save_hook.drive_timer(dt) { // save hook: stock's 300 s autosave_drive
+            let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
+            save_hook.spawn_drive_autosave(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())));
         }
         if cur.flags & 4 != 0 && !touched {
             touched_at = time_s;
