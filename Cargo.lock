@@ -13434,6 +13434,7 @@ dependencies = [
  "wts-traffic",
  "wts-ui",
  "wts-world",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -13557,6 +13558,7 @@ dependencies = [
  "wts-formats",
  "wts-jobs",
  "wts-nav",
+ "wts-save",
  "wts-world",
 ]
 
