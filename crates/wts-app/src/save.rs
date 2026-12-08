@@ -231,6 +231,8 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: Stock
         game.set_trailer(Placement { pos: t.position, rot: q(t.orientation) }, coupled).map_err(err)?;
     }
     game.set_money(crate::ui::status::balance()).map_err(err)?;
+    // The live camera (save-delivery.md 10.2): ots has interior (2) and chase (1).
+    game.set_camera_mode(if state.view == "chase" { 1 } else { 2 }).map_err(err)?;
     let saved_min = game.game_time().map_err(err)?;
     if let Some(h) = state.clock.hours {
         // Only the clock is needed: a save whose other parts `summary()` cannot read still gets its time.
@@ -545,7 +547,9 @@ pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
         trailer: s.trailer.map(|t| TrailerSave { cargo_kg, coupled: s.trailer_attached, position: t.pos, orientation: q(t.rot), definition: s.trailer_def.as_deref().map(|d| d.trim_start_matches("trailer_def.").to_string()) }),
         clock: ClockSave { hours: Some((s.game_time_min % 1440) as f32 / 60.0), rate: 0.1 },
         headlights: false,
-        view: "interior".into(),
+        // Stock loads 1 as the chase camera; 0, 11, 13, 14 as interior (save-delivery.md 10.2). ots has
+        // those two, so the other stock cameras start in the cab.
+        view: if game.camera_mode() == Some(1) { "chase".into() } else { "interior".into() },
         weather: None,
         job: None,
         destination: s.job.as_ref().map(|j| {
@@ -709,21 +713,21 @@ mod tests {
 
     /// Writes a copy of `OTS_TEST_PROFILE` into `OTS_CHECK_OUT` with ots saves in it, for loading in
     /// the real game: `autosave_drive_N` (truck moved 2.5 km, job kept) and `autosave` (job
-    /// delivered, trailer left). `cargo test ... make_check_profile -- --ignored`.
+    /// delivered, trailer left). `cargo test ... make_check_profile -- --ignored`. With `OTS_CHECK_TEXT`
+    /// set the saves are text.
     #[test]
     #[ignore]
     fn make_check_profile() {
         let (Ok(src), Ok(out)) = (std::env::var("OTS_TEST_PROFILE"), std::env::var("OTS_CHECK_OUT")) else { return };
         let out = PathBuf::from(out);
         let _ = std::fs::remove_dir_all(&out);
-        fn rec(a: &Path, b: &Path) {
-            std::fs::create_dir_all(b).unwrap();
-            for e in std::fs::read_dir(a).unwrap() {
-                let e = e.unwrap();
-                if e.file_type().unwrap().is_dir() { rec(&e.path(), &b.join(e.file_name())) } else { std::fs::copy(e.path(), b.join(e.file_name())).unwrap(); }
-            }
+        copy_dir(Path::new(&src), &out).unwrap();
+        // OTS_CHECK_TEXT=1: the source slot as a text save first (g_save_format 2), so the written
+        // saves are text too.
+        if std::env::var("OTS_CHECK_TEXT").is_ok() {
+            let g = wts_save::profile::Profile::open(&out).unwrap().load_game("autosave").unwrap();
+            std::fs::write(out.join("save/autosave/game.sii"), wts_save::text::to_text(&g.doc)).unwrap();
         }
-        rec(Path::new(&src), &out);
         let state = load_stock(&out, "autosave").unwrap();
         let mut driven = state.clone();
         driven.truck.position[0] += 30.0;
