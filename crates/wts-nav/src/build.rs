@@ -929,7 +929,9 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
         items.push(ItemInfo { uid: f.uid, flags: f.hflags, aux: defs.names.id(&wts_formats::token_text(f.port)) });
     }
 
-    let mut graph = assemble(map, edges, pts, links, items, defs, &limits);
+    let (snap_index, snap_pos) = snap_nodes(&raw, &nodes, &edges);
+    let mut graph = assemble(map, edges, pts, links, items, defs, &limits, &snap_index);
+    graph.snap_nodes = snap_pos;
     mark_main(&mut graph);
     let landmark_start = std::time::Instant::now();
     let landmarks = crate::alt::build(&mut graph);
@@ -1126,7 +1128,37 @@ pub(crate) fn cell_slot(key: u64, bits: u32) -> usize {
     (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - bits)) as usize
 }
 
-fn assemble(map: String, edges: Vec<PEdge>, pts: Vec<P3>, mut links: Vec<(u32, u32, u32)>, items: Vec<ItemInfo>, defs: Defs, limits: &Limits) -> Graph {
+/// The map nodes an offer route may start or end at (job-offers-answers.md 11.7 (3)): every item joined
+/// there is a road or prefab without the hidden or secret bit (road 25, 16; prefab 17, 5), the node's
+/// restriction fields (flag bit 5 forward, 28 backward) do not close it to trucks, and a lane that is
+/// not hidden starts or ends there. Returns raw node index -> snap index (`NONE` for others) and the
+/// snap nodes' positions.
+fn snap_nodes(raw: &Raw, nodes: &[RawNode], edges: &[PEdge]) -> (Vec<u32>, Vec<[f64; 3]>) {
+    let road: HashMap<u64, u32> = raw.roads.iter().map(|r| (r.uid, r.hflags & (1 << 25 | 1 << 16))).collect();
+    let prefab: HashMap<u64, u32> = raw.prefabs.iter().map(|p| (p.uid, p.hflags & (1 << 17 | 1 << 5))).collect();
+    let visible = |uid: u64| uid == 0 || road.get(&uid).or_else(|| prefab.get(&uid)).is_some_and(|&bits| bits == 0);
+    let mut in_network = vec![false; nodes.len()];
+    for e in edges.iter().filter(|e| e.flags & eflag::HIDDEN == 0) {
+        for n in [e.start_node, e.end_node] {
+            if let Some(x) = in_network.get_mut(n as usize) {
+                *x = true;
+            }
+        }
+    }
+    let mut index = vec![NONE; nodes.len()];
+    let mut pos = Vec::new();
+    for (i, n) in nodes.iter().enumerate() {
+        let open = !(n.fwd != 0 && n.flags >> 5 & 1 != 0) && !(n.back != 0 && n.flags >> 28 & 1 != 0);
+        if in_network[i] && open && visible(n.fwd) && visible(n.back) {
+            index[i] = pos.len() as u32;
+            pos.push(n.pos);
+        }
+    }
+    (index, pos)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble(map: String, edges: Vec<PEdge>, pts: Vec<P3>, mut links: Vec<(u32, u32, u32)>, items: Vec<ItemInfo>, defs: Defs, limits: &Limits, snap_index: &[u32]) -> Graph {
     wts_trace::zone!("nav assemble");
     // Edges ordered by sector, then by build order.
     let keys: Vec<(i32, i32)> = edges.iter().map(|e| sector_of(pts[e.pt0 as usize])).collect();
@@ -1176,6 +1208,8 @@ fn assemble(map: String, edges: Vec<PEdge>, pts: Vec<P3>, mut links: Vec<(u32, u
             }
         }
         g.curve_len.push(if e.curve_len > 0.0 { e.curve_len } else { e.length });
+        let snap = |n: u32| snap_index.get(n as usize).copied().unwrap_or(NONE);
+        g.edge_snap.push([snap(e.start_node), snap(e.end_node)]);
         g.edges.push(Edge {
             first_point,
             succ_start,
