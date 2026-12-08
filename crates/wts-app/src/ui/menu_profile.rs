@@ -19,6 +19,7 @@ use wts_render::overlay::Overlay;
 use wts_save::profile::{NewProfile, Profile};
 
 use super::menu_faces::Faces;
+use super::menu_hq::HqMap;
 use super::screen::{Fit, Locale, Screen, Templates};
 use super::Assets;
 
@@ -75,7 +76,8 @@ const CONNECT_LATER: i32 = 3200;
 const HQ_CONFIRM: i32 = 200;
 const TRUCK_LEFT: i32 = 200;
 const TRUCK_CONFIRM: i32 = 210;
-const TRUCK_RIGHT: i32 = 500;
+const TRUCK_RIGHT: i32 = 220;
+const TRUCK_BRAND: i32 = 610;
 const TRUCK_RANDOM: i32 = 300;
 const BOX_CLOSE: i32 = 20;
 const YES: i32 = 9101;
@@ -128,6 +130,7 @@ pub struct Wizard {
     /// First visible face row.
     scroll: usize,
     cities: Vec<String>,
+    hq_map: HqMap,
     trucks: Vec<String>,
     city: usize,
     truck_at: usize,
@@ -142,7 +145,7 @@ fn title_case(token: &str) -> String {
 }
 
 impl Wizard {
-    pub fn new(vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer, profiles: Option<PathBuf>) -> anyhow::Result<Wizard> {
+    pub fn new(vfs: &std::sync::Arc<Vfs>, game: PathBuf, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer, profiles: Option<PathBuf>) -> anyhow::Result<Wizard> {
         let (locale, templates) = (Locale::load(vfs), Templates::load(vfs));
         let load = |p: &str, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer| Screen::load(vfs, p, assets, &locale, &templates, o, r);
 
@@ -161,10 +164,11 @@ impl Wizard {
         create.add_button(vfs, assets, &locale, &templates, o, r, LANGUAGE_B, "btn.normal", "en_us", [868.0, 1141.0, 229.0, 199.0], 30);
         create.add_button(vfs, assets, &locale, &templates, o, r, MAP_B, "btn.normal", "usa", [868.0, 1141.0, 149.0, 119.0], 30);
 
-        let mut hq = load("/ui/hq_selection.sii", assets, o, r)?;
-        hq.add_text(vfs, assets, &locale, o, r, HQ_TEXT, "txt.title.emph.big.scaled.center", &[""], [338.0, 1102.0, 600.0, 540.0], 60);
+        let hq = load("/ui/hq_selection.sii", assets, o, r)?;
         let mut truck = load("/ui/truck_preference.sii", assets, o, r)?;
-        truck.add_text(vfs, assets, &locale, o, r, 9501, "txt.title.emph.big.scaled.center", &[""], [338.0, 1102.0, 600.0, 540.0], 60);
+        truck.add_button(vfs, assets, &locale, &templates, o, r, TRUCK_RANDOM, "btn.generic", "<img src=/material/ui/random.mat width=42 height=42>", [1342.0, 1390.0, 96.0, 48.0], 30);
+        truck.add_text(vfs, assets, &locale, o, r, 310, "txt.normal.right", &["@@random_truck@@"], [1000.0, 1330.0, 96.0, 48.0], 30);
+        truck.add_button(vfs, assets, &locale, &templates, o, r, TRUCK_BRAND, "btn.normal", "all", [50.0, 230.0, 112.0, 78.0], 30);
 
         let mut boxes = load("/ui/message_box.sii", assets, o, r)?;
         boxes.add_text(vfs, assets, &locale, o, r, BOX_TEXT, "txt.normal.center", &[""], [430.0, 1010.0, 560.0, 470.0], 30);
@@ -190,6 +194,7 @@ impl Wizard {
             .filter(|(_, i)| i.visible)
             .filter_map(|(n, i)| PAGES.iter().position(|p| i.ancestors.iter().any(|a| a == p)).map(|page| (n, page)))
             .collect();
+        let hq_map = HqMap::new(vfs, game, assets, o, r, &cities);
         let mut w = Wizard {
             choices: NewCareer { male: true, ..NewCareer::default() },
             step: Step::Driver,
@@ -204,6 +209,7 @@ impl Wizard {
             faces,
             scroll: 0,
             cities,
+            hq_map,
             trucks,
             city: 0,
             truck_at: 0,
@@ -289,11 +295,33 @@ impl Wizard {
     pub fn arrow(&mut self, dir: i32) {
         let step = |i: usize, n: usize| if n == 0 { 0 } else { (i as i32 + dir).rem_euclid(n as i32) as usize };
         match self.step {
-            Step::Hq => self.city = step(self.city, self.cities.len()),
+            Step::Hq => {
+                self.city = step(self.city, self.cities.len());
+                if let Some(t) = self.cities.get(self.city).cloned() {
+                    self.hq_map.choose(&t);
+                }
+            }
             Step::Truck => self.truck_at = step(self.truck_at, self.trucks.len()),
             _ => {}
         }
         self.sync();
+    }
+
+    /// Sets the HQ city by token.
+    fn pick_city(&mut self, token: &str) {
+        if let Some(i) = self.cities.iter().position(|c| c == token) {
+            self.city = i;
+            self.sync();
+        }
+    }
+
+    /// Per frame on the HQ page: the map's drag (design units), hover and the first random pick.
+    pub fn tick(&mut self, at: [f32; 2], drag: [f32; 2]) {
+        if self.step == Step::Hq
+            && let Some(t) = self.hq_map.tick(at, drag)
+        {
+            self.pick_city(&t);
+        }
     }
 
     /// Scripted pictures: picks the face at `index` of the strip.
@@ -303,6 +331,15 @@ impl Wizard {
 
     /// A click on a design point: a face of the strip.
     pub fn click(&mut self, at: [f32; 2]) -> bool {
+        if self.step == Step::Hq {
+            return match self.hq_map.click(at) {
+                Some(t) => {
+                    self.pick_city(&t);
+                    true
+                }
+                None => false,
+            };
+        }
         if self.step != Step::Driver {
             return false;
         }
@@ -320,7 +357,7 @@ impl Wizard {
     }
 
     /// The faces on top of the screen (the screen draws everything else).
-    pub fn draw_extra(&self, o: &mut Overlay, fit: Fit) {
+    pub fn draw_extra(&self, o: &mut Overlay, fit: Fit, assets: &Assets) {
         match if matches!(self.step, Step::Notice | Step::Ready) { self.behind } else { self.step } {
             Step::Driver => {
                 let t = (2.0 * fit.u).max(1.0);
@@ -341,6 +378,10 @@ impl Wizard {
                     }
                 }
             }
+            Step::Hq => {
+                let hint = format!("{}: {}", self.text("right_button", "Right button"), self.text("overlay_map_move", "Move map"));
+                self.hq_map.draw(o, assets, fit, &hint, &|s| self.locale.get(s).map_or_else(|| title_case(s), str::to_string));
+            }
             Step::Settings => {
                 if let Some(index) = self.choices.face.and_then(|f| self.faces.ids.iter().position(|&i| i == f)) {
                     let [x, y, s] = CARD_FACE;
@@ -360,8 +401,9 @@ impl Wizard {
         self.create.set_label(NAME_TEXT, &name);
         self.create.set_label(CARD_NAME, &self.choices.name);
         self.hq.set_label(HQ_TEXT, &city);
-        self.truck.set_label(9501, &truck);
         self.truck.set_label(TRUCK_TEXT, &truck);
+        let brand = self.trucks.get(self.truck_at).map(|t| t.split('_').next().unwrap_or("")).unwrap_or("");
+        self.truck.set_label(TRUCK_BRAND, &title_case(brand));
         let (yes_no, text, title) = match self.step {
             Step::Ready => (true, self.text("confirm_truck_preference", "Ready to start your first job?"), self.text("confirmation_t", "CONFIRMATION")),
             _ => (false, self.notice.1.clone(), self.notice.0.clone()),
@@ -381,6 +423,9 @@ impl Wizard {
             self.step = step;
             self.sync();
             return;
+        }
+        if step == Step::Hq {
+            self.hq_map.reset();
         }
         self.step = step;
         let page = match step {
@@ -473,6 +518,15 @@ impl Wizard {
                 if self.trucks.len() > 1 {
                     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() as usize);
                     self.truck_at = (self.truck_at + 1 + seed % (self.trucks.len() - 1)) % self.trucks.len();
+                    self.sync();
+                }
+            }
+            (Step::Truck, TRUCK_BRAND) => {
+                // Stock opens a brand list and jumps to the first truck of the pick; here a click picks the next brand.
+                let brand = |t: &str| t.split('_').next().unwrap_or("").to_string();
+                let now = self.trucks.get(self.truck_at).map(|t| brand(t)).unwrap_or_default();
+                if let Some(i) = (1..=self.trucks.len()).map(|k| (self.truck_at + k) % self.trucks.len().max(1)).find(|&i| brand(&self.trucks[i]) != now) {
+                    self.truck_at = i;
                     self.sync();
                 }
             }
