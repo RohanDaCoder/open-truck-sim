@@ -816,8 +816,8 @@ impl GameSave {
                 break; // a looped slave_trailer chain
             }
             let mut head = TextUnit { kind: "trailer".into(), name: format!(".own{}", out.len()), fields: vec![] };
-            let def = if self.has(t, "trailer_definition") { self.text(t, "trailer_definition").unwrap_or_default() } else { String::new() };
-            head.set("trailer_definition", if def.is_empty() { "null".into() } else { def });
+            let def = self.trailer_def_name(t)?.unwrap_or_else(|| "null".into());
+            head.set("trailer_definition", def);
             let mut m = vec![head];
             for a in if self.has(t, "accessories") { self.ids(t, "accessories")? } else { vec![] } {
                 let Ok(b) = self.block_of(&a) else { continue };
