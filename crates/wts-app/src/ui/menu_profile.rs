@@ -544,7 +544,12 @@ impl Wizard {
                 let next = self.notice.2;
                 self.go(next);
             }
-            (Step::Hq, HQ_CONFIRM) => self.go(Step::Truck),
+            (Step::Hq, HQ_CONFIRM) => {
+                // With no city picked Confirm does nothing (spec 4.2).
+                if self.hq_map.chosen.is_some() {
+                    self.go(Step::Truck);
+                }
+            }
             (Step::Truck, TRUCK_LEFT) => self.arrow(-1),
             (Step::Truck, TRUCK_RIGHT) => self.arrow(1),
             (Step::Truck, TRUCK_RANDOM) => {

@@ -26,7 +26,8 @@ impl Faces {
     pub fn load(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer) -> Faces {
         let (files, _) = vfs.list("/material/ui/driver");
         let mut ids: Vec<u32> = files.iter().filter_map(|f| f.strip_suffix(".mat")).filter_map(|n| n.parse().ok()).collect();
-        ids.sort_unstable();
+        // Plain string order of the file names ("10" < "100" < "11"), as stock sorts them (spec P4.2).
+        ids.sort_unstable_by_key(|i| i.to_string());
         ids.dedup();
         // The per-language table gives each face its gender; a face the table lacks is not listed (spec 10.18).
         let table = driver_table(vfs);
