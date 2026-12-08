@@ -1,0 +1,236 @@
+//! Spawn and remove zones (spec `traffic.md` 3.1, 3.2, 3.8; part A 1, 2.2, 7).
+//!
+//! Four zones follow the camera and the player's truck, each forward and
+//! backward. A spawn point is accepted by [`Zones::accepts`]; a vehicle is
+//! kept while [`Zones::keeps`] holds for its position.
+//!
+//! All positions are horizontal `[x, z]`.
+
+use crate::params as k;
+
+/// cos 50 deg and cos 40 deg: the forward and backward view cones.
+const COS_FORWARD: f32 = 0.6428;
+const COS_BACKWARD: f32 = 0.7660;
+/// A zone owner that moved more than this in one 0.1 s cycle teleported.
+const TELEPORT: f64 = 100.0;
+/// The removal test predicts this far ahead, seconds.
+const PREDICT: f64 = 30.0;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Zone {
+    pub position: [f64; 2],
+    /// Unit, horizontal; backward zones hold the reversed owner axis.
+    pub forward: [f32; 2],
+    pub cos_half: f32,
+    pub spawn_min: f32,
+    pub spawn_max: f32,
+    pub remove_min: f32,
+    pub remove_max: f32,
+    /// Owner's horizontal speed over the last cycle, m/s.
+    pub speed: f32,
+    pub backward: bool,
+}
+
+impl Zone {
+    const fn new(backward: bool, cos_half: f32, spawn: [f32; 2], remove: [f32; 2]) -> Zone {
+        Zone { position: [0.0; 2], forward: [0.0, 1.0], cos_half, spawn_min: spawn[0], spawn_max: spawn[1], remove_min: remove[0], remove_max: remove[1], speed: 0.0, backward }
+    }
+
+    fn to(&self, p: [f64; 2]) -> (f32, f32) {
+        let d = [p[0] - self.position[0], p[1] - self.position[1]];
+        let len = d[0].hypot(d[1]);
+        if len < 1e-6 {
+            return (0.0, 1.0);
+        }
+        (len as f32, ((d[0] * f64::from(self.forward[0]) + d[1] * f64::from(self.forward[1])) / len) as f32)
+    }
+
+    fn in_cone(&self, p: [f64; 2]) -> bool {
+        self.to(p).1 > self.cos_half
+    }
+
+    /// The keep test for one zone. `velocity` is the vehicle's horizontal velocity.
+    pub fn keeps(&self, p: [f64; 2], velocity: [f32; 2]) -> bool {
+        let (d, cos) = self.to(p);
+        if d < self.remove_min || (d < self.remove_max && cos > self.cos_half) {
+            return true;
+        }
+        // The owner moves along its own axis; a backward zone's owner moves against it.
+        let sign = if self.backward { -1.0 } else { 1.0 };
+        let vz = [f64::from(self.forward[0] * self.speed * sign), f64::from(self.forward[1] * self.speed * sign)];
+        let w = [f64::from(velocity[0]) - vz[0], f64::from(velocity[1]) - vz[1]];
+        let r = [p[0] - self.position[0], p[1] - self.position[1]];
+        let ww = w[0] * w[0] + w[1] * w[1];
+        let t = if ww > 1e-12 { (-(r[0] * w[0] + r[1] * w[1]) / ww).clamp(0.0, PREDICT) } else { 0.0 };
+        let at = [r[0] + t * w[0], r[1] + t * w[1]];
+        at[0].hypot(at[1]) <= f64::from(self.remove_max)
+    }
+}
+
+/// The four zones: camera forward and backward, truck forward and backward.
+#[derive(Clone, Copy, Debug)]
+pub struct Zones {
+    pub z: [Zone; 4],
+    started: bool,
+}
+
+pub const F_CAM: usize = 0;
+pub const B_CAM: usize = 1;
+pub const F_TRUCK: usize = 2;
+pub const B_TRUCK: usize = 3;
+
+impl Default for Zones {
+    fn default() -> Zones {
+        Zones::new()
+    }
+}
+
+impl Zones {
+    pub fn new() -> Zones {
+        let fwd_spawn = [k::SPAWN_DISTANCE_MIN, k::SPAWN_DISTANCE_FORWARD];
+        let fwd_remove = [k::REMOVE_DISTANCE_MIN, k::REMOVE_DISTANCE_FORWARD];
+        let back_remove = [k::REMOVE_DISTANCE_MIN, k::REMOVE_DISTANCE_BACKWARD];
+        Zones {
+            z: [
+                Zone::new(false, COS_FORWARD, fwd_spawn, fwd_remove),
+                Zone::new(true, COS_BACKWARD, [0.5 * k::SPAWN_DISTANCE_MIN, 0.5 * k::SPAWN_DISTANCE_BACKWARD], back_remove),
+                Zone::new(false, COS_FORWARD, fwd_spawn, fwd_remove),
+                Zone::new(true, COS_BACKWARD, [k::SPAWN_DISTANCE_MIN, k::SPAWN_DISTANCE_BACKWARD], back_remove),
+            ],
+            started: false,
+        }
+    }
+
+    /// Once per 0.1 s cycle: owners' positions and horizontal forward axes.
+    pub fn update(&mut self, camera: ([f64; 2], [f32; 2]), truck: ([f64; 2], [f32; 2]), cycle: f32) {
+        for (pair, (pos, fwd)) in [(F_CAM, camera), (F_TRUCK, truck)] {
+            let len = fwd[0].hypot(fwd[1]);
+            let fwd = if len > 1e-6 { [fwd[0] / len, fwd[1] / len] } else { self.z[pair].forward };
+            let moved = (pos[0] - self.z[pair].position[0]).hypot(pos[1] - self.z[pair].position[1]);
+            let speed = if !self.started || moved > TELEPORT { 0.0 } else { (moved / f64::from(cycle)) as f32 };
+            for (i, back) in [(pair, false), (pair + 1, true)] {
+                let z = &mut self.z[i];
+                z.position = pos;
+                z.forward = if back { [-fwd[0], -fwd[1]] } else { fwd };
+                z.speed = speed;
+            }
+        }
+        self.started = true;
+    }
+
+    /// The F_cam speed: the player speed for the spawn rate.
+    pub fn player_speed(&self) -> f32 {
+        self.z[F_CAM].speed
+    }
+
+    /// Whether some zone accepts a spawn point at `p` on a lane heading `dir`.
+    pub fn accepts(&self, p: [f64; 2], dir: [f32; 2]) -> bool {
+        (0..4).any(|i| self.zone_accepts(i, p, dir))
+    }
+
+    fn zone_accepts(&self, i: usize, p: [f64; 2], dir: [f32; 2]) -> bool {
+        let z = &self.z[i];
+        let (d, cos) = z.to(p);
+        if d < z.spawn_min || d > z.remove_max {
+            return false;
+        }
+        if z.backward && (cos < -0.5 || dir[0] * z.forward[0] + dir[1] * z.forward[1] >= 0.0) {
+            return false;
+        }
+        if d >= z.spawn_max {
+            return true;
+        }
+        // Close: outside this zone's cone and its counterpart's (camera <-> truck).
+        let other = &self.z[i ^ 2];
+        cos <= z.cos_half && !other.in_cone(p)
+    }
+
+    /// The removal keep test: kept while any zone keeps the point.
+    pub fn keeps(&self, p: [f64; 2], velocity: [f32; 2]) -> bool {
+        self.z.iter().any(|z| z.keeps(p, velocity))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at_origin_facing_z() -> Zones {
+        let mut z = Zones::new();
+        z.update(([0.0, 0.0], [0.0, 1.0]), ([0.0, 0.0], [0.0, 1.0]), 0.1);
+        z
+    }
+
+    #[test]
+    fn table_values() {
+        let z = Zones::new();
+        assert_eq!((z.z[F_CAM].spawn_min, z.z[F_CAM].spawn_max, z.z[F_CAM].remove_min, z.z[F_CAM].remove_max), (80.0, 600.0, 150.0, 800.0));
+        assert_eq!((z.z[B_CAM].spawn_min, z.z[B_CAM].spawn_max, z.z[B_CAM].remove_max), (40.0, 100.0, 250.0));
+        assert_eq!((z.z[B_TRUCK].spawn_min, z.z[B_TRUCK].spawn_max, z.z[B_TRUCK].remove_max), (80.0, 200.0, 250.0));
+    }
+
+    #[test]
+    fn far_ring_spawns_in_any_direction() {
+        let z = at_origin_facing_z();
+        assert!(z.accepts([0.0, 700.0], [1.0, 0.0]), "ahead in the far ring");
+        assert!(z.accepts([0.0, -650.0], [0.0, 1.0]));
+        assert!(!z.accepts([0.0, 820.0], [1.0, 0.0]), "past remove_max");
+    }
+
+    #[test]
+    fn close_spawns_only_outside_the_view_cones() {
+        let z = at_origin_facing_z();
+        assert!(!z.accepts([0.0, 300.0], [0.0, 1.0]), "straight ahead, in the cone");
+        assert!(z.accepts([300.0, 0.0], [0.0, 1.0]), "to the side");
+        assert!(!z.accepts([0.0, 50.0], [0.0, 1.0]), "nearer than spawn_min");
+        // 60 deg off the axis: outside the 50 deg cone.
+        let a = 60f64.to_radians();
+        assert!(z.accepts([300.0 * a.sin(), 300.0 * a.cos()], [0.0, 1.0]));
+    }
+
+    #[test]
+    fn camera_cone_blocks_a_point_the_truck_cannot_see() {
+        let mut z = Zones::new();
+        // Camera looks along +x, truck along +z.
+        z.update(([0.0, 0.0], [1.0, 0.0]), ([0.0, 0.0], [0.0, 1.0]), 0.1);
+        assert!(!z.accepts([300.0, 0.0], [0.0, 1.0]));
+        assert!(!z.accepts([0.0, 300.0], [0.0, 1.0]));
+        assert!(z.accepts([-300.0, -10.0], [0.0, 1.0]));
+    }
+
+    #[test]
+    fn camera_backward_zone_adds_close_same_direction_lanes_behind() {
+        let z = at_origin_facing_z();
+        // 60 deg off the rear axis, 60 m away: outside both rear cones, inside cos >= -0.5.
+        let p = [60.0 * 60f64.to_radians().sin(), -60.0 * 60f64.to_radians().cos()];
+        assert!(z.accepts(p, [0.0, 1.0]), "40-80 m behind, same way");
+        assert!(!z.accepts(p, [0.0, -1.0]), "oncoming lane behind");
+        assert!(!z.accepts([0.0, -60.0], [0.0, 1.0]), "inside the rear cone");
+    }
+
+    #[test]
+    fn removal_beyond_800_m_unless_closing() {
+        let z = at_origin_facing_z();
+        assert!(z.keeps([0.0, -700.0], [0.0, 0.0]), "within remove_max behind: t* = 0 keeps it");
+        assert!(!z.keeps([0.0, 850.0], [0.0, 10.0]), "far and driving away");
+        assert!(z.keeps([0.0, 850.0], [0.0, -10.0]), "far but coming within 800 m in 30 s");
+        assert!(!z.keeps([0.0, 1200.0], [0.0, -10.0]), "too far to close within 30 s");
+    }
+
+    #[test]
+    fn zone_speed_and_teleport() {
+        let mut z = at_origin_facing_z();
+        z.update(([0.0, 2.0], [0.0, 1.0]), ([0.0, 2.0], [0.0, 1.0]), 0.1);
+        assert!((z.player_speed() - 20.0).abs() < 1e-4);
+        z.update(([0.0, 500.0], [0.0, 1.0]), ([0.0, 500.0], [0.0, 1.0]), 0.1);
+        assert_eq!(z.player_speed(), 0.0);
+    }
+
+    #[test]
+    fn zone_motion_enters_the_prediction() {
+        let mut z = at_origin_facing_z();
+        // Owner drives +z at 20 m/s toward a parked car 1000 m ahead: inside 800 m within 30 s.
+        z.update(([0.0, 2.0], [0.0, 1.0]), ([0.0, 2.0], [0.0, 1.0]), 0.1);
+        assert!(z.keeps([0.0, 1000.0], [0.0, 0.0]));
+    }
+}
