@@ -1080,6 +1080,7 @@ fn main() -> Result<()> {
         "worldmap" => worldmap::worldmap(args),
         "jobs" => fly::play::freight::jobs(&c, args),
         "econ" => econ::econ(&c, args),
+        "results-shot" => ui::results_shot::results_shot(&c, args),
         "census" => census::census(&c, args),
         "effects" => effect_cov::effects(&c, args),
         "logo" => logo::logo(args),

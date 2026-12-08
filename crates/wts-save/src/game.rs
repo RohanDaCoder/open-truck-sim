@@ -74,6 +74,38 @@ pub struct Garage {
     pub drivers: usize,
 }
 
+/// What a save writes into `profile.sii` (spec `save-format.md` 9.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProfileMirror {
+    pub experience: u64,
+    /// Sum of `total_distances_by_mode[]`, km.
+    pub distance: u64,
+    pub game_time: u32,
+    /// `economy.relations[]`, the profile's `cached_stats[]`.
+    pub relations: Vec<u8>,
+    /// `delivery_log.cached_jobs_count`.
+    pub deliveries: u32,
+    /// Entries of `player.trucks[]`.
+    pub trucks: u32,
+    /// Owned garages that are not large, and owned large garages.
+    pub garages_small: u32,
+    pub garages_large: u32,
+    /// Sums of `total_game_times_by_mode[]` and `total_real_times_by_mode[]`.
+    pub game_minutes: u64,
+    pub real_minutes: u64,
+    /// The own truck's model token (`volvo.vnl`), empty without one.
+    pub truck_model: String,
+    /// `<model>:<count>` of the owned trucks, joined by `,`.
+    pub models_owned: String,
+    /// Entries of `player.trailers[]`.
+    pub trailers: u32,
+}
+
+/// `volvo.vnl` from `/def/vehicle/truck/volvo.vnl/data.sii`.
+fn model_of(path: &str) -> String {
+    path.trim_start_matches("/def/vehicle/truck/").trim_end_matches("/data.sii").to_string()
+}
+
 /// The parts of a save `ots` starts from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Summary {
@@ -99,32 +131,6 @@ pub struct Driven {
     pub game_min: u32,
     /// Real minutes played.
     pub real_min: u32,
-}
-
-/// The career values `profile.sii` mirrors (save-format.md 9.2).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ProfileMirrors {
-    pub experience: i64,
-    pub bus_experience: i64,
-    /// Sum of `total_distances_by_mode[]` plus the legacy `total_distance`.
-    pub distance_km: Option<i64>,
-    pub game_time: i64,
-    /// `economy.relations[]`, copied to `cached_stats[]`.
-    pub relations: Vec<i64>,
-    /// `delivery_log.cached_jobs_count`.
-    pub jobs_done: Option<i64>,
-    /// Entries in `player.trucks[]` (owned trucks).
-    pub trucks: i64,
-    /// Owned garages that are not large.
-    pub small_garages: i64,
-    /// Owned large garages.
-    pub large_garages: i64,
-    /// Sum of `total_game_times_by_mode[]`.
-    pub game_minutes: Option<i64>,
-    /// Sum of `total_real_times_by_mode[]`.
-    pub real_minutes: Option<i64>,
-    /// Entries in `player.trailers[]` (owned trailers).
-    pub trailers: i64,
 }
 
 /// `v` in the integer type of `like_this`; `None` for a non-integer field or a value it cannot hold.
@@ -443,6 +449,76 @@ impl GameSave {
         self.set(econ, "game_time", Value::U32(minutes))
     }
 
+    /// What a save writes into `profile.sii` (spec `save-format.md` 9.2). Needs the units a career has from
+    /// its first load; a missing one is an error, not a guess.
+    pub fn profile_mirror(&self) -> Result<ProfileMirror, Error> {
+        let econ = self.first("economy")?;
+        let player = self.first("player")?;
+        let sum = |f: &'static str| -> Result<i64, Error> { Ok(self.ints(econ, f)?.iter().sum()) };
+        let mut mirror = ProfileMirror {
+            experience: self.int(econ, "experience_points")?.max(0) as u64,
+            distance: sum("total_distances_by_mode")?.max(0) as u64,
+            game_time: self.int(econ, "game_time")?.max(0) as u32,
+            relations: self.ints(econ, "relations")?.iter().map(|&v| v.clamp(0, 255) as u8).collect(),
+            deliveries: self.int(self.first("delivery_log")?, "cached_jobs_count")?.max(0) as u32,
+            trucks: self.ids(player, "trucks")?.iter().filter(|i| !i.is_null()).count() as u32,
+            garages_small: 0,
+            garages_large: 0,
+            game_minutes: sum("total_game_times_by_mode")?.max(0) as u64,
+            real_minutes: sum("total_real_times_by_mode")?.max(0) as u64,
+            truck_model: String::new(),
+            models_owned: String::new(),
+            trailers: self.ids(player, "trailers")?.iter().filter(|i| !i.is_null()).count() as u32,
+        };
+        for g in self.all("garage") {
+            let status = self.int(g, "status")?;
+            if status & 2 == 0 {
+                continue;
+            }
+            // Owned: large only when flag 1 is set and flag 4 (tiny) is not.
+            if status & 1 != 0 && status & 4 == 0 {
+                mirror.garages_large += 1;
+            } else {
+                mirror.garages_small += 1;
+            }
+        }
+        // The own truck of the truck mode: `my_vehicles[0].vehicle`.
+        if let Some(first) = self.ids(player, "my_vehicles")?.first().filter(|i| !i.is_null()) {
+            let pv = self.block_of(first)?;
+            if let Some(v) = self.id(pv, "vehicle")? {
+                if let Some(path) = self.truck_def(self.block_of(&v)?)? {
+                    mirror.truck_model = model_of(&path);
+                }
+            }
+        }
+        let mut owned: Vec<(String, u32)> = Vec::new();
+        for t in self.ids(player, "trucks")?.iter().filter(|i| !i.is_null()) {
+            let Ok(b) = self.block_of(t) else { continue };
+            let vehicle = self.id(b, "vehicle").ok().flatten();
+            let Some(path) = vehicle.and_then(|v| self.block_of(&v).ok()).and_then(|v| self.truck_def(v).ok().flatten()) else { continue };
+            let model = model_of(&path);
+            match owned.iter_mut().find(|(m, _)| *m == model) {
+                Some((_, n)) => *n += 1,
+                None => owned.push((model, 1)),
+            }
+        }
+        mirror.models_owned = owned.iter().map(|(m, n)| format!("{m}:{n}")).collect::<Vec<_>>().join(",");
+        Ok(mirror)
+    }
+
+    /// The integers of an array field (any width).
+    fn ints(&self, block: usize, field: &'static str) -> Result<Vec<i64>, Error> {
+        Ok(match self.get(block, field)? {
+            Value::I32Arr(a) => a.iter().map(|&x| x as i64).collect(),
+            Value::U32Arr(a) => a.iter().map(|&x| x as i64).collect(),
+            Value::U16Arr(a) => a.iter().map(|&x| x as i64).collect(),
+            Value::I64Arr(a) => a.clone(),
+            Value::U64Arr(a) => a.iter().map(|&x| x as i64).collect(),
+            Value::BoolArr(a) => a.iter().map(|&x| x as i64).collect(),
+            _ => return Err(Error::Type(String::new(), field)),
+        })
+    }
+
     /// `economy.game_time` alone, for when the full [`GameSave::summary`] is not needed.
     pub fn game_time(&self) -> Result<u32, Error> {
         let econ = self.first("economy")?;
@@ -515,77 +591,6 @@ impl GameSave {
             _ => return Err(bad()),
         };
         self.set(unit, field, v)
-    }
-
-    /// The `profile.sii` fields every game save refreshes from the career (save-format.md 9.2).
-    /// A counter whose source field the save lacks is `None` (older saves have no `*_by_mode`
-    /// arrays), so the profile keeps its own value.
-    pub fn profile_mirrors(&self) -> Result<ProfileMirrors, Error> {
-        let econ = self.first("economy")?;
-        let player = self.first("player")?;
-        let int_or0 = |b: usize, f: &'static str| if self.has(b, f) { self.int(b, f) } else { Ok(0) };
-        let sum = |f: &'static str| -> Result<Option<i64>, Error> {
-            if !self.has(econ, f) {
-                return Ok(None);
-            }
-            Ok(Some(match self.get(econ, f)? {
-                Value::U32Arr(a) => a.iter().map(|&x| i64::from(x)).sum(),
-                Value::I32Arr(a) => a.iter().map(|&x| i64::from(x)).sum(),
-                Value::U64Arr(a) => a.iter().map(|&x| x as i64).sum(),
-                Value::I64Arr(a) => a.iter().sum(),
-                _ => return Err(Error::Type("economy".into(), f)),
-            }))
-        };
-        // The legacy counter is still added: the game moves it into the array on load.
-        let legacy = if self.has(econ, "total_distance") { Some(self.int(econ, "total_distance")?) } else { None };
-        let distance_km = match (sum("total_distances_by_mode")?, legacy) {
-            (None, None) => None,
-            (a, b) => Some(a.unwrap_or(0) + b.unwrap_or(0)),
-        };
-        let relations = if self.has(econ, "relations") {
-            match self.get(econ, "relations")? {
-                Value::U32Arr(a) => a.iter().map(|&x| i64::from(x)).collect(),
-                Value::I32Arr(a) => a.iter().map(|&x| i64::from(x)).collect(),
-                Value::U16Arr(a) => a.iter().map(|&x| i64::from(x)).collect(),
-                Value::BoolArr(a) => a.iter().map(|&x| i64::from(x)).collect(),
-                Value::U64Arr(a) => a.iter().map(|&x| x as i64).collect(),
-                Value::I64Arr(a) => a.clone(),
-                _ => return Err(Error::Type("economy".into(), "relations")),
-            }
-        } else {
-            Vec::new()
-        };
-        let count = |f: &'static str| if self.has(player, f) { self.ids(player, f).map(|v| v.len() as i64) } else { Ok(0) };
-        let jobs_done = match self.all("delivery_log").first() {
-            Some(&l) if self.has(l, "cached_jobs_count") => Some(self.int(l, "cached_jobs_count")?),
-            _ => None,
-        };
-        // Garage status bits (economy.md 9): 2 owned, 1 large, 4 tiny.
-        let (mut small, mut large) = (0, 0);
-        for g in self.all("garage") {
-            let s = self.int(g, "status")?;
-            if s & 2 != 0 {
-                if s & 1 != 0 && s & 4 == 0 {
-                    large += 1;
-                } else {
-                    small += 1;
-                }
-            }
-        }
-        Ok(ProfileMirrors {
-            experience: int_or0(econ, "experience_points")?,
-            bus_experience: int_or0(econ, "bus_experience_points")?,
-            distance_km,
-            game_time: int_or0(econ, "game_time")?,
-            relations,
-            jobs_done,
-            trucks: count("trucks")?,
-            small_garages: small,
-            large_garages: large,
-            game_minutes: sum("total_game_times_by_mode")?,
-            real_minutes: sum("total_real_times_by_mode")?,
-            trailers: count("trailers")?,
-        })
     }
 
     /// A placement in this document's layout: 7 absolute floats in BSII v1, 8 with the bias

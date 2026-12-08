@@ -585,18 +585,18 @@ mod tests {
         assert!((back.truck.position[0] - state.truck.position[0]).abs() < 0.01);
         // 2.5 km and 130 s since the load: the career and its profile mirror gain 2 km, 2 real minutes.
         let km_before = wts_save::profile::Profile::open(&dir).unwrap().distance_km;
-        let mirrors = |slot: &str| profile.load_game(slot).unwrap().profile_mirrors().unwrap();
+        // Older saves have no `*_by_mode` totals, so no mirror (the profile keeps its values).
+        let mirrors = |slot: &str| profile.load_game(slot).unwrap().profile_mirror().ok();
         let before = mirrors("autosave");
         let mut driven = state.clone();
         (driven.truck.odometer_m, driven.real_s) = (2500.0, 130.0);
         write_stock(&dir, "autosave", &driven, StockSlot::Exit).unwrap();
         assert_eq!(profile.saves()[0].slot, "autosave");
-        let after = mirrors("autosave");
-        assert_eq!(after.distance_km, before.distance_km.map(|k| k + 2));
-        assert_eq!(after.real_minutes, before.real_minutes.map(|m| m + 2));
         let km_after = wts_save::profile::Profile::open(&dir).unwrap().distance_km;
-        if let Some(k) = after.distance_km {
-            assert_eq!(km_after, k as u64);
+        if let (Some(b), Some(a)) = (before, mirrors("autosave")) {
+            assert_eq!(a.distance, b.distance + 2);
+            assert_eq!(a.real_minutes, b.real_minutes + 2);
+            assert_eq!(km_after, a.distance);
         }
         println!("cached_distance {km_before} -> {km_after}");
         let _ = std::fs::remove_dir_all(&dir);

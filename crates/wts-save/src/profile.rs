@@ -126,10 +126,73 @@ impl Profile {
         }
         std::fs::create_dir_all(dir.join("save")).map_err(|e| Error::Io(dir.clone(), e))?;
         write_atomic(&dir.join("profile.sii"), new_profile_text(new, now_unix).as_bytes())?;
+        write_atomic(&dir.join("config.cfg"), NEW_PROFILE_CONFIG.as_bytes())?;
         // A new profile has not been through the Input Wizard (spec new-game.md 10.17).
         write_atomic(&dir.join("config_local.cfg"), b"uset g_input_configured \"0\"
 ")?;
         Profile::open(&dir)
+    }
+
+    /// Truck Preference confirmed: stores the brand (a `/def/vehicle/truck_desktop/` file name without `.sii`).
+    pub fn set_brand(&self, brand: &str) -> Result<(), Error> {
+        self.edit_profile(&[("brand", crate::text::quote_str(brand))])
+    }
+
+    /// Company Branding confirmed: stores the company name and logo token.
+    pub fn set_company(&self, name: &str, logo: &str) -> Result<(), Error> {
+        self.edit_profile(&[("company_name", crate::text::quote_str(name)), ("logo", crate::text::quote_str(logo))])
+    }
+
+    /// Replaces the values of existing `user_profile` fields and writes the file back as text.
+    fn edit_profile(&self, fields: &[(&str, String)]) -> Result<(), Error> {
+        let path = self.dir.join("profile.sii");
+        let d = read(&path)?;
+        let mut t = TextDoc::parse(&String::from_utf8_lossy(&d.bytes));
+        let u = t.units.iter().position(|u| u.kind == "user_profile").ok_or(Error::Missing(path.clone(), "user_profile"))?;
+        for (k, v) in fields {
+            if !t.set(u, k, v) {
+                return Err(Error::Missing(path, "profile field"));
+            }
+        }
+        write_atomic(&path, t.to_string().as_bytes())
+    }
+
+    /// The fields a game save refreshes in `profile.sii` before writing it (spec `save-format.md` 9.2 and 9.3):
+    /// experience, distance, `customization` (the largest game time any save had), `cached_stats`, and
+    /// `user_data` slots 5 to 12 and 16. `save_time` is the info's `file_time`. Slots 4, 20 and the rest keep
+    /// their values; no field is added.
+    fn refresh_profile(&self, m: &crate::game::ProfileMirror, now_unix: u64) -> Result<(), Error> {
+        let path = self.dir.join("profile.sii");
+        let d = read(&path)?;
+        let mut t = TextDoc::parse(&String::from_utf8_lossy(&d.bytes));
+        let u = t.units.iter().position(|u| u.kind == "user_profile").ok_or(Error::Missing(path.clone(), "user_profile"))?;
+        let old: u64 = t.units[u].get("customization").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        let mut set = |k: String, v: String| {
+            // A profile from stock always has these; a hand-made one without them is left as it is.
+            t.set(u, &k, &v);
+        };
+        set("cached_experience".into(), m.experience.to_string());
+        set("cached_distance".into(), m.distance.to_string());
+        set("customization".into(), old.max(u64::from(m.game_time)).to_string());
+        for (i, v) in m.relations.iter().enumerate() {
+            set(format!("cached_stats[{i}]"), v.to_string());
+        }
+        for (slot, v) in [
+            (5, m.deliveries.to_string()),
+            (6, m.trucks.to_string()),
+            (7, m.garages_small.to_string()),
+            (8, m.garages_large.to_string()),
+            (9, m.game_minutes.to_string()),
+            (10, m.real_minutes.to_string()),
+            (16, m.trailers.to_string()),
+        ] {
+            set(format!("user_data[{slot}]"), v);
+        }
+        for (slot, v) in [(11, &m.truck_model), (12, &m.models_owned)] {
+            set(format!("user_data[{slot}]"), crate::text::quote_str(v));
+        }
+        set("save_time".into(), now_unix.to_string());
+        write_atomic(&path, t.to_string().as_bytes())
     }
 
     /// Whether the Input Wizard has run for this profile: `g_input_configured` of `config_local.cfg` is "1".
@@ -149,6 +212,7 @@ impl Profile {
     }
 
     /// Every profile folder under `<home>/profiles`.
+
     pub fn list(profiles: &Path) -> Vec<Profile> {
         let Ok(rd) = std::fs::read_dir(profiles) else { return vec![] };
         let mut v: Vec<Profile> = rd.flatten().filter_map(|e| Profile::open(&e.path()).ok()).collect();
@@ -230,25 +294,21 @@ impl Profile {
         // The clock alone: a summary fails on any missing unit or field and would write 0.
         let game_time = game.game_time().map_err(|e| Error::Game(dir.join("game.sii"), e))?;
         let sum = game.summary().ok();
-        let mirrors = game.profile_mirrors().ok();
         info.set(ui, "name", &crate::text::quote_str(name));
         info.set(ui, "time", &game_time.to_string());
         info.set(ui, "file_time", &now_unix.to_string());
-        // The load list shows the bank and xp from info.sii (menus-and-autosave.md 4.13); the xp is
-        // truck plus bus xp (save-format.md 9.2).
+        // Stock renames info.sii first; ours writes game.sii first so a slot with an info.sii always has a complete
+        // game.sii (`save-format.md` 9.1, point 3). The profile mirror comes last, as in stock.
+        // The load list shows the bank and xp from info.sii (menus-and-autosave.md 4.13).
         if let Some(s) = &sum {
             info.set(ui, "info_money_account", &s.money.to_string());
-            let xp = mirrors.as_ref().map_or(i64::from(s.xp), |m| m.experience + m.bus_experience);
-            info.set(ui, "info_players_experience", &xp.to_string());
+            info.set(ui, "info_players_experience", &s.xp.to_string());
         }
         write_atomic(&dir.join("game.sii"), &game.doc.to_bytes())?;
         write_atomic(&dir.join("info.sii"), info.to_string().as_bytes())?;
-        // Every game save refreshes the profile's mirror of the career (save-format.md 9.1 row 4, 9.2).
-        if let Some(m) = &mirrors {
-            let p = self.dir.join("profile.sii");
-            let d = read(&p)?;
-            let text = with_mirrors(&String::from_utf8_lossy(&d.bytes), m, now_unix).ok_or(Error::Missing(p.clone(), "user_profile"))?;
-            write_atomic(&p, text.as_bytes())?;
+        // A save without the units the mirror reads (a hand-made one) leaves the profile as it was.
+        if let Ok(m) = game.profile_mirror() {
+            self.refresh_profile(&m, now_unix)?;
         }
         Ok(())
     }
@@ -273,41 +333,6 @@ impl Profile {
 
 /// Slots in each rotating autosave set (menus-and-autosave.md 4.12).
 pub const ROTATING_SLOTS: usize = 10;
-
-/// `profile.sii` text with the career mirror fields of save-format.md 9.2 set from `m`; every other
-/// line stays as it was. Fields the file does not have are not added. `customization` keeps the larger
-/// of its old value and the game time. `None` without a `user_profile` unit.
-fn with_mirrors(text: &str, m: &crate::game::ProfileMirrors, now_unix: u64) -> Option<String> {
-    let mut doc = TextDoc::parse(text);
-    let ui = doc.units.iter().position(|u| u.kind == "user_profile")?;
-    let old_custom: i64 = doc.units[ui].get("customization").and_then(|v| v.parse().ok()).unwrap_or(0);
-    let mut set = |k: &str, v: String| {
-        doc.set(ui, k, &v);
-    };
-    set("cached_experience", m.experience.to_string());
-    if let Some(v) = m.distance_km {
-        set("cached_distance", v.to_string());
-    }
-    set("customization", old_custom.max(m.game_time).to_string());
-    for (i, r) in m.relations.iter().enumerate() {
-        set(&format!("cached_stats[{i}]"), r.to_string());
-    }
-    if let Some(v) = m.jobs_done {
-        set("user_data[5]", v.to_string());
-    }
-    set("user_data[6]", m.trucks.to_string());
-    set("user_data[7]", m.small_garages.to_string());
-    set("user_data[8]", m.large_garages.to_string());
-    if let Some(v) = m.game_minutes {
-        set("user_data[9]", v.to_string());
-    }
-    if let Some(v) = m.real_minutes {
-        set("user_data[10]", v.to_string());
-    }
-    set("user_data[16]", m.trailers.to_string());
-    set("save_time", now_unix.to_string());
-    Some(doc.to_string())
-}
 
 /// `profile.sii` text with its `active_mods` array replaced. `None` without a `user_profile` unit.
 fn with_active_mods(text: &str, mods: &[(String, String)]) -> Option<String> {
@@ -395,11 +420,24 @@ fn new_profile_text(n: &NewProfile, now_unix: u64) -> String {
     t
 }
 
+/// Writes `<target>.atomic`, then renames it over the target (spec `save-format.md` 9.1).
 fn write_atomic(p: &Path, bytes: &[u8]) -> Result<(), Error> {
-    let tmp = p.with_extension("sii.tmp");
+    let mut name = p.file_name().unwrap_or_default().to_os_string();
+    name.push(".atomic");
+    let tmp = p.with_file_name(name);
     std::fs::write(&tmp, bytes).map_err(|e| Error::Io(tmp.clone(), e))?;
     std::fs::rename(&tmp, p).map_err(|e| Error::Io(p.into(), e))
 }
+
+/// The `config.cfg` of a new profile: the values `new-game.md` 2.5 and 3 measured for a fresh one. The game
+/// fills every other variable with its default.
+const NEW_PROFILE_CONFIG: &str = "# prism3d variable config data
+
+uset g_show_tutorial_hints \"1\"
+uset g_desktop_tutorial \"1\"
+uset g_input_configured \"0\"
+uset g_park_brake_init \"0\"
+";
 
 /// Folder name the game uses for a profile name.
 pub fn folder_name(profile_name: &str) -> String {
@@ -409,36 +447,6 @@ pub fn folder_name(profile_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The mirror refresh changes only the mapped lines, keeps a counter the save lacks, and never
-    /// lowers `customization`.
-    #[test]
-    fn mirrors_change_only_their_lines() {
-        let text = new_profile_text(&NewProfile { name: "M".into(), face: 0, male: true, map_path: "/map/usa.mbd".into() }, 5);
-        let text = text.replace(" customization: 0", " customization: 900");
-        let m = crate::game::ProfileMirrors {
-            experience: 120,
-            distance_km: Some(44),
-            game_time: 700,
-            relations: vec![7; 20],
-            jobs_done: Some(1),
-            small_garages: 1,
-            game_minutes: None,
-            real_minutes: Some(3),
-            ..Default::default()
-        };
-        let out = with_mirrors(&text, &m, 1_796_000_000).unwrap();
-        let doc = TextDoc::parse(&out);
-        let u = doc.unit("user_profile").unwrap();
-        for (k, v) in [("cached_experience", "120"), ("cached_distance", "44"), ("customization", "900"), ("cached_stats[19]", "7"), ("user_data[5]", "1"), ("user_data[7]", "1"), ("user_data[10]", "3"), ("save_time", "1796000000")] {
-            assert_eq!(u.get(k), Some(v), "{k}");
-        }
-        let before = TextDoc::parse(&text);
-        assert_eq!(u.get("user_data[9]"), before.unit("user_profile").unwrap().get("user_data[9]"));
-        assert_eq!(out.lines().count(), text.lines().count());
-        let changed = out.lines().zip(text.lines()).filter(|(a, b)| a != b).count();
-        assert!(changed <= 30, "{changed} lines changed");
-    }
 
     #[test]
     fn new_profile_reads_back_and_refuses_a_second_one() {
@@ -457,8 +465,71 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn temp_profile(tag: &str) -> (PathBuf, Profile) {
+        let dir = std::env::temp_dir().join(format!("wts-save-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let new = NewProfile { name: "Test Driver".into(), face: 10, male: false, map_path: "/map/usa.mbd".into() };
+        let p = Profile::create(&dir, &new, 1_796_659_578).unwrap();
+        (dir, p)
+    }
+
+    #[test]
+    fn creation_leaves_no_atomic_files_and_writes_the_new_profile_config() {
+        let (dir, p) = temp_profile("atomic");
+        let names: Vec<String> = std::fs::read_dir(&p.dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(names.iter().all(|n| !n.ends_with(".atomic")), "{names:?}");
+        let cfg = std::fs::read_to_string(p.dir.join("config.cfg")).unwrap();
+        for line in ["uset g_show_tutorial_hints \"1\"", "uset g_input_configured \"0\"", "uset g_park_brake_init \"0\""] {
+            assert!(cfg.contains(line), "{line}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn brand_and_company_are_stored_and_read_back() {
+        let (dir, p) = temp_profile("brand");
+        p.set_brand("volvo_vnr_e").unwrap();
+        p.set_company("Acme Freight", "logo_3").unwrap();
+        let back = Profile::open(&p.dir).unwrap();
+        assert_eq!((back.brand.as_str(), back.company_name.as_str()), ("volvo_vnr_e", "Acme Freight"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A new career's first saves: user_data[7] = 1 (the tiny HQ garage), [9] = game_time - 600 (spec 9.3).
+    #[test]
+    fn a_game_save_refreshes_the_mirror_fields_and_adds_none() {
+        let (dir, p) = temp_profile("mirror");
+        let fields_before = std::fs::read_to_string(p.dir.join("profile.sii")).unwrap().lines().count();
+        let m = crate::game::ProfileMirror {
+            experience: 0,
+            distance: 0,
+            game_time: 601,
+            relations: vec![62; 20],
+            deliveries: 0,
+            trucks: 0,
+            garages_small: 1,
+            garages_large: 0,
+            game_minutes: 1,
+            real_minutes: 0,
+            truck_model: String::new(),
+            models_owned: String::new(),
+            trailers: 0,
+        };
+        p.refresh_profile(&m, 1_796_659_828).unwrap();
+        let text = std::fs::read_to_string(p.dir.join("profile.sii")).unwrap();
+        assert_eq!(text.lines().count(), fields_before, "no field added or removed");
+        for line in [" user_data[7]: 1", " user_data[9]: 1", " customization: 601", " cached_stats[19]: 62", " save_time: 1796659828", " user_data[20]: 0"] {
+            assert!(text.lines().any(|l| l == line), "missing {line}");
+        }
+        // customization keeps the largest game time any save had
+        p.refresh_profile(&crate::game::ProfileMirror { game_time: 500, ..m }, 1_796_660_000).unwrap();
+        assert!(std::fs::read_to_string(p.dir.join("profile.sii")).unwrap().contains(" customization: 601"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn active_mods_replaced_in_place() {
+
         let text = "SiiNunit\n{\nuser_profile : _nameless.1 {\n face: empty\n active_mods: 1\n active_mods[0]: \"old|Old\"\n version: 6\n}\n\n}\n";
         let new = with_active_mods(text, &[("a".into(), "A one".into()), ("b".into(), "B".into())]).unwrap();
         assert!(new.contains(" active_mods: 2\n active_mods[0]: \"a|A one\"\n active_mods[1]: \"b|B\"\n version: 6\n"), "{new}");
