@@ -91,6 +91,8 @@ pub struct FrontEnd {
     locale: Locale,
     templates: Templates,
     main: MainMenu,
+    /// The still pictures behind the menus (new-game spec 1.5).
+    background: super::menu_background::Background,
     /// The new-career steps.
     wizard: Wizard,
     controls: Controls,
@@ -113,6 +115,7 @@ pub struct FrontEnd {
     pressed: Option<i32>,
     /// A notice for a button whose screen is not built (shown on stderr and in the log line).
     pub outcome: Option<Outcome>,
+    card_dirty: bool,
     pub log: Vec<String>,
 }
 
@@ -122,15 +125,35 @@ impl FrontEnd {
         super::screen::fix_text_templates(vfs, &mut assets);
         let locale = Locale::load(vfs);
         let templates = Templates::load(vfs);
-        let current = profiles.as_deref().and_then(|p| Profile::list(p).into_iter().next());
+        // The career saved last; with no saves, the first by name.
+        let current = profiles.as_deref().and_then(|p| Profile::list(p).into_iter().rev().max_by_key(|p| p.saves().first().map_or(0, |s| s.file_time)));
         let main = MainMenu::new(vfs, &mut assets, &locale, &templates, o, r, current.is_none())?;
         let wizard = Wizard::new(vfs, game, &mut assets, o, r, profiles.clone())?;
         let controls = Controls::new(vfs, &mut assets, o, r)?;
         let intro = Intro::new(vfs, &mut assets, o, r)?;
-        let mut fe = FrontEnd { assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, intro, careers: None, load: None, options: None, mods: None, mods_help_seen: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
+        let mut fe = FrontEnd { background: super::menu_background::Background::new(vfs), assets, vfs: vfs.clone(), locale, templates, main, wizard, controls, intro, card_dirty: false, careers: None, load: None, options: None, mods: None, mods_help_seen: false, settings: Settings::load(&settings_path), settings_path, page: Page::Main, career: None, profiles, current, selected: None, pressed: None, outcome: None, log: Vec::new() };
         fe.mods_label();
         fe.continue_label();
+        fe.profile_card(o, r);
         Ok(fe)
+    }
+
+    /// The profile card of the title screen (id 1088): picture, name, level and XP bar of the chosen profile
+    /// (the card's `%0`..`%9`, `button.sii` btn.widget.profile.launcher). No profile: no card.
+    fn profile_card(&mut self, o: &mut Overlay, r: &mut Renderer) {
+        let Some(p) = &self.current else {
+            self.main.screen.show(1088, false);
+            return;
+        };
+        let defs = wts_economy::EconomyDefs::load(&self.vfs);
+        let level = wts_economy::level::level(&defs.level_xp, p.experience);
+        let (base, next) = (wts_economy::level::xp_for(&defs.level_xp, level), wts_economy::level::xp_for(&defs.level_xp, level + 1));
+        let bar = 192.0;
+        let fill = if next > base { (p.experience.saturating_sub(base) as f32 / (next - base) as f32).clamp(0.0, 1.0) * bar } else { 0.0 };
+        let face = if p.face.is_empty() { "empty".to_string() } else { p.face.clone() };
+        let v = format!("/material/ui/driver/{face}|{}|@@clr_sel@@|Level {level}|{bar}|{fill}|@@clr_txt_d@@|@@clr_txt_d@@|@@clr_txt_d@@|", p.name);
+        self.main.screen.show(1088, true);
+        self.main.screen.set_card(&self.vfs, &mut self.assets, &self.locale, &self.templates, o, r, 1088, "btn.widget.profile.launcher", &v);
     }
 
     /// "Start Career" until the chosen profile has a save, then "Continue Career".
@@ -209,15 +232,25 @@ impl FrontEnd {
     }
 
     fn go(&mut self, page: Page) {
+        if self.page != page {
+            self.background.next();
+        }
         self.page = page;
         self.selected = None;
+    }
+
+    /// The flags a loaded career plays with.
+    fn career_args(&self) -> Vec<String> {
+        let mut a = self.settings.play_args();
+        a.push("--econ".to_string());
+        a
     }
 
     /// Continue Career: the current profile's newest save, or the new-career steps when there is none.
     fn drive(&mut self) {
         match &self.current {
             Some(p) => match p.saves().first() {
-                Some(s) => self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), s.slot.clone())), self.settings.play_args())),
+                Some(s) => self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), s.slot.clone())), self.career_args())),
                 None if !p.input_configured() => {
                     // The first career start: the Input Wizard comes before the loading steps.
                     self.controls.begin();
@@ -345,6 +378,7 @@ impl FrontEnd {
             menu_career::Event::Select(i) => {
                 self.current = self.careers.as_ref().and_then(|c| c.profiles.get(i).cloned());
                 self.continue_label();
+                self.card_dirty = true;
                 self.go(Page::Main);
             }
             menu_career::Event::None => {}
@@ -356,7 +390,7 @@ impl FrontEnd {
             menu_load::Event::Back => self.go(Page::Main),
             menu_load::Event::Load(slot) => {
                 if let Some(p) = &self.current {
-                    self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), slot)), self.settings.play_args()));
+                    self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), slot)), self.career_args()));
                 }
             }
             menu_load::Event::None => {}
@@ -372,6 +406,7 @@ impl FrontEnd {
                 if let Some(p) = self.wizard.created.clone() {
                     self.current = Some(p);
                     self.continue_label();
+                    self.card_dirty = true;
                     self.mods_label();
                 }
                 self.go(Page::Main);
@@ -382,12 +417,18 @@ impl FrontEnd {
 
     fn finish(&mut self) {
         let career = self.wizard.choices.clone();
-        // The first save is the economy lane's: the choices are only logged here.
-        self.log.push(career.save());
+        self.log.push(format!("new career: {career:?}"));
         // first-job.md 2.1-2.2: the career starts on its first job, picked from the HQ city's offers of a
         // market seeded from the clock (stock's generator is wall-clock seeded, job-offers.md 1), at game
         // minute 600 (10:00, the career start, 2.3).
         let mut args = self.settings.play_args();
+        // The profile has no save yet, so play writes the career's first one (save.rs).
+        if let Some(p) = &self.wizard.created {
+            args.extend(["--profile".to_string(), p.dir.display().to_string(), "--econ".to_string()]);
+        }
+        if !career.truck.is_empty() {
+            args.extend(["--truck".to_string(), career.truck.replacen('_', ".", 1)]);
+        }
         if !career.hq_city.is_empty() {
             let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() & 0xffff_ffff);
             args.push("--intro".to_string()); // intro_hook.rs: the intro boxes once the world is up
@@ -399,6 +440,7 @@ impl FrontEnd {
 
     /// Mouse and keys for one frame, then the frame's quads.
     fn frame(&mut self, o: &mut Overlay, r: &mut Renderer, window: (f32, f32), input: &mut Input) {
+        if std::mem::take(&mut self.card_dirty) { self.profile_card(o, r); }
         let fit = Fit::new(window);
         let at = fit.design(input.cursor);
         let hover = self.hit(at);
@@ -502,6 +544,9 @@ impl FrontEnd {
         }
         o.begin(window.0, window.1);
         o.rect(0.0, 0.0, window.0, window.1, [0, 0, 0, 255]);
+        if !(self.page == Page::Wizard && self.wizard.solid()) {
+            self.background.draw(o, r, &self.vfs, fit);
+        }
         if self.page == Page::Input
             && let Some(under) = self.controls.behind()
         {
@@ -615,6 +660,8 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
         let _ = std::fs::create_dir_all(p);
     }
     let settings_path = take(&mut args, "--settings").map_or_else(|| profiles.as_deref().and_then(|p| p.parent()).unwrap_or(std::path::Path::new(".")).join("ots_settings.txt"), PathBuf::from);
+    // Careers are kept in our own folder when none is named, never in the stock game's.
+    let profiles = profiles.or_else(|| Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("OpenTruckSim").join("profiles")));
     let mut fe = FrontEnd::new(&vfs, c.game.clone(), &mut o, &mut r, profiles, settings_path)?;
     let window = (size.0 as f32, size.1 as f32);
     if let (Some(path), Some(row)) = (&shot, take(&mut args, "--pause")) {
