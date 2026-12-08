@@ -8,10 +8,15 @@
 //! `docs/traffic.md` has the method, what is read from the game and what has
 //! no stock measurement.
 
+pub mod character;
+pub mod follow;
+pub mod params;
 pub mod signals;
 pub mod sim;
+pub mod speed;
 pub mod trains;
 pub mod vehicles;
+pub mod zones;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
