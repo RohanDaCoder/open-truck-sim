@@ -365,7 +365,7 @@ impl GameSave {
         })
     }
 
-    fn place(&self, block: usize, field: &'static str) -> Result<Placement, Error> {
+    pub fn place(&self, block: usize, field: &'static str) -> Result<Placement, Error> {
         match self.get(block, field)? {
             Value::Place(p) => {
                 let (pos, rot) = bsii::placement(p);
