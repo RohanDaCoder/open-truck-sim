@@ -68,7 +68,7 @@ impl HqMap {
             });
         }
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        HqMap { found, names, pins: Vec::new(), clickable: clickable.iter().cloned().collect(), center: [0.0, 0.0], chosen: None, hover: None, font: assets.load_font(vfs, o, r, "/font/normal.font"), seed, loaded: false }
+        HqMap { found, names, pins: Vec::new(), clickable: clickable.iter().filter(|c| super::garage_cities::GARAGE_CITIES.contains(&c.as_str())).cloned().collect(), center: [0.0, 0.0], chosen: None, hover: None, font: assets.load_font(vfs, o, r, "/font/normal.font"), seed, loaded: false }
     }
 
     /// Forgets the choice, so the next tick preselects a city again.

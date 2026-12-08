@@ -547,7 +547,19 @@ impl Wizard {
             (Step::Hq, HQ_CONFIRM) => {
                 // With no city picked Confirm does nothing (spec 4.2).
                 if self.hq_map.chosen.is_some() {
-                    self.go(Step::Truck);
+                    // The start router: a profile that already has a brand skips Truck Preference (new-game.md 4.1).
+                    let brand = self.created.as_ref().map(|p| p.brand.clone()).unwrap_or_default();
+                    let seen = wts_economy::newgame::Profile { hq_city: self.choices.hq_city.clone(), brand: brand.clone(), ..Default::default() };
+                    match wts_economy::newgame::start_router(&seen) {
+                        wts_economy::newgame::Start::TruckPreference | wts_economy::newgame::Start::SelectHq => self.go(Step::Truck),
+                        _ => {
+                            if let Some(i) = self.trucks.iter().position(|t| *t == brand) {
+                                self.truck_at = i;
+                                self.sync();
+                            }
+                            return Event::Done;
+                        }
+                    }
                 }
             }
             (Step::Truck, TRUCK_LEFT) => self.arrow(-1),
@@ -570,7 +582,15 @@ impl Wizard {
                 }
             }
             (Step::Truck, TRUCK_CONFIRM) => self.go(Step::Ready),
-            (Step::Ready, YES) => return Event::Done,
+            (Step::Ready, YES) => {
+                // Confirming Truck Preference stores the brand in the profile (new-game.md 4.3).
+                if let Some(p) = &self.created
+                    && let Err(e) = p.set_brand(&self.choices.truck)
+                {
+                    eprintln!("ots menu: brand not saved: {e}");
+                }
+                return Event::Done;
+            }
             (Step::Quit, YES) => return Event::Quit,
             _ => {}
         }

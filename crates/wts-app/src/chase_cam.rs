@@ -22,14 +22,14 @@
 //! count (c_msens 0.33 x 0.12), mouse forward looks up, pitch 0 to 50 degrees down, one 0.6 m zoom
 //! step a wheel notch (up zooms in). The recenter button is ours, unmeasured.
 //!
-//! The pull-in (section 6): from the truck's `cam_cabin` point (the driver's head without one) to the
+//! The pull-in (section 6): from the truck's `cam_cabin` point (the vehicle origin without an exact one) to the
 //! wanted place, against the obstacles of `collide_view`. The camera moves in at 0.9 of that length per
-//! second and out at 0.3, never closer than 0.05 of it. By default a ray stands in for the sweep and
-//! stops 0.3 m short. `OTS_CAM_SWEEP=1` sweeps the 0.3 m sphere ([`sweep`]). Not done in either: the
-//! walk from the farthest hit shape (6.3) and the `invis` group (6.2), which need the obstacle data to
-//! say which shape and which substance a triangle has.
+//! second and out at 0.3, never closer than 0.05 of it. The 0.3 m sphere is swept from the cab point and the
+//! farthest of each shape's nearest hit counts, `invis` pieces not seen (6.2, 6.3); `OTS_CAM_RAY=1` goes back to a ray
+//! stopped 0.3 m short. Matched stock at two poses (run/chase-cam). Not done: the shape test (6.4) for hits of
+//! other groups, which the obstacle data does not hold.
 //!
-//! Not done: the height limit (section 7, low confidence), the stick and key look, the recenter command.
+//! Also here: the right-stick look, the recenter command (ours: middle mouse) and the height limit (section 7).
 
 use std::sync::Mutex;
 
@@ -160,9 +160,10 @@ pub fn set_map_open(open: bool) {
     pending().map_open = open;
 }
 
-/// The truck's `cam_cabin` point (truck frame), where the pull-in sweep starts.
-pub fn set_cab_point(at: Vec3) {
-    pending().cab = Some(at);
+/// The truck's `cam_cabin` point (truck frame), where the pull-in sweep starts; `None` when the model has no
+/// locator of exactly that name: stock then starts the sweep at the vehicle origin (chase-camera.md, answers 2026-12-08).
+pub fn set_cab_point(at: Option<Vec3>) {
+    pending().cab = at;
 }
 
 /// The camera's state.
@@ -178,7 +179,7 @@ pub struct Chase {
     last: Option<DVec3>,
     /// The sweep's start in the truck's frame.
     cab: Vec3,
-    /// `OTS_CAM_SWEEP`: sweep the sphere instead of the ray.
+    /// The 0.3 m sphere is swept (stock's query); `OTS_CAM_RAY=1` goes back to the ray stopped 0.3 m short.
     swept: bool,
     /// Camera 2 was on the screen last frame.
     shown: bool,
@@ -186,11 +187,13 @@ pub struct Chase {
     stick: (f64, f64),
     recenter: bool,
     blend: Option<Blend>,
+    /// `OTS_CAM_LOG`: seconds since the last printed line.
+    log: Option<f64>,
 }
 
 impl Default for Chase {
     fn default() -> Self {
-        Chase { zoom: ZOOM_DEFAULT.0, dist: ZOOM_DEFAULT.0, follow: 0.0, manual: 0.0, elevation: ELEVATION_DEFAULT.0, dynamic: 0.0, fraction: 1.0, last: None, cab: pending().cab.unwrap_or(PIVOT), swept: std::env::var_os("OTS_CAM_SWEEP").is_some(), shown: true, stick: (0.0, 0.0), recenter: false, blend: None }
+        Chase { zoom: ZOOM_DEFAULT.0, dist: ZOOM_DEFAULT.0, follow: 0.0, manual: 0.0, elevation: ELEVATION_DEFAULT.0, dynamic: 0.0, fraction: 1.0, last: None, cab: pending().cab.unwrap_or(Vec3::ZERO), swept: std::env::var_os("OTS_CAM_RAY").is_none(), shown: true, stick: (0.0, 0.0), recenter: false, blend: None, log: std::env::var_os("OTS_CAM_LOG").map(|_| 1e9) }
     }
 }
 
@@ -368,6 +371,13 @@ impl Chase {
             if flat > 1e-6 {
                 down = (at.y - p.y).atan2(flat).to_degrees();
                 yaw = (p.x - at.x).atan2(-(p.z - at.z)).to_degrees();
+            }
+        }
+        if let Some(s) = self.log.as_mut() {
+            *s += t.dt;
+            if *s >= 0.5 {
+                *s = 0.0;
+                println!("chase cam: truck {:.2},{:.2},{:.2} cam {:.2},{:.2},{:.2} fraction {:.3} from-origin {:.2} m", t.pos.x, t.pos.y, t.pos.z, at.x, at.y, at.z, self.fraction, (at - t.pos).length());
             }
         }
         (at.to_array(), yaw, down, fov)

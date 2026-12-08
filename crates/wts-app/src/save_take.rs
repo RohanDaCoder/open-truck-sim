@@ -1095,7 +1095,7 @@ mod tests {
         g.set(player, "current_job", wts_save::bsii::Value::Id(wts_save::bsii::Id::Named(vec![]))).unwrap();
         let spot = Placement { pos: [0.0, 0.0, 0.0], rot: [1.0, 0.0, 0.0, 0.0] };
         let now = g.game_time().unwrap();
-        let t = wts_save::game::CargoTake { company, seed_index: 0, new_seed: now + 500, now, cargo: cargo.clone(), target, units_count: units, fill_ratio: 1.0, planned_distance_km: 100, urgency: 0, ferry_time: 0, ferry_price: 0, time_lower_limit: now + 100, time_upper_limit: now + 400, cargo_model_index: seed, is_articulated: true, last_reported_fuel: 100.0, source_placement: spot, targets: [None, None, None] };
+        let t = wts_save::game::CargoTake { company, seed_index: 0, new_seed: now + 500, now, cargo: cargo.clone(), target, units_count: units, fill_ratio: 1.0, planned_distance_km: 100, urgency: 0, ferry_time: 0, ferry_price: 0, time_lower_limit: now + 100, time_upper_limit: now + 400, cargo_model_index: seed, is_articulated: true, last_reported_fuel: 100.0, source_placement: spot, targets: [None, None, None], reserved_slot: None };
         g.take_cargo_market(&t).unwrap();
         assert!(snapshot(&g).iter().all(|(_, a)| a.is_none()), "no load model between take and pickup");
         let loads = pickup_loads(&vfs, &g, &cargo, units, seed).unwrap();

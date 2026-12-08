@@ -8,7 +8,9 @@
 //! `docs/traffic.md` has the method, what is read from the game and what has
 //! no stock measurement.
 
+pub mod areas;
 pub mod character;
+pub mod density;
 pub mod follow;
 pub mod lanes;
 pub mod limits;

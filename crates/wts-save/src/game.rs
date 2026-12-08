@@ -28,6 +28,9 @@ pub use select::JobPick;
 #[path = "buy.rs"]
 mod buy;
 pub use buy::{Purchase, TrailerPurchase};
+#[path = "cheat.rs"]
+mod cheat;
+pub use cheat::{facing, SKILLS};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -358,6 +361,22 @@ impl GameSave {
         })
     }
 
+    /// The def name of trailer unit `t` (`trailer_def.scs.box...`). A company trailer names the def;
+    /// an owned trailer points at the player's copy (a nameless `trailer_def` unit), whose
+    /// `source_name` is the def name (save-dealer.md 8a). `None` when unset or null.
+    pub fn trailer_def_name(&self, t: usize) -> Result<Option<String>, Error> {
+        if !self.has(t, "trailer_definition") {
+            return Ok(None);
+        }
+        Ok(match self.get(t, "trailer_definition")? {
+            Value::Id(Id::Nameless(n)) => {
+                let b = self.block_of(&Id::Nameless(*n))?;
+                Some(self.text(b, "source_name")?).filter(|s| !s.is_empty())
+            }
+            _ => Some(self.text(t, "trailer_definition")?).filter(|s| !s.is_empty() && s != "null"),
+        })
+    }
+
     pub fn text(&self, block: usize, field: &'static str) -> Result<String, Error> {
         Ok(match self.get(block, field)? {
             Value::Str(s) => s.clone(),
@@ -421,7 +440,7 @@ impl GameSave {
             if let Some(t) = self.id(p, "assigned_trailer")? {
                 trailer = Some(self.place(p, "trailer_placement")?);
                 attached = matches!(self.get(p, "assigned_trailer_connected")?, Value::Bool(b) if *b != 0);
-                trailer_def = Some(self.text(self.block_of(&t)?, "trailer_definition")?);
+                trailer_def = self.trailer_def_name(self.block_of(&t)?)?;
             }
         }
         if let Some(Poses::Stored(pv)) = poses {
@@ -437,7 +456,7 @@ impl GameSave {
                 truck_def = self.truck_def(self.block_of(&v)?)?;
             }
             if let Some(t) = self.id(pv, "trailer")? {
-                trailer_def = Some(self.text(self.block_of(&t)?, "trailer_definition")?);
+                trailer_def = self.trailer_def_name(self.block_of(&t)?)?;
             }
         }
         let job = match self.id(player, "current_job")? {
