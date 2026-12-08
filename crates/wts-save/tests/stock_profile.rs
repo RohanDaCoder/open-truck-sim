@@ -182,3 +182,51 @@ fn delivery_unlocks_quick_jobs() {
     let after = list(&g);
     assert_eq!(after, before.into_iter().filter(|s| s != "jobs.quick").collect::<Vec<_>>());
 }
+
+/// A Cargo Market take (save-job-take.md 12.3) on p1's save `1` (flatbed triple, 8 panels shown) with its job detached, so the
+/// coupled trailer stands in for an own one: only a `player_job` is added (not loaded, no company
+/// vehicles), the seed is replaced at its index, the trailer loses its load model but keeps its mass,
+/// and the save still writes and reads back.
+#[test]
+fn cargo_market_take_adds_only_the_job() {
+    use wts_save::bsii::Id;
+    use wts_save::game::{cargo_load_minutes, CargoTake, Placement};
+    let Ok(dir) = std::env::var("OTS_TEST_PROFILE_P1") else { return };
+    let mut g: GameSave = Profile::open(std::path::Path::new(&dir)).unwrap().load_game("1").unwrap();
+    let player = g.first("player").unwrap();
+    g.set(player, "current_job", Value::Id(Id::Named(vec![]))).unwrap();
+    let models = g.all("vehicle_cargo_accessory").len();
+    assert!(models > 0, "p1's chain shows its panels");
+    let (vehicles, trailers, jobs) = (g.all("vehicle").len(), g.all("trailer").len(), g.all("player_job").len());
+    let (cb, company) = g
+        .all("company")
+        .into_iter()
+        .find_map(|cb| {
+            let n = match g.get(cb, "cargo_offer_seeds") { Ok(Value::U32Arr(a)) => a.len(), Ok(Value::I32Arr(a)) => a.len(), _ => 0 };
+            match &g.doc.blocks[cb] { Block::Unit(u) if n > 0 => Some((cb, u.id.to_string())), _ => None }
+        })
+        .expect("a company with cargo seeds");
+    let _ = cb;
+    let cid = wts_save::text::parse_id(&company).unwrap();
+    let seeds = |g: &GameSave| match g.get(g.block_of(&cid).unwrap(), "cargo_offer_seeds").unwrap() { Value::U32Arr(a) => a.iter().map(|&x| i64::from(x)).collect::<Vec<_>>(), Value::I32Arr(a) => a.iter().map(|&x| i64::from(x)).collect(), v => panic!("{v:?}") };
+    let before = seeds(&g);
+    let now = g.game_time().unwrap();
+    let load = cargo_load_minutes(20, 30.0);
+    assert_eq!(load, 10, "12.4: 20 units x 30 s");
+    let spot = Placement { pos: [10.0, 1.0, -20.0], rot: [1.0, 0.0, 0.0, 0.0] };
+    let t = CargoTake { company: company.clone(), seed_index: 0, new_seed: now + 900, now, cargo: "cargo.ins_panel".into(), target: company.clone(), units_count: 20, fill_ratio: 1.0, planned_distance_km: 120, urgency: 1, ferry_time: 0, ferry_price: 0, time_lower_limit: now + 200 + load, time_upper_limit: now + 600 + load, cargo_model_index: before[0] as u32, is_articulated: true, last_reported_fuel: 300.0, source_placement: spot, targets: [Some(spot), None, None] };
+    let job = g.take_cargo_market(&t).unwrap();
+    assert_eq!((g.all("vehicle").len(), g.all("trailer").len(), g.all("player_job").len()), (vehicles, trailers, jobs + 1));
+    assert_eq!(g.all("vehicle_cargo_accessory").len(), 0, "step 13: no visible cargo until the pickup");
+    let mut want = before.clone();
+    want[0] = i64::from(now + 900);
+    assert_eq!(seeds(&g), want);
+    let jb = g.block_of(&job).unwrap();
+    assert!(matches!(g.get(jb, "is_cargo_market_job").unwrap(), Value::Bool(1)));
+    assert!(matches!(g.get(jb, "is_trailer_loaded").unwrap(), Value::Bool(0)));
+    assert!(matches!(g.get(jb, "autoload_used").unwrap(), Value::Bool(0)));
+    assert_eq!(g.place(jb, "source_placement").unwrap().pos, spot.pos);
+    assert!(g.id(jb, "company_trailer").unwrap().is_none() && g.id(jb, "company_truck").unwrap().is_none());
+    let back = GameSave::new(wts_save::bsii::Document::parse(&g.doc.to_bytes()).unwrap());
+    assert!(back.id(back.first("player").unwrap(), "current_job").unwrap().is_some());
+}

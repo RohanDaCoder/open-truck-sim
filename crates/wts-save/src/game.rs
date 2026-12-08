@@ -18,7 +18,7 @@ use crate::bsii::{self, Block, Document, Id, Value};
 
 #[path = "take.rs"]
 mod take;
-pub use take::{read_units, Take, TextUnit};
+pub use take::{cargo_load_minutes, read_units, CargoTake, Take, TextUnit};
 #[path = "take_parts.rs"]
 mod take_parts;
 pub use take_parts::{chain_members, fill_chain, flatten_chain, job_trailer, seed as take_seed, unit_tree, MemberJob, TruckWear};
@@ -1183,6 +1183,12 @@ impl GameSave {
         if !(self.has(job, "is_trailer_loaded") && matches!(self.get(job, "is_trailer_loaded")?, Value::Bool(1))) {
             return Ok(());
         }
+        self.strip_chain_cargo(true)
+    }
+
+    /// Removes the visible cargo (`vehicle_cargo_accessory`) from every member of the driven trailer
+    /// chain; with `zero_mass` also sets `cargo_mass` and `cargo_damage` to 0.
+    pub(crate) fn strip_chain_cargo(&mut self, zero_mass: bool) -> Result<(), Error> {
         let mut gone = Vec::new();
         let mut next = self.driven_trailer()?;
         let mut seen = 0;
@@ -1192,7 +1198,7 @@ impl GameSave {
                 break; // a looped slave_trailer chain
             }
             for f in ["cargo_mass", "cargo_damage"] {
-                if self.has(t, f) {
+                if zero_mass && self.has(t, f) {
                     let zero = like(self.get(t, f)?, 0).unwrap_or(Value::F32(0));
                     self.set(t, f, zero)?;
                 }

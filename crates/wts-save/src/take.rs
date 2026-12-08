@@ -458,6 +458,45 @@ pub struct Take {
     pub trailer_attached: bool,
 }
 
+/// What a Cargo Market take needs (save-job-take.md 12.3). Cargo offers live only at runtime, so
+/// the caller passes the offer's values; the time limits already hold the load time L (12.4).
+#[derive(Debug, Clone)]
+pub struct CargoTake {
+    /// `company.volatile.<company>.<city>`, the source.
+    pub company: String,
+    /// The taken offer's index in the company's cargo offer list = its seed index.
+    pub seed_index: usize,
+    /// The replacement seed: now + 180 + floor(1620 r / 2^32) (`job-offers.md` 4.1).
+    pub new_seed: u32,
+    pub now: u32,
+    /// `cargo.<name>`.
+    pub cargo: String,
+    /// `company.volatile.<company>.<city>`, the target.
+    pub target: String,
+    pub units_count: u32,
+    pub fill_ratio: f32,
+    pub planned_distance_km: u32,
+    pub urgency: u8,
+    pub ferry_time: u32,
+    pub ferry_price: u32,
+    pub time_lower_limit: u32,
+    pub time_upper_limit: u32,
+    /// The taken seed (11.2).
+    pub cargo_model_index: u32,
+    /// The own trailer has a `slave_trailer`.
+    pub is_articulated: bool,
+    pub last_reported_fuel: f32,
+    /// The loading spot picked at the source (12.3 step 2).
+    pub source_placement: Placement,
+    pub targets: [Option<Placement>; 3],
+}
+
+/// 12.4: the Cargo Market load time in minutes, trunc(units x `unit_load_time` s x (1/60)) in f32,
+/// added to both time limits.
+pub fn cargo_load_minutes(units: u32, unit_load_time_s: f32) -> u32 {
+    (units as f32 * unit_load_time_s * (1.0f32 / 60.0)) as u32
+}
+
 impl GameSave {
     /// Takes offer `t.slot` of `t.company` (save-job-take.md): adds the `player_job`, the company
     /// truck and the job trailer as units right before the first `driver_player`, points
@@ -650,6 +689,102 @@ impl GameSave {
                 self.clear_array(c, "delivered_pos")?;
             }
         }
+        Ok(job_id)
+    }
+
+    /// A Cargo Market take (save-job-take.md 12.3): only the `player_job` (no company truck or
+    /// trailer, not loaded), `player.current_job`, the company's `cargo_offer_seeds[seed_index]`
+    /// replaced, and the visible cargo removed from the own trailer chain. The record, the own
+    /// trailer's mass and the driving clocks stay. Returns the job's id.
+    pub fn take_cargo_market(&mut self, t: &CargoTake) -> Result<Id, Error> {
+        let player = self.first("player")?;
+        if self.id(player, "current_job")?.is_some() {
+            return Err(Error::Take("the player already has a job".into()));
+        }
+        if self.driven_trailer()?.is_none() {
+            return Err(Error::Take("a Cargo Market job needs the player's own trailer".into()));
+        }
+        let company = crate::text::parse_id(&t.company).ok_or_else(|| Error::Take(format!("bad company id {}", t.company)))?;
+        let cb = self.block_of(&company)?;
+        let mut seeds: Vec<u64> = match self.get(cb, "cargo_offer_seeds")? {
+            Value::U32Arr(v) => v.iter().map(|&x| u64::from(x)).collect(),
+            Value::I32Arr(v) => v.iter().map(|&x| x as u64).collect(),
+            Value::U64Arr(v) => v.clone(),
+            Value::I64Arr(v) => v.iter().map(|&x| x as u64).collect(),
+            v => return Err(Error::Take(format!("cargo_offer_seeds is {v:?}"))),
+        };
+        if t.seed_index >= seeds.len() {
+            return Err(Error::Take(format!("{} has no cargo offer seed {}", t.company, t.seed_index)));
+        }
+
+        let next = self.by_id.keys().filter_map(|i| if let Id::Nameless(n) = i { Some(*n) } else { None }).max().unwrap_or(0) + 0x10;
+        let job_id = Id::Nameless(next);
+        let empty_spot = "(0, 1e20, 0) (1; 0, 0, 0)".to_string();
+        let spot = |p: &Option<Placement>| {
+            p.map_or(empty_spot.clone(), |p| format!("({}, {}, {}) ({}; {}, {}, {})", p.pos[0], p.pos[1], p.pos[2], p.rot[0], p.rot[1], p.rot[2], p.rot[3]))
+        };
+        let mut job = TextUnit { kind: "player_job".into(), name: job_id.to_string(), fields: vec![] };
+        job.set("company_truck", "null");
+        job.set("company_trailer", "null");
+        job.set("target_placement", spot(&t.targets[0]));
+        job.set("target_placement_medium", spot(&t.targets[1]));
+        job.set("target_placement_hard", spot(&t.targets[2]));
+        job.set("target_placement_rigid", empty_spot.clone());
+        job.set("source_placement", spot(&Some(t.source_placement)));
+        job.set("selected_target", "4294967295");
+        job.set("time_lower_limit", t.time_lower_limit.to_string());
+        job.set("time_upper_limit", t.time_upper_limit.to_string());
+        job.set("last_reported_fuel", t.last_reported_fuel.to_string());
+        job.set("is_trailer_loaded", "false");
+        job.set("online_job_id", u64::MAX.to_string());
+        job.set("autoload_used", "false");
+        job.set("cargo", t.cargo.clone());
+        job.set("source_company", t.company.clone());
+        job.set("target_company", t.target.clone());
+        job.set("cargo_model_index", t.cargo_model_index.to_string());
+        job.set("is_articulated", t.is_articulated.to_string());
+        job.set("is_cargo_market_job", "true");
+        job.set("start_time", t.now.to_string());
+        job.set("planned_distance_km", t.planned_distance_km.to_string());
+        job.set("ferry_time", t.ferry_time.to_string());
+        job.set("ferry_price", t.ferry_price.to_string());
+        job.set("urgency", t.urgency.to_string());
+        job.set("units_count", t.units_count.to_string());
+        job.set("fill_ratio", t.fill_ratio.to_string());
+
+        let mut new_structs: Vec<Struct> = vec![];
+        let unit = self.make_unit(&job, &HashMap::new(), job_id.clone(), &mut new_structs)?;
+        let at = self.first("driver_player").unwrap_or(self.doc.blocks.len());
+        let first_unit = self.doc.blocks.iter().position(|b| matches!(b, Block::Unit(_))).unwrap_or(self.doc.blocks.len());
+        self.doc.blocks.insert(at, Block::Unit(unit));
+        for (i, s) in new_structs.into_iter().enumerate() {
+            self.doc.blocks.insert(first_unit + i, Block::Struct(s));
+        }
+        self.reindex();
+
+        // Spots straight from the poses (text would round them to f32).
+        let jb = self.block_of(&job_id)?;
+        let places = [("source_placement", Some(t.source_placement)), ("target_placement", t.targets[0]), ("target_placement_medium", t.targets[1]), ("target_placement_hard", t.targets[2])];
+        for (f, p) in places {
+            if let Some(p) = p {
+                self.set(jb, f, Value::Place(self.encode_place(p.pos, p.rot)))?;
+            }
+        }
+        let player = self.first("player")?;
+        self.set(player, "current_job", Value::Id(job_id.clone()))?;
+
+        // 12.3 step 12: the seed is replaced at the taken index.
+        seeds[t.seed_index] = u64::from(t.new_seed);
+        let cb = self.block_of(&company)?;
+        let v = match self.get(cb, "cargo_offer_seeds")? {
+            Value::U32Arr(_) => Value::U32Arr(seeds.iter().map(|&x| x as u32).collect()),
+            Value::I32Arr(_) => Value::I32Arr(seeds.iter().map(|&x| x as i32).collect()),
+            Value::U64Arr(_) => Value::U64Arr(seeds),
+            _ => Value::I64Arr(seeds.iter().map(|&x| x as i64).collect()),
+        };
+        self.set(cb, "cargo_offer_seeds", v)?;
+        // Step 13: no visible cargo on the own trailer until the pickup (12.5).
+        self.strip_chain_cargo(false)?;
         Ok(job_id)
     }
 
