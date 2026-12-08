@@ -22,6 +22,7 @@ pub const T_WHEELS: usize = 2;
 const MIN_SPEED_MPS: f32 = 1.38;
 /// No further contact damage for this long after a damaging contact.
 const COOLDOWN_S: f32 = 0.4;
+const TRAILER_COOLDOWN_S: f32 = 0.5;
 /// Engine and transmission are hit only by a bigger blow.
 const DRIVETRAIN_MIN: f32 = 0.02;
 
@@ -36,6 +37,8 @@ pub struct DamageState {
     /// Integrity odometer, game km.
     pub odometer_km: f64,
     cooldown_s: f32,
+    /// The trailer's own contact cooldown (0.5 s, spec 3.5).
+    trailer_cooldown_s: f32,
 }
 
 fn add(v: &mut f32, x: f32) {
@@ -88,8 +91,9 @@ impl DamageState {
         }
     }
 
-    /// Spread on the trailer, then the cargo (spec 3.5). Returns the cargo damage added.
-    fn hit_trailer(&mut self, d: &RulesDefs, size: f32, fragility: f32) -> f32 {
+    /// Spread on the trailer with `size`, then the cargo with `cargo_size` (spec 3.5): the truck's `d` on a truck hit,
+    /// the trailer's `d_t` on its own, so `truck_to_trailer_dmg` reaches cargo once. Returns the cargo damage added.
+    fn hit_trailer(&mut self, d: &RulesDefs, size: f32, cargo_size: f32, fragility: f32) -> f32 {
         let g = self.age();
         for n in 0..3 {
             add(&mut self.trailer[n], size * d.damage.trailer_ratio[n] * g);
@@ -97,7 +101,7 @@ impl DamageState {
         }
         let f = if fragility > 0.0 { fragility } else { 0.001 };
         let worn = (self.trailer[T_BODY] + self.trailer_unfixable[T_BODY]).clamp(0.0, 1.0);
-        let cargo = f * size * d.damage.truck_to_trailer_dmg * d.damage.cargo_damage_ratio * (1.0 + 2.0 * worn);
+        let cargo = f * cargo_size * d.damage.truck_to_trailer_dmg * d.damage.cargo_damage_ratio * (1.0 + 2.0 * worn);
         add(&mut self.cargo, cargo);
         cargo
     }
@@ -108,7 +112,7 @@ impl DamageState {
         let mut cargo = 0.0;
         if let Some(w) = c.drag_speed_mps {
             trailer = w.abs() * d.damage.dragged_trailer_damage_coef;
-            cargo = self.hit_trailer(d, trailer, i.cargo_fragility);
+            cargo = self.hit_trailer(d, trailer, trailer, i.cargo_fragility);
             truck = trailer * share;
             self.spread_truck(d, truck);
         } else if c.on_trailer {
@@ -116,7 +120,7 @@ impl DamageState {
             if trailer <= 0.0 {
                 return;
             }
-            cargo = self.hit_trailer(d, trailer, i.cargo_fragility);
+            cargo = self.hit_trailer(d, trailer, trailer, i.cargo_fragility);
             truck = if i.trailer_attached { trailer * share } else { 0.0 };
             self.spread_truck(d, truck);
         } else {
@@ -127,10 +131,14 @@ impl DamageState {
             self.spread_truck(d, truck);
             trailer = if i.trailer_attached { truck * share } else { 0.0 };
             if i.trailer_attached {
-                cargo = self.hit_trailer(d, trailer, i.cargo_fragility);
+                cargo = self.hit_trailer(d, trailer, truck, i.cargo_fragility);
             }
         }
-        self.cooldown_s = COOLDOWN_S;
+        if c.on_trailer || c.drag_speed_mps.is_some() {
+            self.trailer_cooldown_s = TRAILER_COOLDOWN_S;
+        } else {
+            self.cooldown_s = COOLDOWN_S;
+        }
         events.push(RulesEvent::Hit { truck, trailer, cargo });
     }
 
@@ -151,13 +159,15 @@ impl DamageState {
 
     pub fn step(&mut self, d: &RulesDefs, i: &RulesInput, events: &mut Vec<RulesEvent>) {
         self.cooldown_s = (self.cooldown_s - i.dt).max(0.0);
+        self.trailer_cooldown_s = (self.trailer_cooldown_s - i.dt).max(0.0);
         let before = self.odometer_km.floor();
         self.odometer_km += f64::from(i.speed_mps.abs() * i.dt * i.time_scale) / 1000.0;
         for _ in 0..(self.odometer_km.floor() - before) as u32 {
             self.wear_km(d, i.trailer_attached);
         }
         if let Some(c) = &i.contact {
-            if self.cooldown_s <= 0.0 {
+            let wait = if c.on_trailer || c.drag_speed_mps.is_some() { self.trailer_cooldown_s } else { self.cooldown_s };
+            if wait <= 0.0 {
                 self.contact(d, c, i, events);
             }
         }
@@ -253,7 +263,7 @@ mod tests {
         let dt = 0.42 * 0.2;
         near(s.trailer[T_CHASSIS], dt);
         let worn = dt * 0.8 + dt * 0.04;
-        near(s.cargo, 0.5 * dt * 0.2 * (1.0 + 2.0 * worn));
+        near(s.cargo, 0.5 * 0.42 * 0.2 * (1.0 + 2.0 * worn));
     }
 
     #[test]

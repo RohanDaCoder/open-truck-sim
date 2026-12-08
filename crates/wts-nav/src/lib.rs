@@ -71,6 +71,9 @@ pub mod eflag {
     pub const FROM_MAIN: u16 = 512;
     /// Driving forward from this lane gets to the drivable network.
     pub const TO_MAIN: u16 = 1024;
+    /// Stock's route planner never enters this lane: its road is hidden from the UI map (item flag bit 25) or
+    /// secret (bit 16), or its prefab is hidden (bit 17) or secret (bit 5). Spec world-content-2.md section 22.1.
+    pub const HIDDEN: u16 = 2048;
 }
 
 /// Successor entries pack an edge id (low 30 bits) with how it is reached.

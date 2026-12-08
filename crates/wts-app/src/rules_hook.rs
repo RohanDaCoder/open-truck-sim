@@ -128,6 +128,8 @@ mod stock_fuel {
         let mut fuel = Fuel::new(defs, 1.0);
         let dt = 1.0 / TICK_HZ as f32;
         let (full, start) = (908.5, state.position[0]);
+        // Stock route (spec 1.9): x 22143 at 0.7 s; the prefab with node flag bit 25 spans x 22354.5 to 22413.6.
+        let mut x_at_07 = start;
         // Seconds after full throttle, as the spec's run 2 counts them.
         let tick = |t: f32| ((5.0 + t) * TICK_HZ as f32).round() as u32;
         let mut marks = Vec::new();
@@ -138,7 +140,12 @@ mod stock_fuel {
             let c = wts_input::Controls { throttle: if t < 0.0 { 0.0 } else { 1.0 }, gear_up: state.gear == 0 && step % 30 == 0, ..Default::default() };
             state = truck.tick(c, &view);
             let torque = truck.gross_engine_torque();
-            let input = RulesInput { dt, time_scale: time_scale(state.speed, false, true), speed_mps: state.speed, rpm: state.rpm, gross_torque_nm: torque, engine_running: truck.engine_running(), ..Default::default() };
+            if step == tick(0.7) {
+                x_at_07 = state.position[0];
+            }
+            let route_x = 22143.0 + (state.position[0] - x_at_07);
+            let in_city = step >= tick(0.7) && (22354.5..=22413.6).contains(&route_x);
+            let input = RulesInput { dt, time_scale: time_scale(state.speed, in_city, true), speed_mps: state.speed, rpm: state.rpm, gross_torque_nm: torque, engine_running: truck.engine_running(), ..Default::default() };
             fuel.step(&input, &mut Vec::new());
             if state.gear != gear {
                 println!("t {t:5.1}  gear {gear} -> {}  {:5.2} m/s  rpm {:5.0}  {:.3} l", state.gear, state.speed, state.rpm, full - fuel.liters());

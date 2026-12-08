@@ -142,7 +142,7 @@ land-self msg:
     }
     # OTS_SIM_JOBS overrides the job:seed list when an offer list changes (index = position in the seed's offers).
     # 3:1 backs in at Coastline Mining (-98037, 9790) at about 540 s; before bd71ba8 it gave up there at 55 and 65 mph.
-    gate_jobs="${OTS_SIM_JOBS:-45:34,3:1}"; echo "gate jobs: $gate_jobs"
+    gate_jobs="${OTS_SIM_JOBS:-17:34,3:1}"; echo "gate jobs: $gate_jobs"
     for js in ${gate_jobs//,/ }; do land_sim "${js%%:*}" "${js##*:}" || exit 1; done
     gate_mark job-simulation
     until mkdir "$M/run/land.lock" 2>/dev/null; do test -f "$M/run/land.lock" && { echo "run/land.lock is a file, not the lock directory: tell the coordinator"; exit 1; }; sleep 10; done
@@ -160,17 +160,24 @@ land-self msg:
     git -C "$M" log --oneline -1
     trap - EXIT; rmdir "$M/run/land.lock"
     h=$(git -C "$M" log -1 --format=%h)
-    GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-build -t 580 -- cargo build --profile land -p wts-app --color never 2>&1 | grep -E "^error|Finished|failed" || true
+    # Copy to the desktop build only when this build succeeded; a failed or timed-out build must not be stamped.
+    if bout=$(GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-build -t 580 -- cargo build --profile land -p wts-app --color never 2>&1); then
+        echo "$bout" | grep -E "Finished" || true
+        cp "$CARGO_TARGET_DIR/land/ots.exe" A:/dev/ots-play/ots.exe.new && mv -f A:/dev/ots-play/ots.exe.new A:/dev/ots-play/ots.exe && git -C "$M" log -1 --format='%h %s' > A:/dev/ots-play/build.txt || echo "desktop build in use, not refreshed"
+    else
+        echo "$bout" | grep -E "^error|failed|exceeded" | head -5 || true
+        echo "desktop build failed: A:/dev/ots-play not refreshed (your landing stays)"
+    fi
     gate_mark desktop-build
-    cp "$CARGO_TARGET_DIR/land/ots.exe" A:/dev/ots-play/ots.exe.new && mv -f A:/dev/ots-play/ots.exe.new A:/dev/ots-play/ots.exe && git -C "$M" log -1 --format='%h %s' > A:/dev/ots-play/build.txt || echo "desktop build in use, not refreshed"
     # Main watch: the window drive check no longer gates a landing; the first lander after 30 minutes runs it on what it just landed.
     echo "GATE TOTAL before main watch: $((SECONDS - gate_start)) s"
     last=$(cat "$M/run/main-watch.stamp" 2>/dev/null || echo 0); now=$(date +%s)
     if [ $((now - last)) -ge 1800 ]; then
         echo "$now" > "$M/run/main-watch.stamp"
         echo "main watch is due: running the window drive check on $h"
-        out=$(just drive-check "--vsync" 2>&1 | tail -3); echo "$out"
-        echo "$out" | grep -q "PLAY PASS" || { out=$(just drive-check "--vsync" 2>&1 | tail -3); echo "$out"; }
+        # || true: under pipefail a failing drive-check would end land-self here and skip the FAIL report below.
+        out=$(just drive-check "--vsync" 2>&1 | tail -3) || true; echo "$out"
+        echo "$out" | grep -q "PLAY PASS" || { out=$(just drive-check "--vsync" 2>&1 | tail -3) || true; echo "$out"; }
         if echo "$out" | grep -q "PLAY PASS" && echo "$out" | grep -q "models not in the store 0, textures not in the store 0, materials not in the store 0"; then
             echo "$(date '+%F %H:%M') PASS $h" >> "$M/run/main-watch.log"
         else
