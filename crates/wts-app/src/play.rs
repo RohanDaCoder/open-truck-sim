@@ -2220,6 +2220,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     #[cfg(feature = "mem-sites")]
     crate::mem_sites::report("end", 30); // mem-sites hook 2 of 2
+    #[cfg(all(feature = "mem-sites", windows))]
+    crate::mem_sites::regions("end");
     if route_follow {
         println!("long drive: private memory {ram_minute:.0} MiB after the first minute ({held_minute} sectors held), {ram_now:.0} MiB at the end ({held_now} held), highest 5 s sample {ram_high:.0} MiB; route lane {} of {}; took the nearest lane instead of its own {} times", autopilot.at + 1, autopilot.route.len(), autopilot.relocated);
     }
