@@ -65,6 +65,9 @@ mod flares;
 mod maplights;
 mod parity;
 mod perf_guard;
+mod tex_reload;
+#[cfg(feature = "mem-sites")]
+mod mem_sites;
 mod reflection;
 mod parity_ids;
 mod pick;
@@ -89,6 +92,11 @@ static ALLOCATOR: perf_guard::Allocator = perf_guard::Allocator;
 #[cfg(feature = "dhat-heap")]
 #[global_allocator]
 static ALLOCATOR: dhat::Alloc = dhat::Alloc;
+#[cfg(all(feature = "mem-sites", any(feature = "alloc-guard", feature = "dhat-heap")))]
+compile_error!("mem-sites installs its own global allocator; build it alone");
+#[cfg(feature = "mem-sites")]
+#[global_allocator]
+static ALLOCATOR: mem_sites::Allocator = mem_sites::Allocator;
 
 pub struct Common {
     pub game: PathBuf,

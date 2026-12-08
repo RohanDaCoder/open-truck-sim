@@ -1322,6 +1322,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         (None, None) => bail!("no renderer"),
     };
     weather.init_gpu(&vfs, &mut renderer);
+    renderer.set_texture_source(crate::tex_reload::StoreTextures::start(ground.store.clone())); // tex_reload hook: no CPU copy of uploaded textures
 
     phases.mark("renderer");
     let trash: Arc<Handoff<Trash>> = Handoff::new(1 << 16);
@@ -2085,6 +2086,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             if route_follow {
                 println!("  t {time_s:5.1} s  private memory {ram_now:.0} MiB  working set {:.0} MiB  GPU memory {:.0} MiB  streamer counts {:.0} MiB  sectors needed {} held {}  late frames {late_frames}  waited for ground {waits}  route lane {} of {}", mib(working), mib(f.renderer.gpu_bytes()), mib(f.streamer.used_bytes()), f.need.len(), held_now, autopilot.at + 1, autopilot.route.len());
             }
+            #[cfg(feature = "mem-sites")]
+            crate::mem_sites::tick(time_s); // mem-sites hook 1 of 2
             next_log += stall::log_every(); // progress hook: OTS_LOG_EVERY seconds, default 5
             println!("  t {time_s:5.1} s  at {:.1}, {:.1}, {:.1}  {:5.1} mph  gear {}  {:4.0} rpm  steer {:+.2}  throttle {:.2}  brake {:.2}  {:.2} m off the lane centre  driven {odometer:.0} m  lane {}", cur.position[0], cur.position[1], cur.position[2], f64::from(cur.speed) * MPH, cur.gear, cur.rpm, cur.steer, cur.throttle, cur.brake, autopilot.off, autopilot.edge);
             skip_frame = true;
@@ -2196,6 +2199,8 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     if vram_report {
         print!("{}", f.renderer.vram_report());
     }
+    #[cfg(feature = "mem-sites")]
+    crate::mem_sites::report("end", 30); // mem-sites hook 2 of 2
     if route_follow {
         println!("long drive: private memory {ram_minute:.0} MiB after the first minute ({held_minute} sectors held), {ram_now:.0} MiB at the end ({held_now} held), highest 5 s sample {ram_high:.0} MiB; route lane {} of {}; took the nearest lane instead of its own {} times", autopilot.at + 1, autopilot.route.len(), autopilot.relocated);
     }
@@ -2251,6 +2256,12 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
             if f.streamer.stats().failed > 0 {
                 failures.push(format!("{} sectors failed to load", f.streamer.stats().failed));
+            }
+            // Uploaded world textures keep no CPU pixels (tex_reload.rs); they were 3.9 GB of heap on this drive.
+            let cpu_tex = f.renderer.texture_stats().cpu_bytes;
+            println!("texture pixels held on the CPU at the end: {:.0} MiB", mib(cpu_tex));
+            if cpu_tex > 512 << 20 {
+                failures.push(format!("the CPU holds {:.0} MiB of texture pixels (bound 512 MiB): uploaded textures keep their copy again", mib(cpu_tex)));
             }
         }
         if late_frames + late_stalled > 0 {
