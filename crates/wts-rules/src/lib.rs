@@ -11,6 +11,7 @@
 
 pub mod damage;
 pub mod defs;
+pub mod enforcement;
 pub mod events;
 pub mod fatigue;
 pub mod fines;

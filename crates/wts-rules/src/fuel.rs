@@ -66,6 +66,22 @@ impl FuelDefs {
         }
         d
     }
+
+    /// The fitted tank accessories (spec 1.4): their `fuel_tank_size` sum replaces the chassis tank, and
+    /// their `adblue_tank_size` sum the AdBlue tank. `names` are `accessory/tank` unit file stems.
+    pub fn fit_tanks(&mut self, vfs: &Vfs, truck: &str, names: &[&str]) {
+        let found: Vec<_> = names.iter().flat_map(|n| units(vfs, &format!("/def/vehicle/truck/{truck}/accessory/tank/{n}.sii"))).collect();
+        self.set_tanks(&found);
+    }
+
+    fn set_tanks(&mut self, units: &[wts_formats::sii::Unit]) {
+        let sum = |key: &str| units.iter().filter_map(|u| u.get(key).and_then(|v| v.trim().parse::<f32>().ok())).sum::<f32>();
+        let (fuel, adblue) = (sum("fuel_tank_size"), sum("adblue_tank_size"));
+        if fuel > 0.0 {
+            self.tank_liters = fuel;
+            self.adblue_tank_liters = adblue;
+        }
+    }
 }
 
 /// The best-economy engine speed (spec 1.1): no definition field.
@@ -171,6 +187,22 @@ impl Fuel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tank_accessories_replace_the_chassis_tank() {
+        let u = crate::defs::fixture::parse("SiiNunit
+{
+accessory_addon_tank_data : long_chrome_240.x.tank {
+ fuel_tank_size: 908.5
+}
+}
+");
+        let mut d = w900();
+        d.set_tanks(&u);
+        assert_eq!((d.tank_liters, d.adblue_tank_liters), (908.5, 0.0));
+        d.set_tanks(&[]);
+        assert_eq!(d.tank_liters, 908.5);
+    }
 
     fn w900() -> FuelDefs {
         FuelDefs { rpm_limit: 2000.0, tank_liters: 833.0, adblue_tank_liters: 80.0, ..FuelDefs::default() }
