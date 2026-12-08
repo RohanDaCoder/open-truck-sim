@@ -232,3 +232,19 @@ outside idle unchanged (-16.4 dBFS RMS); cab idle -28.4 -> -20.6 dBFS RMS, +8.7 
 700 Hz, -1 dB around 2.5 kHz, -5.5 dB above 6 kHz; horn in the cab +10 dB. Most of the low-end rise is the two side
 returns adding to the central one (sends confirmed at 0 dB).
 Not checked: nobody listened; no stock cab capture to compare against.
+
+## 2026-12-08: audio callback stalls were the thread's priority, not our work
+
+The 326-352 ms worst callbacks (100+ late) were the system holding the audio thread, not the mix: the callback now
+also counts the thread's own CPU cycles, and every callback over 20 ms used 0.6-1.6 ms of CPU in 20-520 ms of wall
+time. The thread ran at priority 0 (normal) at its first callback, so cpal's time-critical boost does not reach the
+callback thread, and on a loaded machine (100 % CPU, 77 threads queued) it waited behind everything else. Fix: the
+first callback joins the Multimedia Class Scheduler as "Pro Audio" (`AvSetMmThreadCharacteristicsW`), the class
+Windows keeps running when every core is busy. `OTS_AUDIO_MMCSS=0` turns it off to compare. The report adds p99 and
+p99.9 of callback time and of the wait between callbacks, the worst callback's CPU time, and the first 16 callbacks
+over 20 ms; `audio callback` is a Tracy zone around the whole callback (`audio mix` was already one).
+
+Checked: release `ots play --job 9 --script --seconds 45 --hidden --mute --vsync`, both runs at once under the same
+load. Joined: callback mean 81 us, p99 128 us, p99.9 152 us, worst 146 us; wait between callbacks p99 11.6 ms, longest
+11.3 ms; 0 overran, 0 late. Not joined: mean 289 us, p99 4.1 ms, p99.9 19.5 ms, worst 109 ms (0.34 ms of it CPU),
+longest wait 475 ms; 11 overran, 92 late. Logs `run/sound/cb3-on.log`, `cb3-off.log`.
