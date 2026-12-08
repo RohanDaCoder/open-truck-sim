@@ -57,6 +57,7 @@ struct AutoPitch {
 }
 
 /// One instrument of the event, resolved.
+#[derive(Clone)]
 struct Player {
     /// The samples it may play: one for a wave instrument, the playlist for a multi instrument.
     sounds: Vec<(u32, Arc<Sound>, f32)>,
@@ -83,12 +84,14 @@ struct Player {
     rate: f32,
 }
 
+#[derive(Clone)]
 struct Track {
     volume_db: f32,
     volume: Vec<Auto>,
     gain: f32,
 }
 
+#[derive(Clone)]
 struct Param {
     guid: Guid,
     name: String,
@@ -97,6 +100,7 @@ struct Param {
     value: f32,
 }
 
+#[derive(Clone)]
 struct Jump {
     /// Where the cursor must be for the jump to be taken.
     at: u32,
@@ -116,6 +120,7 @@ pub struct Sounding {
     pub pitch: f32,
 }
 
+#[derive(Clone)]
 pub struct EventInstance {
     params: Vec<Param>,
     players: Vec<Player>,
@@ -415,6 +420,18 @@ impl EventInstance {
             } else if let Some(v) = p.voice {
                 audio.set(v, params).ok();
             }
+        }
+    }
+
+    /// Starts the instance again from the top of its timeline, as FMOD's start on a stopped instance does. Voices
+    /// still sounding are stopped by the next [`EventInstance::apply`] (their players are no longer active).
+    pub fn restart(&mut self) {
+        self.cursor = 0.0;
+        self.finished = false;
+        for p in &mut self.players {
+            p.active = false;
+            p.spent = false;
+            p.start_now = false;
         }
     }
 

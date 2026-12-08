@@ -40,7 +40,7 @@ pub struct Options {
     pub wav: Option<PathBuf>,
     /// Go quiet while the window is not in front.
     pub pause_unfocused: bool,
-    /// Use the game's authored FMOD events (`--sound events`) instead of the calibrated synth (`--sound synth`).
+    /// Use the game's authored FMOD events (`--sound events`, the default) instead of the synthesized loops (`--sound synth`).
     pub events: bool,
     /// Read the sound's own keys (M mute, H horn, [ and ] turn signals). `ots play` turns it off: its controls own those keys.
     pub keys: bool,
@@ -48,7 +48,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { mute: false, volume: 1.0, wav: None, pause_unfocused: true, events: false, keys: true }
+        Options { mute: false, volume: 1.0, wav: None, pause_unfocused: true, events: true, keys: true }
     }
 }
 
@@ -57,7 +57,7 @@ impl Options {
     pub const HELP: &'static str = "\
 --mute           starts with the sound off (F11 turns it on and off)
 --volume X       master level, 0 to 2 (default 1)
---sound MODE     synth (default) or events (authored FMOD banks)
+--sound MODE     events (default: the truck's own FMOD banks) or synth (synthesized loops)
 --sound-wav FILE renders the run's sound (up to 130 s) to a WAV file and prints its measurements
 Sound keys when the session reads them itself: M mute, H horn, [ and ] turn signals. In ots play: F11 mute.
 ";
@@ -154,13 +154,14 @@ impl Session {
             let real = real.clone();
             let events_slot = events.clone();
             let truck_bank = format!("sound/truck/{}.bank", truck.replace('.', "_"));
+            let truck_name = truck.to_string();
             let spawned = std::thread::Builder::new().name("sound-load".into()).spawn(move || {
                 let t = std::time::Instant::now();
                 let samples = RealSamples::load(&read, &truck_bank);
                 println!("sound: {} ({:.0} ms on the loader thread)", samples.summary, t.elapsed().as_secs_f64() * 1e3);
                 let _ = real.set(samples);
                 if let Some(slot) = events_slot {
-                    if let Some(ev) = crate::truck_events::load_event_data(&read, &truck_bank) {
+                    if let Some(ev) = crate::truck_events::load_event_data(&read, &truck_bank).map(|e| e.with_slots(&read, &truck_name)) {
                         println!("sound: FMOD events loaded ({:.0} ms total)", t.elapsed().as_secs_f64() * 1e3);
                         let _ = slot.set(ev);
                     } else {
@@ -285,7 +286,11 @@ impl Session {
             std::fs::write(&tape.path, crate::decode::wav_bytes(RATE, 2, pcm))?;
             // Measure the file, not the buffer.
             let back = crate::decode::wav(&std::fs::read(&tape.path)?)?;
-            Ok(measure::analyze(&back.data, back.rate, &tape.rpm, self.firings, tape.mixer.latency_frames(), 5))
+            // The pitch rows test the synth's rule (loudest partial at the firing rate). Recorded engine samples put
+            // their loudest partial elsewhere (stock idle in the cab peaks near 122 Hz), so the events mode has none;
+            // its pitch follows the bank's auto-pitch numbers, which `fev_engine` checks.
+            let checks = if tape.sink.truck.name() == "synth" { 5 } else { 0 };
+            Ok(measure::analyze(&back.data, back.rate, &tape.rpm, self.firings, tape.mixer.latency_frames(), checks))
         })();
         match result {
             Ok(report) => {
