@@ -77,7 +77,7 @@ use crate::sidewalk::GroundDefs;
 
 /// Bumped whenever the build would give a different package from the same
 /// files, or the cache file layout changes.
-pub const BUILDER_VERSION: u32 = 95;
+pub const BUILDER_VERSION: u32 = 96;
 
 const MAGIC: [u8; 4] = *b"WSEC";
 
@@ -160,6 +160,8 @@ pub struct SectorPackage {
     /// Instances with no body at all, ascending: drawn only (road-side posts of a road look, signs with flag bit 30).
     pub bodiless: Vec<u32>,
     pub draws: Vec<SectorDraw>,
+    /// Static collision of the curve items, sector-local (`curve_coll.rs`).
+    pub curve_coll: crate::curve_coll::CollSet,
     /// The small plants that grow on the sector's ground (see `detail.rs`).
     pub detail: crate::detail::DetailSet,
     pub info: BuildInfo,
@@ -344,6 +346,9 @@ impl SectorPackage {
         put(&mut b, &self.free);
         put(&mut b, &self.free_mass);
         put(&mut b, &self.bodiless);
+        put(&mut b, &self.curve_coll.points);
+        put(&mut b, &self.curve_coll.tris);
+        put(&mut b, &self.curve_coll.shapes);
         b
     }
 
@@ -415,6 +420,10 @@ impl SectorPackage {
         let free: Vec<u32> = r.pods()?;
         let free_mass: Vec<f32> = r.pods()?;
         let bodiless: Vec<u32> = r.pods()?;
+        let curve_coll = crate::curve_coll::CollSet { points: r.pods()?, tris: r.pods()?, shapes: r.pods()? };
+        if !curve_coll.whole() {
+            return None;
+        }
         if free_mass.len() != free.len() || free.iter().chain(&bodiless).any(|&i| i as usize >= instances.len()) {
             return None;
         }
@@ -431,6 +440,7 @@ impl SectorPackage {
             free_mass,
             bodiless,
             draws,
+            curve_coll,
             detail,
             info: BuildInfo { cached: true, ms: 0.0, items, missing, ..Default::default() },
             bytes: 0,
@@ -921,6 +931,7 @@ impl SectorBuilder {
         }
         pkg.pieces = pieces;
         pkg.detail = g.detail;
+        pkg.curve_coll = crate::curve_coll::CollSet::of(g.curve_coll, origin);
         let mut missing: Vec<String> = missing.into_iter().collect();
         missing.sort();
         clock.mark(&mut stages, "assemble");
@@ -977,6 +988,7 @@ mod tests {
             free_mass: vec![150.0],
             bodiless: vec![0],
             draws: vec![SectorDraw { mesh: 1, submesh: 0, instance: 0, material: 1 }],
+            curve_coll: crate::curve_coll::CollSet { points: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], tris: vec![[0, 1, 2]], shapes: vec![[0, 1, 0]] },
             detail: crate::detail::DetailSet { materials: vec!["/m/c.mat".into()], ranges: vec![[0, 1]], sprites: vec![Default::default()], plants: vec![crate::detail::Plant { local: [1.0, 2.0, 3.0], yaw: 0.5, scale: 1.1, model: 0, color: [10, 20, 30, 0] }], reach: 105.0 },
             info: BuildInfo { cached: false, ms: 5.0, items: 7, missing: vec!["x".into()], ..Default::default() },
             bytes: 0,
@@ -987,6 +999,7 @@ mod tests {
         let q = SectorPackage::from_bytes(&bytes, 42).expect("reads back");
         assert_eq!(q.detail, p.detail);
         assert_eq!(q.free, p.free);
+        assert_eq!(q.curve_coll, p.curve_coll);
         assert_eq!(q.free_mass, p.free_mass);
         assert_eq!(q.bodiless, p.bodiless);
         assert_eq!((q.id, q.origin, &q.models, &q.materials, &q.instances, &q.draws), (p.id, p.origin, &p.models, &p.materials, &p.instances, &p.draws));

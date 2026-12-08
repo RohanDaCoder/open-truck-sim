@@ -142,7 +142,7 @@ fn main() -> Result<()> {
             *m.entry(format!("{c:?}")).or_default() += 1;
             m
         });
-        println!("sector {} {}: {} models placed; pmc files unreadable {bad}; with several variants {multi}, of which the shapes differ in {differ}; shapes {kinds:?}; generated meshes {classes:?}", id.x, id.z, per_model.len());
+        println!("sector {} {}: {} models placed; pmc files unreadable {bad}; with several variants {multi}, of which the shapes differ in {differ}; shapes {kinds:?}; generated meshes {classes:?}; curve collision shapes {} ({} triangles)", id.x, id.z, per_model.len(), p.curve_coll.shapes.len(), p.curve_coll.tris.len());
         // The obstacle set: built cold, then through the cache twice (write, read).
         let c = wts_world::collide::build(&p, &vfs, &store);
         let s = &c.stats;

@@ -46,7 +46,7 @@ use crate::build::MeshClass;
 use crate::sector::{SectorBuilder, SectorPackage};
 
 /// Changes when the build rules or the file layout change.
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 /// Off: the game gives no shape to anything without a `.pmc`; our visible-wall stand-in is not built.
 const WALLS_FROM_VISIBLE: bool = false;
 const MAGIC: u32 = u32::from_le_bytes(*b"WCOL");
@@ -900,6 +900,16 @@ pub fn build_on(pkg: &SectorPackage, vfs: &Vfs, store: &Store, jobs: Option<&wts
                     Step::Skipped => b.stats.skipped += 1,
                 }
             }
+        }
+    }
+    // Curve items: their collision parts bent along the curve, already in sector coordinates (spec
+    // item-collision-and-curves 11.4; `curve_coll.rs`). Static map shapes: wheel ground and wall, `invis` body only.
+    for i in 0..pkg.curve_coll.shapes.len() {
+        let (points, tris, invis) = pkg.curve_coll.shape(i);
+        let made = Made::of(points.into_iter().map(Vec3::from).collect(), tris);
+        match b.add(made) {
+            Some((root, tris)) => b.place_counted(root, tris, if invis { Kind::CollInvis } else { Kind::Coll }, Vec3::ZERO, Mat3::IDENTITY),
+            None => b.stats.empty += 1,
         }
     }
     b.finish(pkg.id, pkg.origin, started)
