@@ -109,6 +109,8 @@ pub(crate) mod freight; // freight hook 1 of 8 (freight.rs, docs/jobs.md): the c
 #[cfg(test)]
 #[path = "freight_yard.rs"]
 mod freight_yard;
+#[path = "stock_job.rs"]
+mod stock_job; // save hook (stock_job.rs): a stock save's job as a freight job
 mod yard_way; // the scripted job menu run's way through a yard
 mod spawn_sweep; // the vehicle-body test before a job trailer is made (spawn_sweep.rs, trailer-parking spec L5)
 mod job_menu; // job menu hook 1 of 9 (job_menu.rs, docs/jobs.md): the job list, prompts and delivered panel on screen
@@ -1190,6 +1192,16 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
         } else {
             (lane, heading) = j.start;
+        }
+    }
+    if job.is_none() && let Some(s) = save_hook.loaded.as_ref().filter(|s| s.stock_job.is_some()) { // save hook: a stock save's job (stock_job.rs)
+        match stock_job::job(s, c, &vfs, &jobs, &graph, &spec, script) {
+            Ok(Some(mut j)) => {
+                j.restore_from_save(&jobs, lane, &crate::save::JobSave { city: String::new(), seed: 0, offer: 1, stage: "driving".into(), driven_m: 0.0 });
+                job = Some(j);
+            }
+            Ok(None) => {}
+            Err(e) => println!("save job: {e:#}; driving without it"),
         }
     }
     let mut pause_menu: Option<crate::ui::menu_pause::Pause> = None; // stock pause menu hook (ui/menu_pause.rs)

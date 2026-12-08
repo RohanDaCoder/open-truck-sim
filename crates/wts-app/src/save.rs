@@ -47,6 +47,28 @@ pub struct SaveState {
     pub job: Option<JobSave>,
     #[serde(default)]
     pub destination: Option<DestinationSave>,
+    /// A stock save's current job (not in our JSON saves; `stock_job.rs` makes the freight job).
+    #[serde(skip)]
+    pub stock_job: Option<StockJob>,
+}
+
+/// A stock save's `player_job`, in the names our freight data uses.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StockJob {
+    /// Cargo name without `cargo.`.
+    pub cargo: String,
+    /// (company, city) of `company.volatile.<company>.<city>`.
+    pub source: (String, String),
+    pub target: (String, String),
+    pub cargo_kg: f32,
+    /// `planned_distance_km`: the distance the pay counts (economy.md `D`).
+    pub planned_km: u32,
+}
+
+fn company_city(token: &str) -> (String, String) {
+    let mut parts = token.rsplit('.');
+    let city = parts.next().unwrap_or_default().to_string();
+    (parts.next().unwrap_or_default().to_string(), city)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -353,6 +375,7 @@ pub fn snapshot(
         weather: Some(weather.to_string()),
         job,
         destination,
+        stock_job: None,
     }
 }
 
@@ -409,12 +432,16 @@ pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
         view: "interior".into(),
         weather: None,
         job: None,
-        destination: s.job.map(|j| {
-            // `company.volatile.<company>.<city>`
-            let mut parts = j.target_company.rsplit('.');
-            let city = parts.next().map(str::to_string);
-            let company = parts.next().map(str::to_string);
-            DestinationSave { name: company.clone().unwrap_or_default(), city, company, position: j.target.pos }
+        destination: s.job.as_ref().map(|j| {
+            let (company, city) = company_city(&j.target_company);
+            DestinationSave { name: company.clone(), city: Some(city), company: Some(company), position: j.target.pos }
+        }),
+        stock_job: s.job.map(|j| StockJob {
+            cargo: j.cargo.trim_start_matches("cargo.").to_string(),
+            source: company_city(&j.source_company),
+            target: company_city(&j.target_company),
+            cargo_kg: j.cargo_mass_kg,
+            planned_km: j.planned_km,
         }),
     })
 }
