@@ -257,6 +257,22 @@ fn schema(kind: &str) -> Option<Vec<Field>> {
             v
         }
         "vehicle_accessory" => vec![f(0x01, "data_path"), f(0x2f, "refund")],
+        // An owned trailer's records (stock 1.62 binary quicksave after a trailer purchase, 2026-12-08).
+        "trailer_def" => vec![
+            f(0x01, "trailer"),
+            f(0x05, "gross_trailer_weight_limit"),
+            f(0x05, "chassis_mass"),
+            f(0x05, "body_mass"),
+            f(0x27, "axles"),
+            f(0x05, "volume"),
+            f(0x03, "body_type"),
+            f(0x03, "chain_type"),
+            f(0x04, "country_validity"),
+            f(0x06, "mass_ratio"),
+            f(0x05, "length"),
+            f(0x01, "source_name"),
+        ],
+        "trailer_utilization_log" => vec![f(0x3a, "entries"), f(0x27, "total_driven_distance_km"), f(0x27, "total_transported_cargoes"), f(0x05, "total_transported_weight")],
         "vehicle_drv_plate_accessory" => vec![f(0x01, "text"), f(0x04, "slot_name"), f(0x02, "slot_hookup"), f(0x09, "paint_color"), f(0x01, "data_path"), f(0x2f, "refund")],
         "vehicle_addon_accessory" => vec![f(0x04, "slot_name"), f(0x02, "slot_hookup"), f(0x09, "paint_color"), f(0x01, "data_path"), f(0x2f, "refund")],
         "vehicle_wheel_accessory" => vec![f(0x2b, "offset"), f(0x09, "paint_color"), f(0x01, "data_path"), f(0x2f, "refund")],
