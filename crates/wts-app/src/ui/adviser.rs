@@ -86,6 +86,8 @@ pub struct Adviser {
     /// Where the dial's numbers sit: offset of the template number from the needle's pivot, design units.
     dial_label: [f32; 2],
     metric: bool,
+    /// Euro Truck Simulator 2: euro money and the 24-hour clock (the game and its locale, not the unit option).
+    ets2: bool,
     /// The dial ends at this engine speed.
     rpm_scale: f32,
     zoom_step: usize,
@@ -143,7 +145,7 @@ impl CardText {
         let mut pay = String::new();
         // The euro sign as a Rust escape: "{20ac}" without the `\u` prints those six characters.
         super::status::amount(&mut pay, c.pay.round() as i64, if metric { "\u{20ac}" } else { "$" });
-        CardText { generation, on: true, name: if c.name.is_empty() { super::route::cargo_name(&c.cargo) } else { c.name.clone() }, mass: { let mut m = String::new(); crate::hud_stock::write_mass(&mut m, c.mass_kg, crate::hud_stock::weight_mode(metric)); m }, pay, dest: dest_line(places, &c.city, &c.company) }
+        CardText { generation, on: true, name: if c.name.is_empty() { super::route::cargo_name(&c.cargo) } else { c.name.clone() }, mass: { let mut m = String::new(); crate::hud_stock::write_mass(&mut m, c.mass_kg, crate::hud_stock::feed::weight_mode(metric)); m }, pay, dest: dest_line(places, &c.city, &c.company) }
     }
 }
 
@@ -319,7 +321,7 @@ impl Adviser {
         Ok(Adviser {
             bars: Default::default(),
             dial_step: [step, divisor],
-            sel, assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: MINI_START, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: crate::hud_stock::LimitSign::default(), lane_limit: 0.0, limit_age: f64::INFINITY, zones: adviser_parity::zone_names(vfs), country: 0, vfs: vfs.clone(), job_icon: None, card: CardText { generation: u64::MAX, ..CardText::default() }, places: city_places(vfs), rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
+            sel, assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, ets2: game.join("bin/win_x64/eurotrucks2.exe").is_file() || game.to_string_lossy().to_lowercase().contains("euro truck"), rpm_scale, zoom_step: MINI_START, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: crate::hud_stock::LimitSign::default(), lane_limit: 0.0, limit_age: f64::INFINITY, zones: adviser_parity::zone_names(vfs), country: 0, vfs: vfs.clone(), job_icon: None, card: CardText { generation: u64::MAX, ..CardText::default() }, places: city_places(vfs), rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
     }
 
     /// What the world shows this frame: the clock's hour (none while it is off) and whether the truck's lights are on.
@@ -331,7 +333,7 @@ impl Adviser {
             return;
         }
         let card = super::route::job();
-        self.card = CardText::of(generation, card.as_ref(), self.metric, &self.places);
+        self.card = CardText::of(generation, card.as_ref(), self.ets2, &self.places);
         let Some(card) = card else { return };
         if self.job_icon.as_ref().is_some_and(|(token, _)| *token == card.cargo) {
             return;
@@ -415,7 +417,7 @@ impl Adviser {
         let now_min = (u64::from(day) * 1440 + ((hours.rem_euclid(24.0) * 60.0 + 1e-4) as u64).min(1439)) % 10_080;
         let zone = self.zones.get(&self.country).map(String::as_str);
         // The zone offset is not loaded: with `g_time_zones` 0 (fresh profile) it is not used.
-        hs::write_clock(&mut clock, hs::local_minutes(now_min, 0, hs::TIME_ZONES), self.metric, zone, hs::TIME_ZONES);
+        hs::write_clock(&mut clock, hs::local_minutes(now_min, 0, hs::TIME_ZONES), self.ets2, zone, hs::TIME_ZONES);
         let (reverse, crawl_f, crawl_r) = hs::feed::gearbox_now();
         hs::write_gear(&mut gear, s.gear, None, reverse, crawl_f, crawl_r, hs::auto_prefix(hs::feed::transmission_now()));
         let (fuel_v, fuel_warn) = hs::feed::fuel_now().unwrap_or((1.0, false));
@@ -427,7 +429,7 @@ impl Adviser {
         // hook's fatigue and break minutes replace it once it runs.
         self.rest.tick(day, hours);
         let (mut money, mut rest_left): (TextBuf<24>, TextBuf<12>) = (TextBuf::new(), TextBuf::new());
-        super::status::money(&mut money, self.metric);
+        super::status::money(&mut money, self.ets2);
         let (fatigue_fill, fatigue_red, break_red) = match hs::feed::fatigue_now() {
             Some((x, y)) => {
                 let (fill, red) = hs::fatigue(x);
@@ -452,18 +454,19 @@ impl Adviser {
         // The card's texts are made in `sync_job` when the card changes; this frame only formats into fixed buffers.
         let job_on = self.card.on;
         crate::hud_notice::job(job_on);
+        // HUD lane (2.4): the distance in the display length unit, whatever unit the freight hook handed in.
         let eta = super::route::eta();
         let mut week: TextBuf<32> = TextBuf::new();
-        super::status::week(&mut week, self.metric);
+        super::status::week(&mut week, self.ets2);
         let mut strip: TextBuf<96> = TextBuf::new();
         // HUD lane (hud-driving.md 2.4): "<arrival clock>; <time left>; <distance>", minutes and distance half up.
         // The numbers are the GPS route's shown pair, rounded as gps-complete.md 8.3 says.
-        if let Some((left_s, metres, miles)) = eta.filter(|_| hs::strip_shown(true, hs::GPS_NAVIGATION, hs::ETA_MODE)) {
+        if let Some((left_s, metres, _miles)) = eta.filter(|_| hs::strip_shown(true, hs::GPS_NAVIGATION, hs::ETA_MODE)) {
             let left_min = hs::round_minutes(left_s); // 8.3: minutes half up, as `shown::minutes`
-            hs::write_clock(&mut strip, hs::local_minutes(now_min + left_min, 0, hs::TIME_ZONES), self.metric, zone, hs::TIME_ZONES);
+            hs::write_clock(&mut strip, hs::local_minutes(now_min + left_min, 0, hs::TIME_ZONES), self.ets2, zone, hs::TIME_ZONES);
             let _ = strip.write_str(hs::STRIP_SEPARATOR);
             hs::write_minutes(&mut strip, left_min);
-            let _ = write!(strip, "{}{} {}", hs::STRIP_SEPARATOR, wts_nav::gps::shown::strip_distance(metres, miles), super::route::unit(miles));
+            let _ = write!(strip, "{}{} {}", hs::STRIP_SEPARATOR, wts_nav::gps::shown::strip_distance(metres, !self.metric), super::route::unit(!self.metric));
         }
         let (c_name, c_mass, c_pay, c_dest) = (&self.card.name, &self.card.mass, &self.card.pay, &self.card.dest);
         // The card's time line is the job's own signed minutes to the deadline (2.3), not the route's ETA: none until the

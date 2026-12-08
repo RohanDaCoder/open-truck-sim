@@ -392,6 +392,18 @@ pub mod feed {
         if let Some(v) = super::cvar(&text, "g_mph") {
             MPH_CVAR.store(u32::from(v != "0"), Relaxed);
         }
+        if let Some(m) = super::cvar(&text, "g_pounds").and_then(super::pounds_mode) {
+            POUNDS.store(u32::from(m), Relaxed);
+        }
+    }
+    /// `g_pounds` of the profile as a weight mode 0..3, `u32::MAX` while unset.
+    static POUNDS: AtomicU32 = AtomicU32::new(u32::MAX);
+    /// The card's weight mode (mass rule in 2.3): the profile's `g_pounds`, else the game's default (ETS2 0 kg and tonnes, ATS 3 lb).
+    pub fn weight_mode(ets2: bool) -> u8 {
+        match POUNDS.load(Relaxed) {
+            u32::MAX => super::weight_mode(ets2),
+            v => v as u8,
+        }
     }
     /// Metric display units: the profile's `g_mph` 0, else the game's default `ets2`.
     pub fn metric(ets2: bool) -> bool {
@@ -699,5 +711,29 @@ mod units_tests {
         assert_eq!(speed_colour(98, Some(89), 0, 1.0), RED);
         let half = speed_colour(93, Some(89), 0, 1.0);
         assert!(half[1] < 200 && half[1] > RED[1]);
+    }
+}
+
+/// hud-complete.md 3: the `g_pounds` value parser: "lb" 1 (lb and long tons), "lb_short" 2 (lb and short tons),
+/// "lb_only" 3, anything else 0 (kg and tonnes).
+pub fn pounds_mode(v: &str) -> Option<u8> {
+    Some(match v {
+        "lb" => 1,
+        "lb_short" => 2,
+        "lb_only" => 3,
+        _ => 0,
+    })
+}
+
+#[cfg(test)]
+mod pounds_tests {
+    /// hud-complete.md 3: the four `g_pounds` branches.
+    #[test]
+    fn s3_pounds_parser() {
+        assert_eq!(super::pounds_mode("lb"), Some(1));
+        assert_eq!(super::pounds_mode("lb_short"), Some(2));
+        assert_eq!(super::pounds_mode("lb_only"), Some(3));
+        assert_eq!(super::pounds_mode("kg_t"), Some(0));
+        assert_eq!(super::pounds_mode("3"), Some(0));
     }
 }
