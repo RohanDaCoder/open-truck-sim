@@ -388,6 +388,7 @@ impl FrontEnd {
         let mut args = self.settings.play_args();
         if !career.hq_city.is_empty() {
             let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() & 0xffff_ffff);
+            args.push("--intro".to_string()); // intro_hook.rs: the intro boxes once the world is up
             args.extend(["--first-job".to_string(), "--city".to_string(), career.hq_city.clone(), "--seed".to_string(), seed.to_string(), "--time".to_string(), "10:00".to_string()]);
         }
         self.career = Some(career);

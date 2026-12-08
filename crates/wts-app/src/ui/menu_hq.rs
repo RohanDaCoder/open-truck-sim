@@ -27,6 +27,10 @@ const SCALE: f64 = 95.0;
 /// A click or hover reaches a pin this far away, design units.
 const REACH: f32 = 13.0;
 
+/// Cities that stock has no garage in (`first-job.md` 11.4, measured). The full rule for which of the 297 city files
+/// have a garage (124 do) is not decoded: until it is, every other city stands for one.
+const NO_GARAGE: [&str; 6] = ["victoria", "galveston", "junction", "longview_tx", "stockton", "indio"];
+
 struct Pin {
     token: String,
     name: String,
@@ -68,7 +72,7 @@ impl HqMap {
             });
         }
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        HqMap { found, names, pins: Vec::new(), clickable: clickable.iter().cloned().collect(), center: [0.0, 0.0], chosen: None, hover: None, font: assets.load_font(vfs, o, r, "/font/normal.font"), seed, loaded: false }
+        HqMap { found, names, pins: Vec::new(), clickable: clickable.iter().filter(|c| !NO_GARAGE.contains(&c.as_str())).cloned().collect(), center: [0.0, 0.0], chosen: None, hover: None, font: assets.load_font(vfs, o, r, "/font/normal.font"), seed, loaded: false }
     }
 
     /// Forgets the choice, so the next tick preselects a city again.
