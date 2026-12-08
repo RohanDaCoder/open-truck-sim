@@ -281,6 +281,7 @@ impl Session {
         if let Some(mut live) = self.live.take() {
             let stats = live.sink.audio.stats().clone();
             println!("sound thread: {}", live.output.timing);
+            println!("sound thread: {}", live.output.timing.stall_report());
             println!("sound thread: {:.1} s rendered, {} commands applied, {} voices at the end, {}", stats.frames() as f64 / f64::from(live.output.rate), stats.commands(), stats.voices(), live.sink.truck.report());
             live.sink.truck.stop(&mut live.sink.audio);
             std::thread::sleep(std::time::Duration::from_millis(80));
