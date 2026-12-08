@@ -257,6 +257,7 @@ fn schema(kind: &str) -> Option<Vec<Field>> {
             v
         }
         "vehicle_accessory" => vec![f(0x01, "data_path"), f(0x2f, "refund")],
+        "vehicle_drv_plate_accessory" => vec![f(0x01, "text"), f(0x04, "slot_name"), f(0x02, "slot_hookup"), f(0x09, "paint_color"), f(0x01, "data_path"), f(0x2f, "refund")],
         "vehicle_addon_accessory" => vec![f(0x04, "slot_name"), f(0x02, "slot_hookup"), f(0x09, "paint_color"), f(0x01, "data_path"), f(0x2f, "refund")],
         "vehicle_wheel_accessory" => vec![f(0x2b, "offset"), f(0x09, "paint_color"), f(0x01, "data_path"), f(0x2f, "refund")],
         "vehicle_paint_job_accessory" => vec![

@@ -195,7 +195,7 @@ fn paint_from_list(vfs: &Vfs, truck: &mut [TextUnit], h: u32) {
 /// lists include.
 fn variant_units(vfs: &Vfs, variant: &str) -> Result<Vec<TextUnit>> {
     let (files, _) = vfs.list("def/vehicle");
-    let header = |l: &str| l.split_once(':').is_some_and(|(k, v)| k.trim() == "trailer" && v.trim().trim_end_matches('{').trim() == variant);
+    let header = |l: &str| l.split(['#', '{']).next().and_then(|h| h.split_once(':')).is_some_and(|(k, v)| k.trim() == "trailer" && v.split("//").next().unwrap_or("").trim() == variant);
     for f in files.iter().filter(|f| f.starts_with("trailer_storage") && f.ends_with(".sii")) {
         let storage = read_text(vfs, &format!("def/vehicle/{f}"))?;
         for inc in storage.lines().filter_map(|l| l.trim().strip_prefix("@include")) {
@@ -227,10 +227,13 @@ fn trailer_def(vfs: &Vfs, name: &str) -> Result<(f32, Vec<f32>)> {
     bail!("trailer def {name} not found")
 }
 
-/// The cargo's def unit (`/def/cargo/<name>.sui`, included by `/def/cargo.sii`).
+/// The cargo's def unit: `/def/cargo/<name>[.<pack>].sui`, included by `/def/cargo[.<pack>].sii`.
 fn cargo_def(vfs: &Vfs, cargo: &str) -> Option<TextUnit> {
     let short = cargo.strip_prefix("cargo.").unwrap_or(cargo);
-    read_def(vfs, &format!("def/cargo/{short}.sui")).ok()?.into_iter().find(|u| u.name == cargo)
+    let (files, _) = vfs.list("def/cargo");
+    let mut names: Vec<&String> = files.iter().filter(|f| f.strip_prefix(short).is_some_and(|r| r == ".sui" || (r.starts_with('.') && r.ends_with(".sui")))).collect();
+    names.sort_by_key(|f| f.len()); // the base file first
+    names.into_iter().find_map(|f| read_def(vfs, &format!("def/cargo/{f}")).ok()?.into_iter().find(|u| u.name == cargo))
 }
 
 /// 7.3: the visible-load accessory of one chain member, or `None` when stock writes none (no body,
@@ -459,6 +462,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Writes OTS_TAKE_OUT (a copy of OTS_TEST_PROFILE, p2) whose `quicksave` takes the other
+    /// Bakersfield offer as a quick job: the offer's company truck, used, and its trailer, at
+    /// stock's first-job poses. For a real-game load check.
+    #[test]
+    #[ignore]
+    fn quick_job_check_profile() {
+        let (Ok(dir), Ok(out)) = (std::env::var("OTS_TEST_PROFILE"), std::env::var("OTS_TAKE_OUT")) else { return };
+        let vfs = Vfs::open(std::path::Path::new(GAME)).unwrap();
+        let p = Profile::open(std::path::Path::new(&dir)).unwrap();
+        let (mut g, after) = (p.load_game("autosave_job").unwrap(), p.load_game("autosave_drive").unwrap());
+        let player = after.first("player").unwrap();
+        let jb = after.block_of(&after.id(player, "current_job").unwrap().unwrap()).unwrap();
+        let company = after.text(jb, "source_company").unwrap();
+        let cargo = after.text(jb, "cargo").unwrap();
+        let cb = g.block_of(&wts_save::text::parse_id(&company).unwrap()).unwrap();
+        let slot = g.ids(cb, "job_offer").unwrap().iter().position(|o| {
+            let ob = g.block_of(o).unwrap();
+            let t = g.text(ob, "target").unwrap();
+            !t.is_empty() && g.text(ob, "cargo").unwrap() != cargo
+        }).expect("another offer");
+        let ab = after.block_of(&after.id(player, "assigned_vehicles").unwrap().unwrap()).unwrap();
+        let Value::PlaceArr(tps) = after.get(ab, "stored_trailer_placements").unwrap().clone() else { panic!() };
+        let (pos, rot) = wts_save::bsii::placement(&tps[0]);
+        let t = TakeIn { company: &company, slot, now: after.int(jb, "start_time").unwrap() as u32, first_job_truck: None, targets: [None, None, None], truck_pose: Some(after.place(ab, "stored_vehicle_placement").unwrap()), trailer_pose: Placement { pos, rot }, trailer_attached: true, tank_liters: 800.0 };
+        let take = build(&vfs, &Rules::default(), &g, &t).unwrap();
+        println!("quick job: {} trailer units, articulated {}, truck units {}", take.trailer.len(), take.is_articulated, take.truck.as_ref().unwrap().len());
+        g.take_job(&take).unwrap();
+        let w = std::path::PathBuf::from(out);
+        let _ = std::fs::remove_dir_all(&w);
+        copy_dir(std::path::Path::new(&dir), &w);
+        Profile::open(&w).unwrap().write_game("quicksave", "autosave_job", &g, "ots quick take", 1796700000).unwrap();
     }
 
     fn copy_dir(a: &std::path::Path, b: &std::path::Path) {
