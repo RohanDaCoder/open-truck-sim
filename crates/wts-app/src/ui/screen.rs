@@ -153,7 +153,8 @@ pub enum Look {
 }
 
 enum Kind {
-    Text { markup: Markup, args: Vec<String> },
+    /// `source`: the text template with its `%N` slots still in it, for `set_value`.
+    Text { markup: Markup, args: Vec<String>, source: String },
     Button { looks: [Markup; 4], values: [String; 2] },
 }
 
@@ -215,7 +216,7 @@ impl Screen {
             let template = e.unit.get("look_template").unwrap_or("");
             let kind = match e.kind.as_str() {
                 "ui::text" => match e.unit.get("text") {
-                    Some(t) if !t.is_empty() => Kind::Text { markup: assets.compile(vfs, o, r, &locale.expand(t)), args: Vec::new() },
+                    Some(t) if !t.is_empty() => Kind::Text { markup: assets.compile(vfs, o, r, &locale.expand(t)), args: Vec::new(), source: String::new() },
                     _ => continue,
                 },
                 "ui::text_common" => {
@@ -227,7 +228,7 @@ impl Screen {
                     let mut args: Vec<String> = e.unit.get("value").unwrap_or("").split('|').map(|a| locale.expand(a)).collect();
                     let mut t = locale.expand(&t);
                     wrap_args(vfs, assets, o, r, &mut t, &mut args, e.coords[1] - e.coords[0]);
-                    Kind::Text { markup: assets.compile(vfs, o, r, &t), args }
+                    Kind::Text { markup: assets.compile(vfs, o, r, &t), args, source: t }
                 }
                 "ui::button_common" => {
                     let own = |k: &str| e.unit.get(k).unwrap_or("").to_string();
@@ -282,9 +283,10 @@ impl Screen {
     pub fn add_text(&mut self, vfs: &Vfs, assets: &mut Assets, locale: &Locale, o: &mut Overlay, r: &mut Renderer, id: i32, template: &str, args: &[&str], coords: [f32; 4], layer: i32) {
         let Some(t) = assets.template(template).map(str::to_string) else { return };
         let t = t.trim_start_matches(|c: char| c == '"' || c.is_whitespace()).to_string();
-        let markup = assets.compile(vfs, o, r, &locale.expand(&t));
+        let t = locale.expand(&t);
+        let markup = assets.compile(vfs, o, r, &t);
         let args = args.iter().map(|a| locale.expand(a)).collect();
-        self.items.push(Item { id, ancestors: Vec::new(), name: String::new(), layer, coords, visible: true, enabled: true, kind: Kind::Text { markup, args } });
+        self.items.push(Item { id, ancestors: Vec::new(), name: String::new(), layer, coords, visible: true, enabled: true, kind: Kind::Text { markup, args, source: t } });
         self.items.sort_by_key(|i| i.layer);
     }
 
@@ -352,7 +354,7 @@ impl Screen {
         for i in self.items.iter().filter(|i| i.visible) {
             let rect = fit.rect(i.coords);
             match &i.kind {
-                Kind::Text { markup, args } => {
+                Kind::Text { markup, args, .. } => {
                     let a: Vec<&str> = args.iter().map(String::as_str).collect();
                     assets.draw(o, markup, &a, rect, fit.u, 1.0);
                 }
@@ -416,6 +418,20 @@ pub fn fix_text_templates(vfs: &Vfs, assets: &mut Assets) {
 }
 
 impl Screen {
+    /// Sets the values of a text item the way stock's `value:` does when they carry markup (`<color value=...>`):
+    /// the values go into the template before it is compiled, so their tags are read as tags.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_value(&mut self, vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer, id: i32, values: &[&str]) {
+        if let Some(Kind::Text { markup, args, source }) = self.item_mut(id).map(|i| &mut i.kind) {
+            let mut t = source.clone();
+            for (n, v) in values.iter().enumerate().rev() {
+                t = t.replace(&format!("%{n}"), v);
+            }
+            *markup = assets.compile(vfs, o, r, &t);
+            args.clear();
+        }
+    }
+
     /// Replaces all the values of a text item (`%0`, `%1`, ...).
     pub fn set_args(&mut self, id: i32, args: &[&str]) {
         if let Some(Kind::Text { args: a, .. }) = self.item_mut(id).map(|i| &mut i.kind) {

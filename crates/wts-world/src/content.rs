@@ -205,7 +205,7 @@ fn read_scenes(vfs: &Vfs, defs: &WorldDefs) -> HashMap<String, Arc<Vec<ScenePiec
                     pmd: lods[0].1.clone(),
                     look: m.look.0,
                     variant: m.variant.0,
-                    parts: m.additional_parts.iter().map(|t| t.0).collect(),
+                    parts: wts_formats::optional_parts(&m.additional_parts.iter().map(|t| t.0).collect::<Vec<u64>>(), it.header.flags & wts_formats::MODEL_REDUCE_PARTS != 0),
                     at: (back * (DVec3::from(node_position(node)) - origin)).as_vec3(),
                     basis: Mat3::from_quat((back * dquat(node.rotation)).as_quat()) * Mat3::from_diagonal(s),
                 });

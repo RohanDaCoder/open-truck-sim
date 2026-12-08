@@ -74,6 +74,38 @@ pub struct Garage {
     pub drivers: usize,
 }
 
+/// What a save writes into `profile.sii` (spec `save-format.md` 9.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProfileMirror {
+    pub experience: u64,
+    /// Sum of `total_distances_by_mode[]`, km.
+    pub distance: u64,
+    pub game_time: u32,
+    /// `economy.relations[]`, the profile's `cached_stats[]`.
+    pub relations: Vec<u8>,
+    /// `delivery_log.cached_jobs_count`.
+    pub deliveries: u32,
+    /// Entries of `player.trucks[]`.
+    pub trucks: u32,
+    /// Owned garages that are not large, and owned large garages.
+    pub garages_small: u32,
+    pub garages_large: u32,
+    /// Sums of `total_game_times_by_mode[]` and `total_real_times_by_mode[]`.
+    pub game_minutes: u64,
+    pub real_minutes: u64,
+    /// The own truck's model token (`volvo.vnl`), empty without one.
+    pub truck_model: String,
+    /// `<model>:<count>` of the owned trucks, joined by `,`.
+    pub models_owned: String,
+    /// Entries of `player.trailers[]`.
+    pub trailers: u32,
+}
+
+/// `volvo.vnl` from `/def/vehicle/truck/volvo.vnl/data.sii`.
+fn model_of(path: &str) -> String {
+    path.trim_start_matches("/def/vehicle/truck/").trim_end_matches("/data.sii").to_string()
+}
+
 /// The parts of a save `ots` starts from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Summary {
@@ -392,6 +424,76 @@ impl GameSave {
     pub fn set_game_time(&mut self, minutes: u32) -> Result<(), Error> {
         let econ = self.first("economy")?;
         self.set(econ, "game_time", Value::U32(minutes))
+    }
+
+    /// What a save writes into `profile.sii` (spec `save-format.md` 9.2). Needs the units a career has from
+    /// its first load; a missing one is an error, not a guess.
+    pub fn profile_mirror(&self) -> Result<ProfileMirror, Error> {
+        let econ = self.first("economy")?;
+        let player = self.first("player")?;
+        let sum = |f: &'static str| -> Result<i64, Error> { Ok(self.ints(econ, f)?.iter().sum()) };
+        let mut mirror = ProfileMirror {
+            experience: self.int(econ, "experience_points")?.max(0) as u64,
+            distance: sum("total_distances_by_mode")?.max(0) as u64,
+            game_time: self.int(econ, "game_time")?.max(0) as u32,
+            relations: self.ints(econ, "relations")?.iter().map(|&v| v.clamp(0, 255) as u8).collect(),
+            deliveries: self.int(self.first("delivery_log")?, "cached_jobs_count")?.max(0) as u32,
+            trucks: self.ids(player, "trucks")?.iter().filter(|i| !i.is_null()).count() as u32,
+            garages_small: 0,
+            garages_large: 0,
+            game_minutes: sum("total_game_times_by_mode")?.max(0) as u64,
+            real_minutes: sum("total_real_times_by_mode")?.max(0) as u64,
+            truck_model: String::new(),
+            models_owned: String::new(),
+            trailers: self.ids(player, "trailers")?.iter().filter(|i| !i.is_null()).count() as u32,
+        };
+        for g in self.all("garage") {
+            let status = self.int(g, "status")?;
+            if status & 2 == 0 {
+                continue;
+            }
+            // Owned: large only when flag 1 is set and flag 4 (tiny) is not.
+            if status & 1 != 0 && status & 4 == 0 {
+                mirror.garages_large += 1;
+            } else {
+                mirror.garages_small += 1;
+            }
+        }
+        // The own truck of the truck mode: `my_vehicles[0].vehicle`.
+        if let Some(first) = self.ids(player, "my_vehicles")?.first().filter(|i| !i.is_null()) {
+            let pv = self.block_of(first)?;
+            if let Some(v) = self.id(pv, "vehicle")? {
+                if let Some(path) = self.truck_def(self.block_of(&v)?)? {
+                    mirror.truck_model = model_of(&path);
+                }
+            }
+        }
+        let mut owned: Vec<(String, u32)> = Vec::new();
+        for t in self.ids(player, "trucks")?.iter().filter(|i| !i.is_null()) {
+            let Ok(b) = self.block_of(t) else { continue };
+            let vehicle = self.id(b, "vehicle").ok().flatten();
+            let Some(path) = vehicle.and_then(|v| self.block_of(&v).ok()).and_then(|v| self.truck_def(v).ok().flatten()) else { continue };
+            let model = model_of(&path);
+            match owned.iter_mut().find(|(m, _)| *m == model) {
+                Some((_, n)) => *n += 1,
+                None => owned.push((model, 1)),
+            }
+        }
+        mirror.models_owned = owned.iter().map(|(m, n)| format!("{m}:{n}")).collect::<Vec<_>>().join(",");
+        Ok(mirror)
+    }
+
+    /// The integers of an array field (any width).
+    fn ints(&self, block: usize, field: &'static str) -> Result<Vec<i64>, Error> {
+        Ok(match self.get(block, field)? {
+            Value::I32Arr(a) => a.iter().map(|&x| x as i64).collect(),
+            Value::U32Arr(a) => a.iter().map(|&x| x as i64).collect(),
+            Value::U16Arr(a) => a.iter().map(|&x| x as i64).collect(),
+            Value::I64Arr(a) => a.clone(),
+            Value::U64Arr(a) => a.iter().map(|&x| x as i64).collect(),
+            Value::BoolArr(a) => a.iter().map(|&x| x as i64).collect(),
+            _ => return Err(Error::Type(String::new(), field)),
+        })
     }
 
     /// `economy.game_time` alone, for when the full [`GameSave::summary`] is not needed.

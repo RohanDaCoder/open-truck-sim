@@ -44,6 +44,8 @@ pub(crate) struct Placed<'a> {
     pub(crate) look: u64,
     pub(crate) at: DVec3,
     pub(crate) rot: DQuat,
+    /// The item header flags (bit 4 reduces optional part names).
+    pub(crate) flags: u32,
 }
 
 /// The stand-in pieces of a placed prefab as a ground mesh, and the model's material numbers
@@ -71,9 +73,10 @@ pub(crate) fn prefab_ground(vfs: &Vfs, defs: &WorldDefs, w: &Placed<'_>) -> Opti
         return None;
     }
     let variant = m.variant_index(w.prefab.head.variant.0);
+    let listed = wts_formats::optional_parts(&w.prefab.head.additional_parts.iter().map(|t| t.0).collect::<Vec<u64>>(), w.flags & wts_formats::PREFAB_REDUCE_PARTS != 0);
     let mut built = Built::new(MeshClass::Sidewalk, w.at);
     for piece in &m.pieces {
-        let extra = m.part_names.get(piece.part).is_some_and(|name| w.prefab.head.additional_parts.iter().any(|t| t.0 == *name));
+        let extra = m.part_names.get(piece.part).is_some_and(|name| listed.contains(name));
         let shown = (w.prefab.head.variant.0 != ONLY_PARTS && m.shows(variant, piece.part)) || extra;
         if !shown || !stand.contains(&(piece.material as u32)) || piece.positions.is_empty() {
             continue;
