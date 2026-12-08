@@ -420,18 +420,43 @@ fn sim_barstow_jobs() {
     println!("JOB 9 RESULT: {s9:?}");
 }
 
-/// `OTS_SIM_JOBS="33:0,45:34"`: the listed job:seed pairs through the scripted run without a window.
+/// `OTS_SIM_JOBS="chm_che_str@barstow/soda_ash/sb_whs@mojave:34,17:34"`: the listed jobs through the scripted
+/// run without a window. A job is `source@city/cargo/target@city` (the Barstow offer of that seed with that
+/// company, cargo and target) or its number in the list; `:seed` defaults to 0.
 /// `OTS_SIM_TOUCH=1` prints what stands around the truck and trailer where they first stop against something.
 #[test]
 #[ignore]
 fn sim_jobs_env() {
     let list = std::env::var("OTS_SIM_JOBS").unwrap_or_default();
     let secs: f64 = std::env::var("OTS_SIM_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(570.0);
-    for pair in list.split(',').filter(|p| !p.is_empty()) {
-        let (job, seed) = pair.split_once(':').unwrap_or((pair, "0"));
-        let (job, seed) = (job.trim().parse().expect("job number"), seed.trim().parse().expect("seed"));
-        println!("\n##### job {job} seed {seed}: {:?}", run_job_cpu(job, seed, secs));
+    for pair in list.split(',').filter(|p| !p.trim().is_empty()) {
+        let (job, seed) = pair.trim().rsplit_once(':').unwrap_or((pair.trim(), "0"));
+        let seed: u64 = seed.trim().parse().expect("seed");
+        let n = match job.trim().parse::<usize>() {
+            Ok(n) => n,
+            Err(_) => job_number(job.trim(), seed).unwrap_or_else(|e| panic!("job {job}: {e:#}")),
+        };
+        println!("
+##### job {} seed {seed}: {:?} (number {n})", job.trim(), run_job_cpu(n, seed, secs));
     }
+}
+
+/// The number in the Barstow offer list of `seed` of the job named `source@city/cargo/target@city`.
+fn job_number(name: &str, seed: u64) -> anyhow::Result<usize> {
+    let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let vfs = Arc::new(Vfs::open(Path::new(&game))?);
+    let jobs = Jobs::new(0);
+    let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
+    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
+    let fdefs = Defs::load(&vfs);
+    let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
+    let list = offers::offers(&fdefs, &fsites, &graph, &jobs, "barstow", seed, 20.0);
+    jobs.shutdown();
+    let found = list.iter().position(|o| {
+        let (s, d) = (&fsites[o.source], &fsites[o.dest]);
+        format!("{}@{}/{}/{}@{}", s.company, s.city, o.cargo, d.company, d.city) == name
+    });
+    found.map(|i| i + 1).ok_or_else(|| anyhow::anyhow!("no Barstow offer of seed {seed} is {name} (OTS_SIM_SEEDS={seed} offer_list_env lists them)"))
 }
 
 /// `OTS_SIM_WHAT="x,y,z,r;..."`: the meshes the world build made (roads and items) with
