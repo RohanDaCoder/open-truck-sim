@@ -208,7 +208,8 @@ pub struct GameSave {
     pub doc: Document,
     by_id: HashMap<Id, usize>,
     /// Structure name -> structure id.
-    struct_ids: HashMap<String, u32>,
+    /// A text save can define a kind more than once (units of one kind with different field lists).
+    struct_ids: HashMap<String, Vec<u32>>,
     /// Read from a text save (from_text.rs): values carry the type their spelling gave, so a
     /// set may change a value's type (an integral float printed as an integer).
     text: bool,
@@ -224,7 +225,7 @@ impl GameSave {
                     by_id.insert(u.id.clone(), i);
                 }
                 Block::Struct(s) => {
-                    struct_ids.insert(s.name.clone(), s.id);
+                    struct_ids.entry(s.name.clone()).or_insert_with(Vec::new).push(s.id);
                 }
             }
         }
@@ -251,19 +252,19 @@ impl GameSave {
 
     /// Block index of the first unit of this kind.
     pub fn first(&self, kind: &'static str) -> Result<usize, Error> {
-        let sid = *self.struct_ids.get(kind).ok_or(Error::NoUnit(kind))?;
+        let sids = self.struct_ids.get(kind).ok_or(Error::NoUnit(kind))?;
         self.doc
             .blocks
             .iter()
-            .position(|b| matches!(b, Block::Unit(u) if u.struct_id == sid))
+            .position(|b| matches!(b, Block::Unit(u) if sids.contains(&u.struct_id)))
             .ok_or(Error::NoUnit(kind))
     }
 
     /// Block indices of every unit of this kind.
     pub fn all(&self, kind: &str) -> Vec<usize> {
-        let Some(&sid) = self.struct_ids.get(kind) else { return vec![] };
+        let Some(sids) = self.struct_ids.get(kind) else { return vec![] };
         (0..self.doc.blocks.len())
-            .filter(|&i| matches!(&self.doc.blocks[i], Block::Unit(u) if u.struct_id == sid))
+            .filter(|&i| matches!(&self.doc.blocks[i], Block::Unit(u) if sids.contains(&u.struct_id)))
             .collect()
     }
 
@@ -326,6 +327,12 @@ impl GameSave {
             Value::Str(s) => s.clone(),
             Value::Token(t) => bsii::token_to_string(*t),
             Value::Id(id) => id.to_string(),
+            // A text save reads a bare string by its spelling: `123`, `true`.
+            Value::U32(x) if self.text => x.to_string(),
+            Value::I32(x) if self.text => x.to_string(),
+            Value::I64(x) if self.text => x.to_string(),
+            Value::U64(x) if self.text => x.to_string(),
+            Value::Bool(b) if self.text => (if *b != 0 { "true" } else { "false" }).to_string(),
             _ => return Err(Error::Type(String::new(), field)),
         })
     }
@@ -946,8 +953,8 @@ impl GameSave {
             }
             if self.has(t, "accessories") {
                 let acc = self.ids(t, "accessories")?;
-                let sid = self.struct_ids.get("vehicle_cargo_accessory").copied();
-                let cargo: Vec<Id> = acc.iter().filter(|a| self.block_of(a).ok().is_some_and(|b| matches!(&self.doc.blocks[b], Block::Unit(u) if Some(u.struct_id) == sid))).cloned().collect();
+                let sids = self.struct_ids.get("vehicle_cargo_accessory").cloned().unwrap_or_default();
+                let cargo: Vec<Id> = acc.iter().filter(|a| self.block_of(a).ok().is_some_and(|b| matches!(&self.doc.blocks[b], Block::Unit(u) if sids.contains(&u.struct_id)))).cloned().collect();
                 if !cargo.is_empty() {
                     let keep: Vec<Id> = acc.into_iter().filter(|a| !cargo.contains(a)).collect();
                     self.set(t, "accessories", Value::IdArr(keep))?;
@@ -1065,7 +1072,7 @@ impl GameSave {
         }
         let mut entries = self.ids(log, "entries")?;
         let at = entries.last().and_then(|e| self.block_of(e).ok()).unwrap_or(log) + 1;
-        let sid = match self.struct_ids.get("delivery_log_entry") {
+        let sid = match self.struct_ids.get("delivery_log_entry").and_then(|v| v.first()) {
             Some(&s) => s,
             None => {
                 let s = self.doc.structs().map(|s| s.id).max().unwrap_or(0) + 1;
@@ -1148,14 +1155,24 @@ impl GameSave {
         if !self.has(econ, "visited_cities") {
             return Ok(());
         }
-        let Some(tok) = bsii::token_from_str(city) else { return Ok(()) };
-        let Value::TokenArr(mut a) = self.get(econ, "visited_cities")?.clone() else { return Ok(()) };
-        if a.contains(&tok) {
-            return Ok(());
-        }
-        a.push(tok);
-        let n = a.len() as i64;
-        self.set(econ, "visited_cities", Value::TokenArr(a))?;
+        let (v, n) = match (self.get(econ, "visited_cities")?.clone(), bsii::token_from_str(city)) {
+            (Value::TokenArr(a), Some(t)) if a.contains(&t) => return Ok(()),
+            (Value::TokenArr(mut a), Some(t)) => {
+                a.push(t);
+                let n = a.len();
+                (Value::TokenArr(a), n)
+            }
+            // A text save whose cities did not all read as tokens.
+            (Value::StrArr(a), _) if a.iter().any(|c| c == city) => return Ok(()),
+            (Value::StrArr(mut a), _) => {
+                a.push(city.to_string());
+                let n = a.len();
+                (Value::StrArr(a), n)
+            }
+            _ => return Ok(()),
+        };
+        let n = n as i64;
+        self.set(econ, "visited_cities", v)?;
         if self.has(econ, "visited_cities_count") {
             if let Some(nv) = like(self.get(econ, "visited_cities_count")?, n) {
                 self.set(econ, "visited_cities_count", nv)?;

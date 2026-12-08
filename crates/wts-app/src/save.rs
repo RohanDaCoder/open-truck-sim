@@ -197,9 +197,6 @@ impl StockSlot {
     }
 }
 
-/// The source slot's save as it was before this run wrote anything: read once, then reused. Every
-/// write is "the loaded save plus everything since the load", so a write into the source slot
-/// itself (the delivery `autosave`, F6 with `--save-slot quicksave`) does not count the drive twice.
 /// The economy's result for the delivery being saved (see [`note_delivery`]).
 static DELIVERY: std::sync::Mutex<Option<wts_save::game::DeliveryResult>> = std::sync::Mutex::new(None);
 
@@ -210,6 +207,9 @@ pub fn note_delivery(r: wts_save::game::DeliveryResult) {
     *DELIVERY.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
 }
 
+/// The source slot's save as it was before this run wrote anything: read once, then reused. Every
+/// write is "the loaded save plus everything since the load", so a write into the source slot
+/// itself (the delivery `autosave`, F6 with `--save-slot quicksave`) does not count the drive twice.
 fn source_game(profile: &wts_save::profile::Profile, dir: &Path, slot: &str) -> Result<wts_save::game::GameSave> {
     // The document and whether it was a text save (written back the same way).
     type Cache = std::collections::HashMap<PathBuf, (wts_save::bsii::Document, bool)>;
@@ -272,8 +272,13 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: Stock
             // Kept, not taken: every write starts from the save as loaded and tears the job down again.
             let noted = *DELIVERY.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(r) = noted {
-                if let Some(e) = game.job_log_entry(&r).map_err(err)? {
-                    game.add_delivery_log_entry(e.0, true).map_err(err)?;
+                // A job the entry cannot be read from still saves; it only misses its log line.
+                match game.job_log_entry(&r) {
+                    Ok(Some(e)) => {
+                        game.add_delivery_log_entry(e.0, true).map_err(err)?;
+                    }
+                    Ok(None) => {}
+                    Err(e) => eprintln!("save: no delivery_log entry for this job: {e}"),
                 }
             }
             game.finish_delivered_job(coupled).map_err(err)?;
@@ -519,6 +524,8 @@ pub fn snapshot(
 /// truck model and pose, trailer and coupling, job destination, time of day. The truck starts
 /// idling in D (see the comment on `gear`).
 pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
+    // A delivery noted for an earlier save does not belong to this one.
+    *DELIVERY.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let profile = wts_save::profile::Profile::open(dir).map_err(|e| anyhow::anyhow!("{e}"))?;
     let game = profile.load_game(slot).map_err(|e| anyhow::anyhow!("{e}"))?;
     let s = game.summary().map_err(|e| anyhow::anyhow!("{}/save/{slot}: {e}", dir.display()))?;
