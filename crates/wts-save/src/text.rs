@@ -40,6 +40,12 @@ pub fn quote_str(s: &str) -> String {
     o
 }
 
+/// A string value as game-written text spells it: bare when it is a non-empty run of ASCII letters,
+/// digits and `_` (in game saves no such string is quoted), else quoted.
+pub fn str_text(s: &str) -> String {
+    if !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') { s.to_string() } else { quote_str(s) }
+}
+
 fn token_text(t: u64) -> String {
     let s = bsii::token_to_string(t);
     if s.is_empty() { "\"\"".into() } else { s }
@@ -73,7 +79,7 @@ fn scalar(v: &Value, ordinals: &[(u32, String)]) -> Vec<String> {
     use Value::*;
     let one = |s: String| vec![s];
     match v {
-        Str(s) => one(quote_str(s)),
+        Str(s) => one(str_text(s)),
         Token(t) => one(token_text(*t)),
         F32(b) => one(float_text(*b)),
         V2(a) => one(tuple(a)),
@@ -91,7 +97,7 @@ fn scalar(v: &Value, ordinals: &[(u32, String)]) -> Vec<String> {
             ordinals.iter().find(|(k, _)| k == o).map(|(_, s)| s.clone()).unwrap_or_else(|| o.to_string()),
         ),
         Id(id) => one(id.to_string()),
-        StrArr(a) => a.iter().map(|s| quote_str(s)).collect(),
+        StrArr(a) => a.iter().map(|s| str_text(s)).collect(),
         TokenArr(a) => a.iter().map(|t| token_text(*t)).collect(),
         F32Arr(a) => a.iter().map(|b| float_text(*b)).collect(),
         V3Arr(a) => a.iter().map(|x| tuple(x)).collect(),
