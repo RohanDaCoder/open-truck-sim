@@ -23,7 +23,7 @@ use super::menu_hq::HqMap;
 use super::screen::{Fit, Locale, Screen, Templates};
 use super::Assets;
 
-/// What the player chose; the economy lane turns the start choices into a first save.
+/// What the player chose; play writes the first save from it (save.rs).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NewCareer {
     pub name: String,
@@ -34,13 +34,6 @@ pub struct NewCareer {
     pub hq_city: String,
     /// Truck file stem under `/def/vehicle/truck_desktop/`.
     pub truck: String,
-}
-
-impl NewCareer {
-    /// Stub: the first save is written by the economy lane. Returns the line the front end logs.
-    pub fn save(&self) -> String {
-        format!("new career (first save not written here): {self:?}")
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -122,7 +122,8 @@ impl FrontEnd {
         super::screen::fix_text_templates(vfs, &mut assets);
         let locale = Locale::load(vfs);
         let templates = Templates::load(vfs);
-        let current = profiles.as_deref().and_then(|p| Profile::list(p).into_iter().next());
+        // The career saved last; with no saves, the first by name.
+        let current = profiles.as_deref().and_then(|p| Profile::list(p).into_iter().rev().max_by_key(|p| p.saves().first().map_or(0, |s| s.file_time)));
         let main = MainMenu::new(vfs, &mut assets, &locale, &templates, o, r, current.is_none())?;
         let wizard = Wizard::new(vfs, game, &mut assets, o, r, profiles.clone())?;
         let controls = Controls::new(vfs, &mut assets, o, r)?;
@@ -213,11 +214,18 @@ impl FrontEnd {
         self.selected = None;
     }
 
+    /// The flags a loaded career plays with.
+    fn career_args(&self) -> Vec<String> {
+        let mut a = self.settings.play_args();
+        a.push("--econ".to_string());
+        a
+    }
+
     /// Continue Career: the current profile's newest save, or the new-career steps when there is none.
     fn drive(&mut self) {
         match &self.current {
             Some(p) => match p.saves().first() {
-                Some(s) => self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), s.slot.clone())), self.settings.play_args())),
+                Some(s) => self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), s.slot.clone())), self.career_args())),
                 None if !p.input_configured() => {
                     // The first career start: the Input Wizard comes before the loading steps.
                     self.controls.begin();
@@ -356,7 +364,7 @@ impl FrontEnd {
             menu_load::Event::Back => self.go(Page::Main),
             menu_load::Event::Load(slot) => {
                 if let Some(p) = &self.current {
-                    self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), slot)), self.settings.play_args()));
+                    self.outcome = Some(Outcome::Drive(Some((p.dir.clone(), slot)), self.career_args()));
                 }
             }
             menu_load::Event::None => {}
@@ -382,12 +390,18 @@ impl FrontEnd {
 
     fn finish(&mut self) {
         let career = self.wizard.choices.clone();
-        // The first save is the economy lane's: the choices are only logged here.
-        self.log.push(career.save());
+        self.log.push(format!("new career: {career:?}"));
         // first-job.md 2.1-2.2: the career starts on its first job, picked from the HQ city's offers of a
         // market seeded from the clock (stock's generator is wall-clock seeded, job-offers.md 1), at game
         // minute 600 (10:00, the career start, 2.3).
         let mut args = self.settings.play_args();
+        // The profile has no save yet, so play writes the career's first one (save.rs).
+        if let Some(p) = &self.wizard.created {
+            args.extend(["--profile".to_string(), p.dir.display().to_string(), "--econ".to_string()]);
+        }
+        if !career.truck.is_empty() {
+            args.extend(["--truck".to_string(), career.truck.replacen('_', ".", 1)]);
+        }
         if !career.hq_city.is_empty() {
             let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() & 0xffff_ffff);
             args.push("--intro".to_string()); // intro_hook.rs: the intro boxes once the world is up
@@ -615,6 +629,8 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
         let _ = std::fs::create_dir_all(p);
     }
     let settings_path = take(&mut args, "--settings").map_or_else(|| profiles.as_deref().and_then(|p| p.parent()).unwrap_or(std::path::Path::new(".")).join("ots_settings.txt"), PathBuf::from);
+    // Careers are kept in our own folder when none is named, never in the stock game's.
+    let profiles = profiles.or_else(|| Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("OpenTruckSim").join("profiles")));
     let mut fe = FrontEnd::new(&vfs, c.game.clone(), &mut o, &mut r, profiles, settings_path)?;
     let window = (size.0 as f32, size.1 as f32);
     if let (Some(path), Some(row)) = (&shot, take(&mut args, "--pause")) {
