@@ -422,7 +422,9 @@ pub(crate) struct MeshEntry {
     pub refs: u32,
     /// (first element, count) in each of `MESH_ARENAS`.
     pub ranges: [(u32, u32); 5],
-    pub data: Arc<dyn MeshData>,
+    /// The CPU arrays, until the upload job has copied them to the GPU; then `None` (they were the largest
+    /// memory the process held, a second copy of every resident mesh).
+    pub data: Option<Arc<dyn MeshData>>,
     /// Sequence number of its upload job.
     pub seq: u64,
 }
@@ -668,7 +670,7 @@ impl Renderer {
             self.meshes.push(None);
             self.meshes.len() as u32 - 1
         });
-        self.meshes[slot as usize] = Some(MeshEntry { key: m.key, refs: 1, ranges, data: m.data.clone(), seq: self.next_seq });
+        self.meshes[slot as usize] = Some(MeshEntry { key: m.key, refs: 1, ranges, data: Some(m.data.clone()), seq: self.next_seq });
         self.mesh_ids.insert(m.key, slot);
         self.push_job(NO_CHUNK, bytes, JobKind::Mesh { slot, part: 0, done: 0 });
         Ok((slot, ranges.map(|r| r.0)))
@@ -688,7 +690,9 @@ impl Renderer {
         for i in 0..5 {
             self.arenas[MESH_ARENAS[i]].ranges.free(e.ranges[i].0, e.ranges[i].1);
         }
-        self.trash(Garbage::Mesh(e.data));
+        if let Some(d) = e.data {
+            self.trash(Garbage::Mesh(d));
+        }
         self.mesh_free.push(slot);
     }
 

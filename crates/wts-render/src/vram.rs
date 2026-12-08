@@ -157,7 +157,7 @@ impl Renderer {
         // Meshes: who uses them, how large they are, and whether two keys hold the same bytes.
         {
             let part_bytes = |e: &MeshEntry| -> [u64; 2] {
-                let m = e.data.mesh();
+                let m = e.data.as_ref().unwrap().mesh();
                 let all: u64 = (0..MESH_PARTS).map(|p| mesh_part(m, p).len() as u64).sum();
                 [all, mesh_part(m, 5).len() as u64]
             };
@@ -176,7 +176,7 @@ impl Renderer {
                 }
                 let class = [4u64 << 20, 32 << 20, 128 << 20].iter().filter(|&&limit| bytes >= limit).count();
                 classes[class] = (classes[class].0 + 1, classes[class].1 + bytes);
-                let m = e.data.mesh();
+                let m = e.data.as_ref().unwrap().mesh();
                 let hash = (0..MESH_PARTS).fold(0u64, |h, p| hash_bytes(h, mesh_part(m, p)));
                 let group = by_content.entry((bytes, hash)).or_default();
                 *group = (group.0 + 1, bytes);
