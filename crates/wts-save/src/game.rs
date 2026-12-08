@@ -154,6 +154,23 @@ pub struct DrivenResult {
     pub free_roam_xp: u64,
 }
 
+/// What the economy decided for a delivery, for [`GameSave::job_log_entry`] (save-delivery.md 2).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct DeliveryResult {
+    /// XP of the delivery (#4).
+    pub xp: i64,
+    /// Pay after late and damage deductions (#5).
+    pub pay: i64,
+    /// Pay before those deductions (#13).
+    pub pay_before: i64,
+    /// Cargo damage, 0..1 (#7).
+    pub cargo_damage: f32,
+    /// Parking choice at the delivery point (#11): 3 hard, 2 medium, 1 easy or skipped.
+    pub parking: u32,
+    /// The rig was put straight onto the delivery spot (#10).
+    pub teleported: bool,
+}
+
 /// The 24 `params` of a `delivery_log_entry` (save-delivery.md 2), as the save's strings.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LogEntry(pub Vec<String>);
@@ -923,6 +940,96 @@ impl GameSave {
         }
         self.remove_units(&gone);
         Ok(())
+    }
+
+    /// The `delivery_log_entry` params of the current job delivered now (save-delivery.md 2 and
+    /// 10.4), or None without a job. Call after the clock and the driven km are in the save and
+    /// before [`GameSave::finish_delivered_job`]. Pay and XP come from the economy (`r`).
+    pub fn job_log_entry(&self, r: &DeliveryResult) -> Result<Option<LogEntry>, Error> {
+        let player = self.first("player")?;
+        let Some(job) = self.id(player, "current_job")? else { return Ok(None) };
+        let job = self.block_of(&job)?;
+        let econ = self.first("economy")?;
+        let num = |b: usize, f: &'static str| -> Result<f64, Error> {
+            if !self.has(b, f) {
+                return Ok(0.0);
+            }
+            Ok(match self.get(b, f)? {
+                Value::F32(x) => f64::from(f32::from_bits(*x)),
+                _ => self.int(b, f)? as f64,
+            })
+        };
+        let int = |b: usize, f: &'static str| -> Result<i64, Error> { if self.has(b, f) { self.int(b, f) } else { Ok(0) } };
+        let txt = |f: &'static str| -> String { self.text(job, f).ok().filter(|t| t != "null").unwrap_or_default() };
+        let link = |f: &'static str| -> Result<Option<usize>, Error> {
+            if !self.has(job, f) {
+                return Ok(None);
+            }
+            Ok(self.id(job, f)?.and_then(|id| self.block_of(&id).ok()))
+        };
+        let now = int(econ, "game_time")?;
+        let company_truck = link("company_truck")?;
+        let trailer = match link("company_trailer")? {
+            Some(t) => Some(t),
+            None => self.driven_trailer()?,
+        };
+        let truck = match company_truck {
+            Some(t) => Some(t),
+            None => match self.poses()? {
+                Some(Poses::Stored(pv)) if self.has(pv, "vehicle") => self.id(pv, "vehicle")?.and_then(|id| self.block_of(&id).ok()),
+                Some(Poses::Player(p)) if self.has(p, "assigned_truck") => self.id(p, "assigned_truck")?.and_then(|id| self.block_of(&id).ok()),
+                _ => None,
+            },
+        };
+        // `/def/vehicle/truck/<brand>.<model>/data.sii` -> `vehicle.<brand>.<model>`.
+        let truck_id = match truck {
+            Some(t) if self.has(t, "accessories") => self
+                .truck_def(t)?
+                .and_then(|p| p.strip_prefix("/def/vehicle/truck/").and_then(|p| p.strip_suffix("/data.sii")).map(|m| format!("vehicle.{m}")))
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        let online = self.has(job, "online_job_id") && !matches!(self.get(job, "online_job_id")?, Value::U64(u64::MAX) | Value::I64(-1) | Value::I32(-1));
+        let special = txt("special");
+        let quick = company_truck.is_some() && !online;
+        let kind = if !special.is_empty() {
+            "spec_oversize"
+        } else if online {
+            "on_compn"
+        } else if quick {
+            "quick"
+        } else {
+            "compn"
+        };
+        let sp = !special.is_empty();
+        let z = |s: String| if sp { "0".to_string() } else { s };
+        let p = vec![
+            now.to_string(),
+            z(txt("source_company")),
+            z(txt("target_company")),
+            txt("cargo"),
+            r.xp.to_string(),
+            r.pay.to_string(),
+            (num(job, "job_distance")?.max(0.0) as u64).to_string(),
+            format!("{:.3}", r.cargo_damage),
+            (int(job, "time_upper_limit")? - now).to_string(),
+            z(int(job, "urgency")?.to_string()),
+            u8::from(r.teleported).to_string(),
+            if sp { "1".into() } else { r.parking.to_string() },
+            z(u8::from(quick).to_string()),
+            z(r.pay_before.to_string()),
+            int(job, "total_fines")?.to_string(),
+            int(job, "start_time")?.to_string(),
+            truck_id,
+            int(job, "planned_distance_km")?.to_string(),
+            kind.to_string(),
+            special,
+            String::new(),
+            u8::from(self.has(job, "is_articulated") && matches!(self.get(job, "is_articulated")?, Value::Bool(1))).to_string(),
+            format!("{:.3}", trailer.map(|t| num(t, "cargo_mass")).transpose()?.unwrap_or(0.0)),
+            int(job, "units_count")?.to_string(),
+        ];
+        Ok(Some(LogEntry(p)))
     }
 
     /// Appends a `delivery_log_entry` with `params` to `delivery_log.entries` (save-delivery.md 2);
