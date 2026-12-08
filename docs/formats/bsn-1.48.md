@@ -102,6 +102,10 @@ All of it runs in CI on every push and pull request (`cargo test --workspace`):
   a start, the nearest road lane is taken (a rail lane or a prefab curve nearer still is not).
   Proven on synthetic graphs in `wts-nav` (`query::tests`) and `wts-app` (`play::tests`); on a
   real BSN start it waits for the game-side checklist below.
+- The start's fuel station fallback (the same tests): a city whose position has no road item
+  lane near it either starts on the lane a road vehicle can drive nearest the nearest FuelPump
+  item — the station's prefab curve, as a rule (`Graph::nearest_road_or_curve` in `wts-nav`,
+  `station_pose` in `wts-app`, the station list kept beside the city list).
 
 ## What still needs real BSN data
 
@@ -134,7 +138,9 @@ With a real ETS2 1.48 install (`ETS2`) and the BSN packs (a folder of `.scs` fil
    streams, company yards show their parked trailers, `ots jobs --city <name>` offers cargo. A
    city with no drivable-network lane near it no longer stops the start: the player's bus is put
    on the nearest road instead (a terminal line says so) — check that it stands on the road
-   geometry, not floating or buried, and note how far that road was from the city.
+   geometry, not floating or buried, and note how far that road was from the city. When the city
+   has no road lane near it either, the bus is put at the nearest fuel station (another terminal
+   line) — check that it stands on the station's lane, and note how far the station was.
 7. Report each failing step with the file or position it names; add the finding to this page.
 
 ## Sources

@@ -1138,7 +1138,7 @@ pub fn census(c: &Common, mut args: Vec<String>) -> Result<()> {
     // The city list `ots play --city` uses, with its start lane.
     let cities: Vec<start::City> = match start::cached_cities(&nav_path, &c.map) {
         Some(l) => l,
-        None => start::read_cities(&vfs, &jobs, &c.map, &nav_path)?,
+        None => start::read_places(&vfs, &jobs, &c.map, &nav_path)?.0,
     };
     let _ = city_items;
     println!(

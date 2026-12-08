@@ -106,9 +106,23 @@ impl Graph {
         })
     }
 
+    /// The lane a road vehicle can drive nearest a world position: a road
+    /// lane or a prefab curve, whatever else its flags say (off the drivable
+    /// network, a dead end, one way). Where to put a player whose start has
+    /// neither a lane of the drivable network nor a road near it (a city
+    /// whose streets are all prefab curves, for instance): the lane at the
+    /// nearest fuel station is taken with this. Ferry and train links, and
+    /// lanes road vehicles do not use (rails, trams), are not driven.
+    pub fn nearest_road_or_curve(&self, p: [f64; 3], y_weight: f32) -> Option<Hit> {
+        self.nearest_where(p, y_weight, |e| {
+            e.kind <= kind::PREFAB && e.flags & eflag::NOT_ROAD_LANE == 0
+        })
+    }
+
     /// The lane nearest a world position that `want` takes, in rings of grid
-    /// cells outward from the position's own cell. [`Graph::nearest_with`]
-    /// and [`Graph::nearest_road`] put their want here.
+    /// cells outward from the position's own cell. [`Graph::nearest_with`],
+    /// [`Graph::nearest_road`] and [`Graph::nearest_road_or_curve`] put
+    /// their want here.
     fn nearest_where(
         &self,
         p: [f64; 3],
@@ -571,5 +585,26 @@ mod tests {
         let p = [110.0, 0.0, 155.0];
         assert!(g.nearest(p, 1.0).is_some());
         assert!(g.nearest_road(p, 1.0).is_none());
+    }
+
+    #[test]
+    fn nearest_road_or_curve_takes_the_curve_over_the_road_and_ignores_rails() {
+        let g = graph(&LANES);
+        let p = [110.0, 0.0, 155.0];
+        // The prefab curve is 2 m away, the road 10 m, the rail 6 m: the curve.
+        let hit = g.nearest_road_or_curve(p, 1.0).expect("the prefab curve");
+        assert_eq!(hit.edge, 3, "the prefab curve, not the road or the rail");
+        assert!((hit.position[0] - 112.0).abs() < 1e-3);
+        assert!((hit.position[2] - 155.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn nearest_road_or_curve_without_a_lane_to_drive_is_none() {
+        // A rail lane and a ferry link are not lanes to start on.
+        let ferry = (kind::FERRY, 0u16, 112.0f64);
+        let g = graph(&[LANES[2], ferry]);
+        let p = [110.0, 0.0, 155.0];
+        assert!(g.nearest(p, 1.0).is_some());
+        assert!(g.nearest_road_or_curve(p, 1.0).is_none());
     }
 }
