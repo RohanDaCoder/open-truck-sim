@@ -16,6 +16,10 @@ use std::collections::HashMap;
 
 use crate::bsii::{self, Block, Document, Id, Value};
 
+#[path = "take.rs"]
+mod take;
+pub use take::{read_units, Take, TextUnit};
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("no `{0}` unit in the save")]
@@ -28,6 +32,8 @@ pub enum Error {
     Dangling(Id),
     #[error("`{0}.{1}` cannot hold {2}")]
     Range(String, &'static str, i64),
+    #[error("take job: {0}")]
+    Take(String),
 }
 
 /// The unit holding the driven truck's and trailer's poses (see `GameSave::poses`).
