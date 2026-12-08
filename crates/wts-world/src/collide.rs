@@ -46,7 +46,7 @@ use crate::build::MeshClass;
 use crate::sector::{SectorBuilder, SectorPackage};
 
 /// Changes when the build rules or the file layout change.
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 /// Off: the game gives no shape to anything without a `.pmc`; our visible-wall stand-in is not built.
 const WALLS_FROM_VISIBLE: bool = false;
 const MAGIC: u32 = u32::from_le_bytes(*b"WCOL");
@@ -171,6 +171,13 @@ impl SectorCollide {
     /// Calls `f` with the kind and the corners (sector coordinates) of every
     /// triangle whose box touches the box `lo..hi`. No allocation.
     pub fn query(&self, lo: Vec3, hi: Vec3, f: &mut dyn FnMut(Kind, [Vec3; 3])) {
+        self.query_copies(lo, hi, &mut |_, kind, t| f(kind, t));
+    }
+
+    /// [`Self::query`] that also names the placed copy each triangle belongs to: its index in [`Self::placed`]. All
+    /// triangles of one copy come in one run. The chase camera keeps the farthest hit copy (chase-camera.md 6.3) and
+    /// skips [`Kind::CollInvis`] (group 3, body only: item-collision-and-curves 10.1). No allocation.
+    pub fn query_copies(&self, lo: Vec3, hi: Vec3, f: &mut dyn FnMut(u32, Kind, [Vec3; 3])) {
         if self.placed.is_empty() || hi.x < -SECTOR || hi.z < -SECTOR || lo.x > 2.0 * SECTOR || lo.z > 2.0 * SECTOR {
             return;
         }
@@ -188,7 +195,7 @@ impl SectorCollide {
                     if cx != cell_of(p.min[0]).max(cx0) || cz != cell_of(p.min[2]).max(cz0) {
                         continue;
                     }
-                    self.query_placed(p, lo, hi, f);
+                    self.query_placed(p, lo, hi, &mut |kind, t| f(i, kind, t));
                 }
             }
         }
@@ -686,8 +693,9 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
     let mesh = group[0].0;
     let mut steps = Vec::new();
     let mut shapes = 0u32;
-    // Free bodies (`SectorPackage::free`) are knocked aside, not run into: no fixed shape (spec world-content-2 12.2).
-    let free = |inst: u32| pkg.free.binary_search(&inst).is_ok();
+    // No fixed shape for free bodies (`SectorPackage::free`: the drive builds them as moving bodies) or for models with
+    // no body at all (`SectorPackage::bodiless`) (spec world-content-2 22.4 items 1, 1.4 and 6).
+    let free = |inst: u32| pkg.free.binary_search(&inst).is_ok() || pkg.bodiless.binary_search(&inst).is_ok();
     let instances = |f: &mut dyn FnMut(u32, Vec<u32>)| {
         let mut i = 0;
         while i < group.len() {
@@ -956,6 +964,11 @@ mod tests {
         n = 0;
         c.query(Vec3::new(-10.0, -10.0, -10.0), Vec3::new(4010.0, 10.0, 4010.0), &mut |_, _| n += 1);
         assert_eq!(n, 3);
+        // Every triangle names a real placed copy.
+        let mut copies = Vec::new();
+        c.query_copies(Vec3::new(-10.0, -10.0, -10.0), Vec3::new(4010.0, 10.0, 4010.0), &mut |i, _, _| copies.push(i));
+        assert_eq!(copies.len(), 3);
+        assert!(copies.iter().all(|&i| (i as usize) < c.placed().len()));
     }
 
     #[test]
