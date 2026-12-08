@@ -40,6 +40,8 @@ layout(location = 0) out vec4 o_color;
 // our behaviour spec of the stock frame (layer by mask times vertex alpha).
 // Truck paint mask alpha: scales the highlight and the reflection (docs/materials.md, spec paint-and-lift-axle 1.2).
 float g_paint_a = 1.0;
+// FX_GROUND2: the layer-B amount and B's texture alpha (its specular mask), for the highlight below.
+float g_ground_m = 0.0, g_over_a = 0.0;
 // A paint mask colour packed by `pack_paint` (gpu_types.rs): 10 bits a channel, square root coded.
 vec3 unpack_paint(uint w) {
     vec3 q = vec3(w & 1023u, (w >> 10u) & 1023u, (w >> 20u) & 1023u) * (1.0 / 1023.0);
@@ -66,8 +68,14 @@ vec4 surface(Material M, bool extras, out float base_a, out vec3 vc2, out float 
         c.rgb = weight_layer(M, base, extras ? va : 1.0);
     } else if (kind == FX_WEIGHT_TG) {
         c.rgb = weight_tg_layer(M, extras, base_a).rgb;
-    } else if (kind == FX_OVER_OPAC) {
-        c.rgb = over_opac_layer(M, base);
+    } else if (kind == FX_GROUND2) {
+        // Two-layer ground (terrain-transition-placeholder.md 4, heightmap.md 4 without `heightmap`):
+        // mix(A x diffuse, B x diffuse_secondary, vertex alpha); the vertex rgb (x2) tints both, below.
+        // A mesh without colour shows A.
+        g_ground_m = extras ? clamp(i_col.a, 0.0, 1.0) : 0.0;
+        vec4 over = tex_or_white(M.m.z, i_uv);
+        g_over_a = over.a;
+        c.rgb = mix(c.rgb, over.rgb * unpack_paint(M.k.y), g_ground_m);
     } else if (kind == FX_OCLU) {
         env_strength = oclu_layer(M);
         c.rgb *= env_strength;
@@ -263,6 +271,8 @@ void main() {
     // sections 3.6 and 4.2, from SCS Blender Tools eut2/dif_spec/__init__.py); zero on
     // effects with no `spec` part.
     vec3 spec_c = M.spec.rgb * base_a;
+    // Two-layer ground: specular mix(A.a x specular, B.a x specular_secondary, m) x vertex rgb (terrain-transition-placeholder.md 4).
+    if (M.k.x == FX_GROUND2) spec_c = mix(spec_c, unpack_paint(M.k.z) * g_over_a, g_ground_m) * vc2;
     // A cube face is lit by ambient + sun x sat(N.L) alone: additional ambient and sun specular are 0 in its
     // light block, and no directional ambient factors apply (behaviour spec effects/ssao.md section 3).
     float add_amb = is_cube_view() ? 0.0 : M.tint.a;
@@ -281,7 +291,7 @@ void main() {
     sh = mix(1.0, sh, F.weather2.y);
     if (g_ao_on) sh = min(sh, 1.0 + F.weather2.y * (ao_light(L) - 1.0));
     float wet, wet_puddle;
-    float spec_exp = M.spec.a;
+    float spec_exp = M.k.x == FX_GROUND2 ? mix(M.spec.a, max(uintBitsToFloat(M.k.w), 1.0), g_ground_m) : M.spec.a;
     wet_surface(M, n, c, spec_c, spec_exp, wet, wet_puddle);
     // Ambient weight (behaviour spec of the stock frame): less on faces that look down or
     // away from the sun, less on near faces seen head-on. The stock frame also multiplies
