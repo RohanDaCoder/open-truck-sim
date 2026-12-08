@@ -57,7 +57,8 @@ fn le64(b: &[u8], at: usize) -> u64 {
 
 fn inflate(raw: &[u8], expected: usize) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(expected);
-    flate2::read::ZlibDecoder::new(raw).read_to_end(&mut out)?;
+    // One byte past `expected` is enough to see a stream that is too long; a damaged one cannot fill memory.
+    flate2::read::ZlibDecoder::new(raw).take(expected as u64 + 1).read_to_end(&mut out)?;
     ensure!(out.len() == expected, "inflated {} bytes, expected {expected}", out.len());
     Ok(out)
 }
@@ -83,11 +84,15 @@ impl Archive {
         let entry_len = le32(&map, 0x10) as usize;
         let words = le32(&map, 0x14) as usize;
         let meta_len = le32(&map, 0x18) as usize;
-        let entry_at = le64(&map, 0x1c) as usize;
-        let meta_at = le64(&map, 0x24) as usize;
-        ensure!(entry_at + entry_len <= map.len() && meta_at + meta_len <= map.len(), "{}: tables out of range", path.display());
-        let table = inflate(&map[entry_at..entry_at + entry_len], entry_count * 16)?;
-        let meta = inflate(&map[meta_at..meta_at + meta_len], words * 4)?;
+        // Offsets are u64 in the file: a damaged header must not wrap the range check.
+        let span = |at: u64, len: usize| usize::try_from(at).ok().and_then(|at| map.get(at..at.checked_add(len)?));
+        let entries_raw = span(le64(&map, 0x1c), entry_len).ok_or_else(|| anyhow!("{}: entry table out of range", path.display()))?;
+        let meta_raw = span(le64(&map, 0x24), meta_len).ok_or_else(|| anyhow!("{}: metadata table out of range", path.display()))?;
+        // Same cap as `rw-hashfs`: no table is over 256 MiB, so a damaged count cannot ask for gigabytes.
+        const MAX_TABLE: usize = (1 << 28) - 1;
+        ensure!(entry_count <= MAX_TABLE / 16 && words <= MAX_TABLE / 4, "{}: table sizes out of range", path.display());
+        let table = inflate(entries_raw, entry_count * 16)?;
+        let meta = inflate(meta_raw, words * 4)?;
         let metadata = meta.chunks_exact(4).map(|c| le32(c, 0)).collect();
         let entries = table
             .chunks_exact(16)
@@ -447,5 +452,45 @@ impl Vfs {
         };
         ensure!(meta.faces == 6, "{tobj}: not a cube texture");
         texture::unpack_cube(&meta, &blob, first)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn archive(name: &str, edit: impl FnOnce(&mut Vec<u8>)) -> PathBuf {
+        let mut b = vec![0u8; 0x2c];
+        b[0..4].copy_from_slice(b"SCS#");
+        b[4..6].copy_from_slice(&2u16.to_le_bytes());
+        b[8..12].copy_from_slice(b"CITY");
+        edit(&mut b);
+        let p = std::env::temp_dir().join(format!("wts-vfs-{}-{name}.scs", std::process::id()));
+        std::fs::write(&p, &b).unwrap();
+        p
+    }
+
+    /// A table offset near `u64::MAX` must be an error (a skipped archive), not a slice panic.
+    #[test]
+    fn table_offset_overflow_is_an_error() {
+        let p = archive("offset", |b| {
+            b[0x10..0x14].copy_from_slice(&1u32.to_le_bytes());
+            b[0x1c..0x24].copy_from_slice(&u64::MAX.to_le_bytes());
+        });
+        let r = std::panic::catch_unwind(|| Archive::open(&p).is_err());
+        std::fs::remove_file(&p).ok();
+        assert_eq!(r.ok(), Some(true));
+    }
+
+    /// An entry count no archive could hold is an error, not a giant allocation.
+    #[test]
+    fn huge_entry_count_is_an_error() {
+        let p = archive("count", |b| {
+            b[0x0c..0x10].copy_from_slice(&u32::MAX.to_le_bytes());
+            b[0x14..0x18].copy_from_slice(&u32::MAX.to_le_bytes());
+        });
+        let r = Archive::open(&p).is_err();
+        std::fs::remove_file(&p).ok();
+        assert!(r);
     }
 }

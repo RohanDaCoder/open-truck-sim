@@ -148,7 +148,7 @@ impl SkyCache {
 
     /// [`SkyCache::resolve`] without reading: a picture that is not loaded yet is left out.
     pub fn state(&self, s: &SkySample) -> SkyState {
-        let id = |p: &Option<String>| p.as_deref().and_then(|p| self.slots.get(p.trim_start_matches('/')).copied()).unwrap_or(NO_TEXTURE);
+        let id = |p: &Option<Arc<str>>| p.as_deref().and_then(|p| self.slots.get(p.trim_start_matches('/')).copied()).unwrap_or(NO_TEXTURE);
         let (tex_a, tex_b, stars_tex) = (id(&s.tex_a), id(&s.tex_b), id(&s.stars_tex));
         SkyState {
             tex_a,

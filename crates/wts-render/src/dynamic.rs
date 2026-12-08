@@ -96,7 +96,11 @@ impl Renderer {
     /// The engine is off: screens and gauges that glow without the light switch go dark.
     /// `OTS_ENGINE=off` in the environment forces it for stills.
     pub fn set_engine_off(&mut self, off: bool) {
-        self.signals[3] = f32::from(u8::from(off || std::env::var("OTS_ENGINE").is_ok_and(|v| v == "off")));
+        // Called every frame: the environment is read once (a read per frame takes the env lock
+        // and allocates the value when it is set).
+        static FORCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let forced = *FORCED.get_or_init(|| std::env::var("OTS_ENGINE").is_ok_and(|v| v == "off"));
+        self.signals[3] = f32::from(u8::from(off || forced));
     }
 
     /// Takes the moving object out and frees its copy buffer.

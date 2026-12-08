@@ -41,13 +41,13 @@ check:
     rm -rf A:/dev/wts-targets/coord
 
 # Build ots and run the 60 s scripted Barstow drive hidden and muted through the GPU queue.
-# Prints the frame-time line, the missing-content line and PLAY PASS/FAIL; pictures land in run/coord-shots.
-# Usage: just drive-check            (extra ots flags: just drive-check "--trailer")
-drive-check flags="":
-    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe spira-tool heavy --cpu -n wts-drive-check -t 580 -- cargo build --release -p wts-app --color never 2>&1 | grep -E "^error|Finished|failed"
-    mkdir -p run/coord-shots
-    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}"; spira-tool heavy --gpu -n wts-drive-run -t 240 -- "$CARGO_TARGET_DIR/release/ots.exe" play --spot barstow --script --hidden --mute --deadline 200 --shots run/coord-shots {{flags}} > run/coord-shots/out.txt 2> run/coord-shots/err.txt || true
-    grep -hE "PLAY (PASS|FAIL)|frame time|not in the store" run/coord-shots/out.txt run/coord-shots/err.txt
+# Prints the frame-time line, the missing-content line and PLAY PASS/FAIL; pictures land in {{shots}} (default run/coord-shots).
+# Usage: just drive-check            (extra ots flags: just drive-check "--trailer"; land-self passes profile land and its own shots folder)
+drive-check flags="" profile="release" shots="run/coord-shots":
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" GLSLC=A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe spira-tool heavy --cpu -n wts-drive-check -t 580 -- cargo build --profile {{profile}} -p wts-app --color never 2>&1 | grep -E "^error|Finished|failed|exceeded"
+    mkdir -p {{shots}}
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}"; spira-tool heavy --gpu -n wts-drive-run -t 240 -- "$CARGO_TARGET_DIR/{{profile}}/ots.exe" play --spot barstow --script --hidden --mute --deadline 200 --shots {{shots}} {{flags}} > {{shots}}/out.txt 2> {{shots}}/err.txt || true
+    grep -hE "PLAY (PASS|FAIL)|frame time|not in the store" {{shots}}/out.txt {{shots}}/err.txt
 
 # Push main to the public GitHub repo through the cleaned `public` branch (owner 2026-12-05).
 # Local main keeps its own history; `public` is main with the private strings in .git/info/pii-strip
@@ -176,8 +176,8 @@ land-self msg:
         echo "$now" > "$M/run/main-watch.stamp"
         echo "main watch is due: running the window drive check on $h"
         # || true: under pipefail a failing drive-check would end land-self here and skip the FAIL report below.
-        out=$(just drive-check "--vsync" 2>&1 | tail -3) || true; echo "$out"
-        echo "$out" | grep -q "PLAY PASS" || { out=$(just drive-check "--vsync" 2>&1 | tail -3) || true; echo "$out"; }
+        out=$(just drive-check "--vsync" land "run/watch-shots/$h" 2>&1 | tail -3) || true; echo "$out"
+        echo "$out" | grep -q "PLAY PASS" || { out=$(just drive-check "--vsync" land "run/watch-shots/$h" 2>&1 | tail -3) || true; echo "$out"; }
         if echo "$out" | grep -q "PLAY PASS" && echo "$out" | grep -q "models not in the store 0, textures not in the store 0, materials not in the store 0"; then
             echo "$(date '+%F %H:%M') PASS $h" >> "$M/run/main-watch.log"
         else
