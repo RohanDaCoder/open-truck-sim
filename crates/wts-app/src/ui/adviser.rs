@@ -457,12 +457,13 @@ impl Adviser {
         super::status::week(&mut week, self.metric);
         let mut strip: TextBuf<96> = TextBuf::new();
         // HUD lane (hud-driving.md 2.4): "<arrival clock>; <time left>; <distance>", minutes and distance half up.
-        if let Some((left_h, dist, unit)) = eta.filter(|_| hs::strip_shown(true, hs::GPS_NAVIGATION, hs::ETA_MODE)) {
-            let left_min = hs::round_minutes(left_h * 3600.0);
+        // The numbers are the GPS route's shown pair, rounded as gps-complete.md 8.3 says.
+        if let Some((left_s, metres, miles)) = eta.filter(|_| hs::strip_shown(true, hs::GPS_NAVIGATION, hs::ETA_MODE)) {
+            let left_min = hs::round_minutes(left_s); // 8.3: minutes half up, as `shown::minutes`
             hs::write_clock(&mut strip, hs::local_minutes(now_min + left_min, 0, hs::TIME_ZONES), self.metric, zone, hs::TIME_ZONES);
             let _ = strip.write_str(hs::STRIP_SEPARATOR);
             hs::write_minutes(&mut strip, left_min);
-            let _ = write!(strip, "{}{} {unit}", hs::STRIP_SEPARATOR, (dist.max(0.0) + 0.5).floor() as u64);
+            let _ = write!(strip, "{}{} {}", hs::STRIP_SEPARATOR, wts_nav::gps::shown::strip_distance(metres, miles), super::route::unit(miles));
         }
         let (c_name, c_mass, c_pay, c_dest) = (&self.card.name, &self.card.mass, &self.card.pay, &self.card.dest);
         // The card's time line is the job's own signed minutes to the deadline (2.3), not the route's ETA: none until the

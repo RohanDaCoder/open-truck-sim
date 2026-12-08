@@ -49,11 +49,17 @@ pub(super) struct StockMarket<'d> {
 impl<'d> StockMarket<'d> {
     /// A new career at minute 600 (one visited city, skills at rank 0, `seed` low 32 bits seeding the
     /// shared generator): road-works states (`roadworks::assign`), then every company's slots filled
-    /// (job-offers.md 1.3). Destination km is the yard km table (`market_km`, mode-0 cost).
+    /// (job-offers.md 1.3). Destination km is the yard km table (`market_km`, the GPS offer flood).
     #[allow(clippy::too_many_arguments)]
     pub fn new_career(vfs: &Vfs, jobs: &Jobs, graph: &wts_nav::Graph, fdefs: &'d Defs, fsites: &[sites::Site], nav_path: &Path, seed: u64) -> anyhow::Result<Self> {
-        let cost = wts_freight::mode0::costs(graph, &wts_freight::mode0::Limits::load(vfs), &wts_freight::mode0::lane_classes(vfs), &wts_freight::mode0::Params::default());
-        let table = market_km::load_or_build(graph, &cost, fsites, jobs, &nav_path.with_extension("yardkm"))?;
+        // gps-complete 12 item 17: km from the stock GPS item graph; the lane-graph table only when that graph fails.
+        let table = match wts_freight::route::gps_graph(vfs, jobs) {
+            Some(gps) => market_km::load_or_build_gps(&gps, fsites, jobs, &nav_path.with_extension("yardkmg"))?,
+            None => {
+                let cost = wts_freight::mode0::costs(graph, &wts_freight::mode0::Limits::load(vfs), &wts_freight::mode0::lane_classes(vfs), &wts_freight::mode0::Params::default());
+                market_km::load_or_build(graph, &cost, fsites, jobs, &nav_path.with_extension("yardkm"))?
+            }
+        };
         let cargoes = market_input::cargoes(fdefs);
         let mut companies = market_input::companies(fdefs, fsites, &|a, b| table.get(a, b));
         wts_freight::roadworks::assign(&mut companies, wts_freight::roadworks::START_MINUTE);

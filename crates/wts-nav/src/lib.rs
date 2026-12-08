@@ -19,6 +19,7 @@
 pub mod alt;
 pub mod build;
 pub mod cache;
+pub mod gps;
 pub mod query;
 pub mod svg;
 pub mod table;

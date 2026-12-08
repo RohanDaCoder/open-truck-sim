@@ -295,6 +295,8 @@ pub(super) struct Menu {
     pending: Option<Handle<Option<Route>>>,
     line: Option<Arc<Line>>,
     tracker: Tracker,
+    /// The GPS route to the trailer behind the strip's numbers (gps-complete.md 3.4, 8).
+    gps: Option<freight::GpsStrip>,
     /// Where the taken job's way starts on the lane graph: the pick-up yard's road.
     pickup: Option<Hit>,
     /// The lanes to the pick-up yard, for the scripted run's autopilot, and the metres of the line after its last lane.
@@ -427,6 +429,7 @@ impl Menu {
             pending: None,
             line: None,
             tracker: Tracker::default(),
+            gps: None,
             pickup: None,
             path: None,
             body: (-4.5, 5.0),
@@ -585,6 +588,11 @@ impl Menu {
             let mut scratch = scratch.lock().unwrap_or_else(|e| e.into_inner());
             wts_freight::route::search_from(&graph, at, to, &mut scratch)
         }));
+        // 3.4: a trailer in a company yard is that company, without its unloading spot; the truck is a bare position.
+        self.gps = freight::GpsStrip::new(c.vfs, c.jobs, &l.sites[o.source], &l.sites[o.dest], wts_freight::route::GpsTarget::Site(0, false));
+        if let Some(g) = self.gps.as_mut() {
+            g.search(c.jobs, wts_freight::route::GpsStart::Truck(c.truck.position));
+        }
         println!("job menu: took offer {} (row {} of {}): {} from {} to {}", n + 1, row + 1, self.rows.len(), self.cargo_name.as_str(), self.from_name.as_str(), self.to_name.as_str());
         if let Some((company, slot)) = self.slots.get(n) {
             println!("job menu: the offer is slot {slot} of company.volatile.{company}");
@@ -748,8 +756,10 @@ impl Menu {
         if let Some(line) = self.line.as_deref() {
             self.tracker.update(line, c.truck.position[0], c.truck.position[2]);
             let left_km = self.tracker.remaining(line) * self.scale / 1000.0;
-            let (distance, unit) = if self.metric { (left_km, "km") } else { (left_km / 1.609_344, "mi") };
-            shown::progress(self.tracker.segment, left_km / self.avg_kph, distance, unit, self.from_name.as_str());
+            // The strip shows the GPS route's pair (gps-complete.md 8.2); the lane route's numbers until it is in.
+            let gps = self.gps.as_mut().and_then(|g| g.frame(c.jobs, c.graph, c.truck.position, false));
+            let [metres, seconds] = gps.unwrap_or([left_km * 1000.0, left_km / self.avg_kph * 3600.0]);
+            shown::progress(self.tracker.segment, seconds, metres, !self.metric, self.from_name.as_str());
             self.off_s = if self.tracker.off > 60.0 { self.off_s + c.dt } else { 0.0 };
             again = self.off_s > 3.0 && self.pending.is_none() && c.settle.is_none();
         }
@@ -769,7 +779,7 @@ impl Menu {
         if self.placed && c.coupled {
             // Coupled: the job runs from here (its own route replaces the line to the pick-up).
             *c.job = self.staged.take();
-            (self.line, self.phase) = (None, Phase::Hauling);
+            (self.line, self.gps, self.phase) = (None, None, Phase::Hauling);
         }
         Ok(())
     }

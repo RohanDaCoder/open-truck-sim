@@ -1133,7 +1133,8 @@ fn km_pairs_env() -> anyhow::Result<()> {
     let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
     let t0 = std::time::Instant::now();
     let cost = wts_freight::mode0::costs(&graph, &wts_freight::mode0::Limits::load(&vfs), &wts_freight::mode0::lane_classes(&vfs), &wts_freight::mode0::Params::default());
-    let table = if std::env::var_os("OTS_KM_FRESH").is_some() { wts_freight::market_km::build(&graph, &cost, &fsites, &jobs) } else { wts_freight::market_km::load_or_build(&graph, &cost, &fsites, &jobs, &nav_path.with_extension("yardkm"))? };
+    let gps = wts_freight::route::gps_graph(&vfs, &jobs).expect("gps graph");
+    let table = if std::env::var_os("OTS_KM_FRESH").is_some() { wts_freight::market_km::build_gps(&gps, &fsites, &jobs) } else { wts_freight::market_km::load_or_build_gps(&gps, &fsites, &jobs, &nav_path.with_extension("yardkmg"))? };
     println!("yard km table: {} yards in {:.1} s", table.n, t0.elapsed().as_secs_f64());
     // OTS_KM_TRACE="company city company city": the items of our cheapest way, one line an item.
     if let Ok(spec) = std::env::var("OTS_KM_TRACE") {
