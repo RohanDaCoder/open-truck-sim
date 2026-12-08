@@ -17,7 +17,9 @@ pub enum Error {
     Container(PathBuf, container::Error),
     #[error("{0}: {1}")]
     Bsii(PathBuf, crate::bsii::Error),
-    #[error("{0}: not a binary save (text game.sii is read-only for now)")]
+    #[error("{0}: {1}")]
+    Text(PathBuf, String),
+    #[error("{0}: not a SII save (neither BSII nor SiiNunit text)")]
     NotBinary(PathBuf),
     #[error("{0}: {1}")]
     Game(PathBuf, crate::game::Error),
@@ -271,20 +273,16 @@ impl Profile {
     }
 
     pub fn load_game(&self, slot: &str) -> Result<GameSave, Error> {
-        let p = self.dir.join("save").join(slot).join("game.sii");
-        let d = read(&p)?;
-        if !d.bytes.starts_with(b"BSII") {
-            return Err(Error::NotBinary(p));
-        }
-        Ok(GameSave::new(Document::parse(&d.bytes).map_err(|e| Error::Bsii(p, e))?))
+        load_game_file(&self.dir.join("save").join(slot).join("game.sii"))
     }
 
-    /// Writes `game` into `slot` (plain BSII) with an `info.sii` named `name`. Reuses the
-    /// slot's existing `info.sii` (dependencies list) when there is one, else `template`'s.
+    /// Writes `game` into `slot` (BSII, or text when it was read from text) with an `info.sii` named
+    /// `name`. The info starts from `template`'s (the source save: its dependencies and explored ratio,
+    /// save-delivery.md 10.5), else the slot's own; the mirror fields come from `game`.
     pub fn write_game(&self, slot: &str, template: &str, game: &GameSave, name: &str, now_unix: u64) -> Result<(), Error> {
         let dir = self.dir.join("save").join(slot);
         std::fs::create_dir_all(&dir).map_err(|e| Error::Io(dir.clone(), e))?;
-        let src = [dir.join("info.sii"), self.dir.join("save").join(template).join("info.sii")]
+        let src = [self.dir.join("save").join(template).join("info.sii"), dir.join("info.sii")]
             .into_iter()
             .find(|p| p.is_file())
             .ok_or(Error::Missing(dir.join("info.sii"), "info.sii template"))?;
@@ -304,7 +302,15 @@ impl Profile {
             info.set(ui, "info_money_account", &s.money.to_string());
             info.set(ui, "info_players_experience", &s.xp.to_string());
         }
-        write_atomic(&dir.join("game.sii"), &game.doc.to_bytes())?;
+        if let Ok(counts) = game.info_counts() {
+            for (f, v) in ["info_visited_cities", "info_unlocked_dealers", "info_unlocked_recruitments"].into_iter().zip(counts) {
+                if let Some(v) = v {
+                    info.set(ui, f, &v.to_string());
+                }
+            }
+        }
+        let bytes = if game.is_text() { crate::text::to_text(&game.doc).into_bytes() } else { game.doc.to_bytes() };
+        write_atomic(&dir.join("game.sii"), &bytes)?;
         write_atomic(&dir.join("info.sii"), info.to_string().as_bytes())?;
         // A save without the units the mirror reads (a hand-made one) leaves the profile as it was.
         if let Ok(m) = game.profile_mirror() {
@@ -537,4 +543,18 @@ mod tests {
         assert_eq!(with_active_mods(&new, &[]).unwrap(), text.replace(" active_mods: 1\n active_mods[0]: \"old|Old\"\n", " active_mods: 0\n"));
         assert!(with_active_mods("SiiNunit\n{\n}\n", &[]).is_none());
     }
+}
+
+/// One `game.sii` (ScsC, plain BSII or text) as a save; a text save is written back as text.
+pub fn load_game_file(p: &Path) -> Result<GameSave, Error> {
+    let d = read(p)?;
+    if crate::from_text::is_text(&d.bytes) {
+        // g_save_format 2 (save-format.md 2.5): text inside ScsC, written back as text.
+        let doc = crate::from_text::to_document(&String::from_utf8_lossy(&d.bytes)).map_err(|e| Error::Text(p.to_path_buf(), e.to_string()))?;
+        return Ok(GameSave::from_text(doc));
+    }
+    if !d.bytes.starts_with(b"BSII") {
+        return Err(Error::NotBinary(p.to_path_buf()));
+    }
+    Ok(GameSave::new(Document::parse(&d.bytes).map_err(|e| Error::Bsii(p.to_path_buf(), e))?))
 }

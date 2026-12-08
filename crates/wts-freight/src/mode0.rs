@@ -2,9 +2,8 @@
 //! 2.1-2.4, which the offer distance search uses (job-offers-answers.md 11). Per edge of our lane graph:
 //! the cost the search minimizes and the scaled length D = tc x L it sums.
 //!
-//! Inputs not in our lane graph yet, so not applied (each a gap against stock): the roundabout
-//! multiplier (prefab descriptor flag; the spec names no bit)
-//! and the truck restriction field of map nodes. Our graph is per lane, stock's per item: a lane
+//! Not applied: the post-load walk that adds the roundabout bit to ring prefabs lacking it
+//! (format-unknowns A.4); truck-closed lanes are skipped by the search, not costed here. Our graph is per lane, stock's per item: a lane
 //! change costs nothing here and adds no length. Stop signs are read from the prefab curve's traffic
 //! rule token (`[inferred]` in 1.4) and turns from its blinker flags, own side = right.
 
@@ -29,11 +28,13 @@ pub struct Params {
     pub opposite_turn: f32,
     /// `navigation_gps_avoid_additive_penalty` (2.1).
     pub gps_avoid: f32,
+    /// `navigation_turn_back_limit`, read as the roundabout multiplier (2.1, Q4): 2.0.
+    pub roundabout: f32,
 }
 
 impl Default for Params {
     fn default() -> Self {
-        Params { tc_normal: 20.0, tc_city: 3.0, v_fast: 30.6, narrow_usage: 0.8, road_usage: 0.9, city_or_slow: 0.25, semaphore_wait: 90.0, stop_wait: 60.0, own_turn: 15.0, opposite_turn: 45.0, gps_avoid: 20000.0 }
+        Params { tc_normal: 20.0, tc_city: 3.0, v_fast: 30.6, narrow_usage: 0.8, road_usage: 0.9, city_or_slow: 0.25, semaphore_wait: 90.0, stop_wait: 60.0, own_turn: 15.0, opposite_turn: 45.0, gps_avoid: 20000.0, roundabout: 2.0 }
     }
 }
 
@@ -100,9 +101,10 @@ pub fn costs(graph: &Graph, limits: &Limits, classes: &HashMap<String, String>, 
             }
             let slow = e.flags & eflag::SLOW_TIME != 0;
             let d = if slow { p.tc_city } else { p.tc_normal } * l;
-            // 2.3 step 2: the base speed. In city only on a slow-time item (1.5), and a slow-time item's
-            // start node is a city node, so in city = slow-time.
-            let col = |r: (f32, f32)| if slow { r.1 } else { r.0 };
+            // 2.3 step 2: the base speed, the urban column in city (job-offers-answers 11.8 (1): slow-time
+            // plus node bit 24 or the item city bit, eflag::IN_CITY).
+            let city = e.flags & eflag::IN_CITY != 0;
+            let col = |r: (f32, f32)| if city { r.1 } else { r.0 };
             let road_class = (e.kind == kind::ROAD && e.lane_type != u16::MAX).then(|| classes.get(graph.name(u32::from(e.lane_type)))).flatten();
             let mut v = match road_class {
                 Some(class) => match limits.by_class.get(&(e.country, class.clone())).map(|&r| col(r)).filter(|&v| v > 0.01) {
@@ -143,9 +145,10 @@ pub fn costs(graph: &Graph, limits: &Limits, classes: &HashMap<String, String>, 
             let t = d / v + w;
             // 2.2 step 5: A = 20000 on a road with the GPS-avoid flag (road flag word bit 28,
             // job-offers-answers 11.5 (1)). Prefabs: stock sets no `nav_mode` and ignores the obsolete
-            // `gps_avoid` (route-advisor 1.2), so none. Steps 7-8 with m = 1 (no roundabout data).
+            // `gps_avoid` (route-advisor 1.2), so none. Step 4: m = 2 on a roundabout prefab (11.8 (4)).
             let a = if e.kind == kind::ROAD && graph.items.get(e.item as usize).is_some_and(|it| it.flags & ROAD_GPS_AVOID != 0) { p.gps_avoid } else { 0.0 };
-            let cost = l.max((d.max(p.v_fast * t) + a) / 3.0);
+            let m = if e.flags & eflag::ROUNDABOUT != 0 { p.roundabout } else { 1.0 };
+            let cost = l.max((m * d.max(p.v_fast * t) + a) / 3.0);
             (cost, d)
         })
         .collect()

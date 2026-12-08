@@ -762,18 +762,27 @@ job-offers-answers.md 11.4 (the offer distance search gives secret and not-on-UI
 - `offers.rs` plans its own road metres with `RouteScratch::allowing_hidden` (8263f5ab): an offer starts at a load place
   inside the yard, on the yard's own roads. Without it, 44 of the 155 Barstow offers of seeds 34, 1 and 3 have no road
   (most of sg_whs, cm_brx_pln and ed_mkt, every Oxnard job of ed_mkt). How stock routes from inside a yard is not in the specs.
-- `market_km.rs` (the stock generator's km) never drives through a HIDDEN edge and starts at the source's gate. Against
-  the stock save S1, 265 of 6313 company pairs then have no road although stock gives them a km; most are farms (bn_farm
-  El Centro, sc_frm Indio, evg_frm Council Bluffs) as source or target. So the bits we mark HIDDEN likely include items
-  stock routes through. Asked the specs lane which flags those are.
+- `market_km.rs` (the stock generator's km) goes from snap node to snap node (job-offers-answers 11.7 (3)): the map
+  nodes whose joined items are all visible roads or prefabs, open to trucks (node flag bits 5 and 28 clear) and on a
+  lane that is not hidden (`Graph::snap_nodes`, `edge_snap`, nav FORMAT 10). Each company first moves its point to
+  its prefab's nearest "prefab exit" map point (nav flag 0x400, `Graph::exits`, 11.9), or with none (gas depots,
+  roadworks, a few warehouses: 165 of 2186 yards) to the prefab's nearest joined node, then snaps to the nearest such
+  node in a 200.125 m box around that point; it starts on every open lane leaving that node and ends on any
+  lane reaching the target's node. It never drives a HIDDEN or truck-closed lane. Costs follow route-advisor 2.2-2.3
+  with the in-city speed column and the roundabout x2 (11.8). Against S1 (6313 pairs): 65 with no road (265 before
+  snapping), 4162 exact, 285 off by one; 1750 come out 2+ km shorter than stock (our path leaves the interstate for
+  town streets; being traced), 51 longer. `OTS_KM_TRACE="company city company city"` in `km_pairs_env` prints our
+  path item by item (tc flags, L, D, cost, crossing events); `OTS_KM_FRESH=1` builds the table without the cache.
+  Gillette to Rapid City (stock 302, ours 180) and bn_farm to re_train in Gillette (153 against 134): our path runs
+  5.4 and 2.4 km of map on tc-3 town streets (node flags 0x0332.../0x0329..., bit 25 really set) where stock
+  leaves room for about 1 km. Test only, not landed as a rule: costing slow-time items x2 gives 5280 exact of 6248
+  (351 shorter, 276 longer); x5 overshoots (1791 longer). Question with the spec writer.
 - Job 35:3 (ed_mkt Barstow to Page & Price Paper, Oxnard): its way out of the ed_mkt yard needs a hidden item, so the
   drive does not route on main though the offer exists.
 - Job 45:34 (`sg_whs@barstow/truss/bit_rd_svc@barstow`) ends at t=0 with "no route over the road graph to Bitumen" since
   fa74eefd; like 35:3, its way out of the sg_whs yard needs a hidden item. Before that it ended `Ok(Driving)` at the
   PAVEMENT ENDS sign pole (-96615.8, 11822.8), a dynamic Sign in stock (world-content-2 22.3). The gate jobs are 17:34
   and 3:1, named in the justfile.
-- job-offers-answers 11.5 (3) now says how stock gets out of the yard: each company end snaps to the nearest map node
-  within 200 m of the company prefab's exit map point whose items are all visible and open to trucks. Not built yet.
 
 ### Bakersfield offer 9 through `ots play --job 9 --seed 1 --city bakersfield --script` (2026-12-08, first-job drive)
 American Lines (aml_rail_str) to HMS Machinery (hms_con_svc), 2.46 km, forklifts on a dropdeck, pay 1506 (offer table, not the stock first-job pick).
@@ -781,3 +790,51 @@ American Lines (aml_rail_str) to HMS Machinery (hms_con_svc), 2.46 km, forklifts
 - Open: the Back leg at the unloading place (-104547.7, 6023.4): the rig stands at -104574.3, 10.1, 6016.3, trailer 3.67 m beside the axis, 14.7 m along, 59.8 degrees off; the yard driver reverses away four times and no way with the trailer is found (search ran out after 10 places). Needs the back-in way (yards' lane).
 - Open: one run of the same command ended with "memory allocation of 5888000 bytes failed" after the minimap picture (the PC was busy with other builds; not repeated in two later runs).
 - The hand driver (`handdrive follow`) stops at -105134.7, 7645.7 against the `wy_rail_supply_depot` prefab (a 2 m high block at -105141.4..-105136.5, 7633.1..7644.0): its pure pursuit cuts the first left turn. A driver limit, not a world fault.
+
+### First job of a new career (`--first-job`, 2026-12-08)
+Spec first-job.md 2.1-2.3, 9.3, 9.11 (correction) and P3.1. New career "Done" in `ots menu` starts `ots play --first-job --city <HQ> --seed <clock> --time 10:00`. `Job::setup` runs the stock market (`stock_jobs::stock_offers`, minute 600, one visited city) and takes `market::first_job`: of the HQ city's live offers, the one whose destination company is nearest in a straight line, +1,000,000 m for an offer on a trailer definition with more than one `mass_ratio[]` entry or from a `trs_whs` source. It is driven as a quick job: the company truck and the offer's trailer, coupled at the pickup, paid as pay kind 0 (350 + trunc(units x rate x km x 0.67)).
+- `ots play --first-job --city bakersfield --seed 1 --script`: "First job selected from: sc_frm_grg@bakersfield slot 3: plows -> hms_con_svc@bakersfield, 25 km", pay 403. The rig leaves the yard and drives the whole route (3307 m of 2921), then fails in the Back leg at HMS Machinery (-104573.6, 6017.0), the same open back-in as offer 9 above.
+- Not done: the truck chosen on the Truck Preference screen (2.3: it replaces the offer's company truck); the stock picker's target-company "kind 2" filter (meaning not traced); "Error generating first job!" quits the game in stock, ours stops `ots play` with that message.
+
+### Backing into the place, planned with the trailer (2026-12-07)
+
+The search can now back the rig. A metre backing costs 2.5 metres forwards, and a change of direction costs 6 m
+more. Into a place, the search starts from the parked rig: in line on the place's axis heading out, its tail 0.5 m
+short of the node. From there it plans a way out forwards towards the truck, ending at least 20 m from the place
+(`rig_way::plan_in`). A second search, which may back, then joins any pose of that way out from where the rig
+stands: rear axles within 1.0 m, tail within 1.5 m, heading within 12 degrees. It heads for the end of the way out,
+with the heading error times the turning radius added. The rig follows the joining way, then the way out backwards
+into the place. The trailer turns about the middle of its axles, taken from the coupling data (fifth wheel, drive
+axles, trailer axles, kingpin); before this, a guess 3 m short of its tail.
+
+Backing follows the yard driver's law (`wts_freight::backing`), measured against the planned rig where the tail
+is. The tail's offset from the planned tail asks a trailer heading, that heading asks an angle between truck and
+trailer, and that angle asks the steering. The plan's own angle and steering at that point are added. A first
+follower searched the steering over the planner's motion model 8 m ahead each frame; its tail drifted 5 m off in
+30 m of backing.
+
+A rig that stands 3 s with the throttle open on the planned way, or reaches the way's end outside the place,
+plans again from where it stands (at most 3 times in all); after that the yard driver takes over.
+
+At 9:1 the yard driver loops twice, then the search plans 28 m forwards and 78 m backing (3 to 5 s on a worker
+thread). The tail stays within 1.7 m of its planned line. The rig ends 1.49 m beside the axis; a second way of
+20 m forwards and 20 m backing puts it in, 0.13 m beside, 1.44 m along, 3.4 degrees off.
+
+### 9:1 delivers: back-in as the second way (2026-12-08)
+
+The parked back-in search (`rig_way::plan_in`, "Backing into the place, planned with the trailer" above) is merged, and used
+as the second way asked for at a delivery place. The first way is the forward way to the place's axis, as before, so the
+rows that deliver today are asked the same question as before; 3:5 at Bitumen, which the back-in broke (it plans 12 m of
+backing along a low object three times), is back to the yard driver: a rig that stands against something with no plans
+left gives the planned way up and the yard driver backs from there. 9:1 at American Lines: the forward search runs out
+(600000 places), the second way is 28 m forwards and 80 m backing, and the job ends 0.06 m beside the axis, 1.43 m along
+it, 0.1 degrees off (job 9 seed 1, 1500 s, 55 mph, `sim_jobs_env`).
+
+3:4 and 3:6 (Rail Export) do not reach their Back leg on main d00e743: they stop in the Road leg at -100042.1, 19.4, 16338.7
+against a road-side reflector post (`ref_post_white_02_orange`, a dynamic road-model unit of mass 100), the regression the
+yards lane is fixing with free bodies. They are retried once that lands.
+
+The route planner now leaves out hidden and secret roads and prefabs (spec world-content-2 22.1: road item flag bits 25 and
+16, prefab bits 17 and 5; a route may start inside one or end on one). It does not change the starter job's route (2.38 km,
+the dirt road to American Lines is not hidden). The avoid penalty (`road_flags` bit 28, prefab `nav_mode` 1) is not built:
+its value was not traced.

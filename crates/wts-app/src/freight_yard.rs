@@ -1133,8 +1133,71 @@ fn km_pairs_env() -> anyhow::Result<()> {
     let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
     let t0 = std::time::Instant::now();
     let cost = wts_freight::mode0::costs(&graph, &wts_freight::mode0::Limits::load(&vfs), &wts_freight::mode0::lane_classes(&vfs), &wts_freight::mode0::Params::default());
-    let table = wts_freight::market_km::load_or_build(&graph, &cost, &fsites, &jobs, &nav_path.with_extension("yardkm"))?;
+    let table = if std::env::var_os("OTS_KM_FRESH").is_some() { wts_freight::market_km::build(&graph, &cost, &fsites, &jobs) } else { wts_freight::market_km::load_or_build(&graph, &cost, &fsites, &jobs, &nav_path.with_extension("yardkm"))? };
     println!("yard km table: {} yards in {:.1} s", table.n, t0.elapsed().as_secs_f64());
+    // OTS_KM_TRACE="company city company city": the items of our cheapest way, one line an item.
+    if let Ok(spec) = std::env::var("OTS_KM_TRACE") {
+        let w: Vec<&str> = spec.split_whitespace().collect();
+        let find = |c: &str, t: &str| fsites.iter().find(|s| s.company == c && s.city == t);
+        if let (Some(a), Some(b)) = (find(w[0], w[1]), find(w[2], w[3])) {
+            use wts_freight::market_km as mk;
+            let (from, to) = (mk::snap(&graph, a).unwrap(), mk::snap(&graph, b).unwrap());
+            let (lv, ar) = (mk::Leaving::new(&graph, 0), mk::Leaving::new(&graph, 1));
+            let path = mk::path_between(&graph, &cost, &lv, &ar, from, to);
+            let (mut sum_d, mut sum_l, mut last) = (0f64, 0f64, u32::MAX);
+            for &e in &path {
+                let x = &graph.edges[e as usize];
+                let (c, d) = cost[e as usize];
+                let l = graph.curve_len.get(e as usize).copied().unwrap_or(x.length);
+                sum_d += f64::from(d);
+                sum_l += f64::from(l);
+                let p = graph.point(e, 0);
+                let f = x.flags;
+                let tags: String = [(wts_nav::eflag::SLOW_TIME, 'S'), (wts_nav::eflag::IN_CITY, 'C'), (wts_nav::eflag::ROUNDABOUT, 'R'), (wts_nav::eflag::MAIN, 'M')].iter().map(|&(b, ch)| if f & b != 0 { ch } else { '.' }).collect();
+                let it = &graph.items[x.item as usize];
+                if x.item != last || x.kind == 1 {
+                    println!("  item {:6} uid {:016x} k{} {tags} L {l:8.1} D {d:8.1} cost {c:8.1} spd {:3} at {:.0},{:.0}  sum D {:.1} km L {:.1} km ev sem {} rule {} cf {:#x}", x.item, it.uid, x.kind, x.speed_kph, p[0], p[2], sum_d / 1000.0, sum_l / 1000.0, x.semaphore, if x.traffic_rule == u16::MAX { "-" } else { graph.name(u32::from(x.traffic_rule)) }, x.curve_flags);
+                }
+                last = x.item;
+            }
+            println!("trace {spec}: {} lanes, D {:.1} km, L {:.1} km", path.len(), sum_d / 1000.0, sum_l / 1000.0);
+        }
+    }
+    let snapped: Vec<f64> = fsites
+        .iter()
+        .filter_map(|s| wts_freight::market_km::snap(&graph, s).map(|n| graph.snap_nodes[n as usize]).map(|q| (0..3).map(|i| (q[i] - s.position[i]).powi(2)).sum::<f64>().sqrt()))
+        .collect();
+    {
+        use wts_nav::eflag;
+        let leaving = wts_freight::market_km::Leaving::new(&graph, 0);
+        let (mut none, mut main, mut sample) = (0, 0, 0);
+        for s in &fsites {
+            let Some(n) = wts_freight::market_km::snap(&graph, s) else { continue };
+            let lanes = leaving.of(n);
+            let open: Vec<&u32> = lanes.iter().filter(|&&e| graph.edges[e as usize].flags & (eflag::HIDDEN | eflag::TRUCK_CLOSED) == 0).collect();
+            none += usize::from(open.is_empty());
+            main += usize::from(open.iter().any(|&&e| graph.edges[e as usize].flags & eflag::MAIN != 0));
+            if sample < 6 {
+                sample += 1;
+                let q = graph.snap_nodes[n as usize];
+                let desc: Vec<String> = lanes.iter().map(|&e| { let x = &graph.edges[e as usize]; format!("{}k{}f{:#x}", e, x.kind, x.flags) }).collect();
+                println!("  snap {}@{} at {:.1},{:.1} (company {:.1},{:.1}): leaving {desc:?}", s.company, s.city, q[0], q[2], s.position[0], s.position[2]);
+            }
+        }
+        println!("snapped yards with no open lane out {none}, with a MAIN lane out {main}");
+    }
+    let with_exit = fsites.iter().filter(|s| s.prefab != 0 && graph.exits.binary_search_by_key(&s.prefab, |x| x.prefab).is_ok()).count();
+    println!("exit points {}; yards whose prefab has one {with_exit} of {}", graph.exits.len(), fsites.len());
+    let item_uids: std::collections::HashSet<u64> = graph.items.iter().map(|i| i.uid).collect();
+    let no_prefab = fsites.iter().filter(|s| s.prefab == 0).count();
+    let not_item = fsites.iter().filter(|s| s.prefab != 0 && !item_uids.contains(&s.prefab)).count();
+    println!("  yards with no prefab uid {no_prefab}, prefab not a graph item {not_item}");
+    for s in fsites.iter().filter(|s| graph.exits.binary_search_by_key(&s.prefab, |x| x.prefab).is_err()).take(4) {
+        println!("  no exit: {}@{} prefab {:#x}", s.company, s.city, s.prefab);
+    }
+    let mut sorted = snapped.clone();
+    sorted.sort_by(f64::total_cmp);
+    println!("snap nodes {}; yards snapped {} of {}, distance median {:.1} m, 90% {:.1} m", graph.snap_nodes.len(), sorted.len(), fsites.len(), sorted.get(sorted.len() / 2).copied().unwrap_or(0.0), sorted.get(sorted.len() * 9 / 10).copied().unwrap_or(0.0));
     let at: std::collections::HashMap<(&str, &str), usize> = fsites.iter().enumerate().map(|(i, s)| ((s.company.as_str(), s.city.as_str()), i)).collect();
     let text = std::fs::read_to_string(std::env::var("OTS_KM_PAIRS")?)?;
     let (mut same, mut one, mut n, mut missing) = (0, 0, 0, 0);
@@ -1194,7 +1257,7 @@ fn stock_offers_env() -> anyhow::Result<()> {
     let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
     let list = super::stock_jobs::stock_offers(&vfs, &jobs, &graph, &fdefs, &fsites, &nav_path, &city, seed)?;
     println!("STOCK {city} seed {seed}: {} offers", list.len());
-    for (i, (o, line)) in list.iter().enumerate() {
+    for (i, (o, line, _)) in list.iter().enumerate() {
         println!("STOCK|{}|quick pay {:.0}|{line}", i + 1, o.pay);
     }
     jobs.shutdown();

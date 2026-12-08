@@ -803,11 +803,11 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 let Ok(desc) = wts_formats::ppd::parse(&bytes) else { continue };
                 let extras = wts_formats::ppd::curve_extras(&bytes).unwrap_or_default();
                 let crossing = desc.semaphores.iter().any(|s| s.profile.contains("crossing")) || p.semaphore_profile.to_string().contains("crossing") || extras.iter().any(|e| e.traffic_rule.contains("rail"));
-                if !crossing {
+                if !crossing && std::env::var_os("WTS_ALL_PREFABS").is_none() {
                     continue;
                 }
                 n += 1;
-                println!("prefab {:016x} {token} at {:.1},{:.1},{:.1} flags {:#x} own profile '{}' ppd {ppd}", item.header.uid, at[0], at[1], at[2], item.header.flags, p.semaphore_profile);
+                println!("prefab {:016x} {token} at {:.1},{:.1},{:.1} flags {:#x} own profile '{}' ppd {ppd} exits {:?}", item.header.uid, at[0], at[1], at[2], item.header.flags, p.semaphore_profile, desc.exits);
                 for s in &desc.semaphores {
                     let prof = if p.semaphore_profile.to_string().is_empty() { s.profile.clone() } else { p.semaphore_profile.to_string() };
                     let models: Vec<String> = defs.semaphore_profiles.get(&prof).map(|u| u.all("model").take(6).map(|m| m.to_string()).collect()).unwrap_or_default();
@@ -905,7 +905,8 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 }
                 let (fa, fb) = (fwd(a), fwd(b));
                 println!(
-                    "road {:016x} look {:10} template look {} variant {} / {} {} len {:6.1} | a {:.1},{:.1},{:.1} f {:.3},{:.3} | b {:.1},{:.1},{:.1} f {:.3},{:.3}",
+                    "nf {:08x}/{:08x} hf {:08x} road {:016x} look {:10} template look {} variant {} / {} {} len {:6.1} | a {:.1},{:.1},{:.1} f {:.3},{:.3} | b {:.1},{:.1},{:.1} f {:.3},{:.3}",
+                    a.flags, b.flags, item.header.flags,
                     item.header.uid,
                     road.road_look.to_string(),
                     road.right_template_look,
@@ -968,6 +969,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             let (count, at) = (u(0x10) as usize, u(0x3c) as usize);
             // Ground outlines: every node's points (position, normal) per variant.
             if let Ok(desc) = wts_formats::ppd::parse(&b) {
+                println!("map points {}, exits {:?}", desc.map_point_count, desc.exits);
                 for (k, n) in desc.nodes.iter().enumerate() {
                     println!("node {k} at {:.2} {:.2} {:.2} dir {:.2} {:.2} {:.2}", n.position[0], n.position[1], n.position[2], n.direction[0], n.direction[1], n.direction[2]);
                     for (v, list) in n.terrain_points.iter().enumerate() {

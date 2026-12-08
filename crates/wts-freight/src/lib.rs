@@ -17,6 +17,7 @@ pub mod market_km;
 pub mod mode0;
 pub mod mt;
 pub mod offers;
+pub mod roadworks;
 pub mod route;
 pub mod sites;
 pub mod yard;

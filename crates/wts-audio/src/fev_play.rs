@@ -61,6 +61,9 @@ struct AutoPitch {
 struct Player {
     /// The samples it may play: one for a wave instrument, the playlist for a multi instrument.
     sounds: Vec<(u32, Arc<Sound>, f32)>,
+    /// A multi instrument's playlist: each entry's play percentage and its index in `sounds` (None: an entry that
+    /// plays nothing, such as a silence instrument or a sample that did not load). Empty for a wave instrument.
+    pick: Vec<(f32, Option<usize>)>,
     looping: bool,
     gain_db: f32,
     pitch_semitones: f32,
@@ -207,6 +210,7 @@ impl EventInstance {
             let Some(ins) = bank.instruments.get(&g) else { continue };
             let b = &ins.body;
             let mut sounds = Vec::new();
+            let mut pick = Vec::new();
             let mut stops_event = false;
             match &ins.kind {
                 InstrumentKind::Wave { .. } => {
@@ -217,12 +221,16 @@ impl EventInstance {
                     }
                 }
                 InstrumentKind::Multi { entries, .. } => {
-                    for (e, _) in entries {
-                        if let Some(i) = bank.sample_of(e)
+                    for (e, percent) in entries {
+                        let at = if let Some(i) = bank.sample_of(e)
                             && let Some(s) = sound(i)
                         {
                             sounds.push((i, s, bank.instruments.get(e).map_or(0.0, |x| x.body.volume_db)));
-                        }
+                            Some(sounds.len() - 1)
+                        } else {
+                            None
+                        };
+                        pick.push((*percent, at));
                     }
                 }
                 InstrumentKind::Command { kind: 0, target } if *target == event.guid => stops_event = true,
@@ -231,6 +239,7 @@ impl EventInstance {
             let prop = |id: u32| ins.properties.iter().find(|p| p.id == id).map(|p| p.mapping);
             players.push(Player {
                 sounds,
+                pick,
                 looping: b.loop_count == -1,
                 gain_db: b.volume_db,
                 pitch_semitones: b.pitch_semitones,
@@ -366,11 +375,11 @@ impl EventInstance {
             } else if !p.active {
                 p.start_now = false;
             }
-            if p.start_now && p.sounds.len() > 1 {
+            if p.start_now && !p.pick.is_empty() {
                 self.seed ^= self.seed << 13;
                 self.seed ^= self.seed >> 7;
                 self.seed ^= self.seed << 17;
-                p.choice = (self.seed >> 33) as usize % p.sounds.len();
+                p.choice = pick_entry(&p.pick, (self.seed >> 40) as f32 / (1u64 << 24) as f32);
             }
             let entry_db = p.sounds.get(p.choice).map_or(0.0, |s| s.2);
             let db = p.volume.iter().fold(p.gain_db + entry_db, |db, a| db + Self::auto(&self.params, self.cursor, a));
@@ -385,7 +394,7 @@ impl EventInstance {
 
     /// The instruments that sound after the last [`EventInstance::advance`].
     pub fn sounding(&self) -> impl Iterator<Item = Sounding> + '_ {
-        self.players.iter().filter(|p| p.active && !p.sounds.is_empty()).map(|p| Sounding { sample: p.sounds[p.choice.min(p.sounds.len() - 1)].0, gain: p.gain, pitch: p.rate })
+        self.players.iter().filter(|p| p.active).filter_map(|p| p.sounds.get(p.choice).map(|s| Sounding { sample: s.0, gain: p.gain, pitch: p.rate }))
     }
 
     /// Sends the state worked out by `advance` to the mixer. `place` turns a
@@ -465,4 +474,54 @@ pub fn load_event(bank_bytes: &[u8], guids: &str, path: &str) -> Result<(Bank, E
     };
     let instance = EventInstance::new(&bank, &event, &mut sound)?;
     Ok((bank, instance))
+}
+
+/// The `sounds` index a multi instrument plays for a draw `u` in 0..1 (`sound-rules` 4, "Interior noise playback
+/// rule"): each playlist entry's f32 is its play percentage, so an entry at 0 is never picked and one at 100 always
+/// is. Entries that play nothing (silence, a sample not loaded) give `usize::MAX`, which plays no voice. A playlist
+/// whose percentages sum to 0 or less falls back to an equal chance per entry. Modes 1 and 2 (random, shuffle; which
+/// is which is not decoded) both pick by percentage here; shuffle's no-repeat order is not applied.
+fn pick_entry(pick: &[(f32, Option<usize>)], u: f32) -> usize {
+    let total: f32 = pick.iter().map(|e| e.0.max(0.0)).sum();
+    let at = |i: usize| pick.get(i).and_then(|e| e.1).unwrap_or(usize::MAX);
+    if total <= 0.0 {
+        return at(((u.clamp(0.0, 1.0) * pick.len() as f32) as usize).min(pick.len().saturating_sub(1)));
+    }
+    let mut left = u.clamp(0.0, 1.0) * total;
+    for (i, e) in pick.iter().enumerate() {
+        let w = e.0.max(0.0);
+        if w > 0.0 && left < w {
+            return at(i);
+        }
+        left -= w;
+    }
+    // Rounding at u = 1: the last entry with a share.
+    pick.iter().rposition(|e| e.0 > 0.0).map_or(usize::MAX, at)
+}
+
+#[cfg(test)]
+mod pick_tests {
+    use super::pick_entry;
+
+    #[test]
+    fn playlist_percentages_decide_the_entry() {
+        // interior/noise: silence 100 %, three waves 0 % each: always silence, at any draw.
+        let noise = [(100.0, None), (0.0, Some(0)), (0.0, Some(1)), (0.0, Some(2))];
+        for u in [0.0, 0.3, 0.999, 1.0] {
+            assert_eq!(pick_entry(&noise, u), usize::MAX);
+        }
+        // Even split stored resolved: 50/50.
+        let even = [(50.0, Some(0)), (50.0, Some(1))];
+        assert_eq!(pick_entry(&even, 0.25), 0);
+        assert_eq!(pick_entry(&even, 0.75), 1);
+        assert_eq!(pick_entry(&even, 1.0), 1);
+        // Uneven: 80/20, and an entry at 0 between them is skipped.
+        let uneven = [(80.0, Some(0)), (0.0, Some(1)), (20.0, Some(2))];
+        assert_eq!(pick_entry(&uneven, 0.79), 0);
+        assert_eq!(pick_entry(&uneven, 0.81), 2);
+        // The one stock playlist that sums to 94: scaled to its own total.
+        let short = [(47.0, Some(0)), (47.0, Some(1))];
+        assert_eq!(pick_entry(&short, 0.4), 0);
+        assert_eq!(pick_entry(&short, 0.6), 1);
+    }
 }

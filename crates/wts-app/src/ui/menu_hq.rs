@@ -20,8 +20,8 @@ use super::{Assets, Font};
 
 /// The map widget in design units: left, right, top, bottom (y up).
 const AREA: [f32; 4] = [17.0, 1423.0, 847.0, 77.0];
-/// How far inside the widget a city must lie to be preselected.
-const MARGIN: f32 = 24.0;
+/// How far inside the widget a city must lie to be preselected (new-game.md pass 5: 30 units a side).
+const MARGIN: f32 = 30.0;
 /// World metres per design unit: the western states (California to Colorado) fill the widget.
 const SCALE: f64 = 95.0;
 /// A click or hover reaches a pin this far away, design units.
@@ -134,7 +134,8 @@ impl HqMap {
         if self.chosen.is_none() && self.loaded {
             let inside: Vec<usize> = (0..self.pins.len()).filter(|&i| self.clickable.contains(&self.pins[i].token) && Self::inside(self.to_design(self.pins[i].x, self.pins[i].z), MARGIN)).collect();
             if !inside.is_empty() {
-                let pick = inside[(self.rand() % inside.len() as u64) as usize];
+                // new-game.md pass 5: floor(count * r / 2^32) with a 32-bit draw r.
+                let pick = inside[((inside.len() as u64 * (self.rand() >> 32)) >> 32) as usize];
                 self.chosen = Some(self.pins[pick].token.clone());
                 return self.chosen.clone();
             }

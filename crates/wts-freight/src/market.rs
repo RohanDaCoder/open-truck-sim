@@ -20,6 +20,7 @@
 use std::collections::BTreeSet;
 
 use crate::mt::{self, Mt};
+use crate::roadworks;
 
 /// `def/economy_data.sii`, `def/skill_data.sii` and the two console variables the spec names.
 #[derive(Clone, Debug)]
@@ -83,6 +84,9 @@ pub struct TrailerOpt {
     pub countries: Vec<String>,
     /// The trailer type a node's type nibble is matched against; 0 when not known (see [`accepts`]).
     pub kind: u8,
+    /// The trailer definition lists more than one `mass_ratio[]` entry (doubles, triples, B-trains):
+    /// the first job's 1,000,000 m penalty (first-job.md P3.1).
+    pub multi: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -132,6 +136,14 @@ pub struct CompanyIn {
     pub keeps_trailer: bool,
     /// A two-state item (save `state` 1 or 2, 1.3 step 2): the switch duration of each state, minutes.
     pub switch: Option<(u8, [u32; 2])>,
+    /// Map-item uid of the company item (the walk order of 12.13.1).
+    pub uid: u64,
+    /// The prefab has a `disabled_depot` link (a road-works site).
+    pub timed: bool,
+    /// Road-works state: 0 no timer, 1 running, 2 disabled (`roadworks::assign`).
+    pub state: u8,
+    /// Game minute of the first flip of a timed company.
+    pub first_flip: u32,
 }
 
 /// The job unit calculator (spec 3.3 step 10; its detail is not specified yet).
@@ -390,7 +402,7 @@ impl Market {
             seeds: vec![Vec::new(); companies.len()],
             visited_cities: 0,
             driving: 0,
-            state: companies.iter().map(|c| c.switch.map_or(0, |s| s.0)).collect(),
+            state: companies.iter().map(|c| if c.state != 0 { c.state } else { c.switch.map_or(0, |s| s.0) }).collect(),
             queue: BTreeSet::new(),
             seq: 0,
         }
@@ -441,13 +453,24 @@ impl Market {
     }
 
     fn start_company(&mut self, world: &World, c: usize) {
-        self.unschedule(c);
+        let co = &world.companies[c];
+        // A road-works company keeps the flip it already has (12.11 step 3: nothing is scheduled
+        // when the queue holds the company's state event).
+        let has_flip = co.timed && self.queue.iter().any(|&(_, _, e)| e == Event::Switch(c));
+        if has_flip {
+            self.queue.retain(|&(_, _, e)| !matches!(e, Event::Slot(x, _) if x == c));
+        } else {
+            self.unschedule(c);
+        }
         for s in &mut self.slots[c] {
             *s = Slot::default();
         }
-        if let Some((_, durations)) = world.companies[c].switch {
-            let st = self.state[c];
-            if st == 1 || st == 2 {
+        let st = self.state[c];
+        if (st == 1 || st == 2) && !has_flip {
+            if co.timed {
+                // 12.13.1: the first flip comes from the local generator (roadworks::start), no draw here.
+                self.schedule(co.first_flip, Event::Switch(c));
+            } else if let Some((_, durations)) = co.switch {
                 let d = durations[usize::from(st - 1)];
                 let at = self.now + mt::pick(self.mt.next(), 2 * d);
                 self.schedule(at, Event::Switch(c));
@@ -479,9 +502,15 @@ impl Market {
             match e {
                 Event::Slot(c, s) => self.fill(world, c, s, at),
                 Event::Switch(c) => {
+                    // 12.2 and 12.11: a flip at t schedules the next at t + floor(2T u / 2^32), T = ON
+                    // for the new state 1 and OFF for 2, u from the shared stream (`self.mt`).
+                    // spec open: 12.2 the refused flip (retry after 30 minutes) needs the
+                    // "player near or using the site" check, which the spec did not read.
                     let st = if self.state[c] == 1 { 2 } else { 1 };
                     self.state[c] = st;
-                    if let Some((_, durations)) = world.companies[c].switch {
+                    let co = &world.companies[c];
+                    let durations = if co.timed { Some([roadworks::ON, roadworks::OFF]) } else { co.switch.map(|s| s.1) };
+                    if let Some(durations) = durations {
                         let d = durations[usize::from(st - 1)];
                         let at = at + mt::pick(self.mt.next(), 2 * d);
                         self.schedule(at, Event::Switch(c));
@@ -490,6 +519,17 @@ impl Market {
             }
         }
         self.now = to;
+    }
+
+    /// The job-list filter of 10.14 / 12.2: a company in state 2 is not a source, and an offer whose
+    /// target is in state 2 is hidden. Offers are still held and still drawn with state-2 targets.
+    pub fn listed(&self, source: usize, offer: &Offer) -> bool {
+        self.state[source] != 2 && self.state[offer.target] != 2
+    }
+
+    /// The offers of company `c` the job lists show, with their slot index; allocates nothing.
+    pub fn listed_offers(&self, c: usize) -> impl Iterator<Item = (usize, &Offer)> + '_ {
+        self.slots[c].iter().enumerate().filter_map(move |(s, x)| x.offer.as_ref().filter(|o| self.listed(c, o)).map(|o| (s, o)))
     }
 
     /// The player takes the offer of slot `s` (it refills now; the take path is `[inferred]`).
@@ -627,6 +667,9 @@ impl Market {
     /// `None` where nothing fits.
     pub fn cargo_market(&self, world: &World, c: usize, fits: &dyn Fn(usize) -> Option<TrailerOpt>) -> Vec<Option<CargoOffer>> {
         let co = &world.companies[c];
+        if self.state[c] == 2 {
+            return vec![None; self.seeds[c].len()];
+        }
         let list: Vec<(usize, f32, TrailerOpt)> = co
             .cargo_out
             .iter()
@@ -655,7 +698,7 @@ impl Market {
                     return None;
                 }
                 let urgency = urgency_of(mt.uniform(), world.skills.urgent);
-                Some(CargoOffer { cargo, target: d.company, km: d.km, units, urgency, expiry: seed })
+                (self.state[d.company] != 2).then_some(CargoOffer { cargo, target: d.company, km: d.km, units, urgency, expiry: seed })
             })
             .collect()
     }
@@ -663,24 +706,25 @@ impl Market {
 
 /// The first job of a new career (`first-job.md` 2.2): of the live offers of the companies in
 /// `hq_city`, the one whose destination company stands nearest in a straight line
-/// (`first_job_preferred_radius` 0), a source named `trs_whs` scored 1,000,000 m further; ties go
+/// (`first_job_preferred_radius` 0), an offer on a multi-trailer definition or from a source named
+/// `trs_whs` scored 1,000,000 m further (P3.1); ties go
 /// to the earlier company and slot. `None`: stock logs "Error generating first job!" and quits.
-/// The spec's second penalty (an offer class not yet resolved) is not applied.
 pub fn first_job(world: &World, market: &Market, hq_city: &str) -> Option<(usize, usize)> {
     let mut best: Option<(f64, usize, usize)> = None;
     for (c, co) in world.companies.iter().enumerate() {
-        if co.city != hq_city || !co.live || co.nodes.is_empty() {
+        if co.city != hq_city || !co.live || market.state[c] == 2 || co.nodes.is_empty() {
             continue;
         }
         for (s, slot) in market.slots[c].iter().enumerate() {
             let Some(o) = &slot.offer else { continue };
             let to = &world.companies[o.target];
-            if o.expiry <= market.now || !to.live || to.nodes.is_empty() {
+            if o.expiry <= market.now || !to.live || market.state[o.target] == 2 || to.nodes.is_empty() {
                 continue;
             }
             let (a, b) = (co.position, to.position);
             let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
-            let score = d + if co.token == "trs_whs" { 1_000_000.0 } else { 0.0 };
+            let multi = world.cargoes[o.cargo].trailers.get(o.trailer).is_some_and(|t| t.multi);
+            let score = d + if multi || co.token == "trs_whs" { 1_000_000.0 } else { 0.0 };
             if best.is_none_or(|b| score < b.0) {
                 best = Some((score, c, s));
             }
@@ -747,7 +791,7 @@ mod tests {
     }
 
     fn cargo(token: &str) -> CargoIn {
-        CargoIn { token: token.into(), weight: 1.0, heavy: false, valuable: false, fragility: 0.3, adr_class: 0, min_km: 0, max_km: 0, trailers: vec![TrailerOpt { def: 0, length: 16.0, countries: Vec::new(), kind: 0 }] }
+        CargoIn { token: token.into(), weight: 1.0, heavy: false, valuable: false, fragility: 0.3, adr_class: 0, min_km: 0, max_km: 0, trailers: vec![TrailerOpt { def: 0, length: 16.0, countries: Vec::new(), kind: 0, multi: false }] }
     }
 
     /// 40 companies on a line 30 km apart; each ships and takes every cargo.
@@ -837,6 +881,93 @@ mod tests {
         assert!(b.slots.iter().flatten().all(|s| s.due > first));
     }
 
+    fn flip_at(m: &Market, c: usize) -> Option<u32> {
+        m.queue.iter().find(|&&(_, _, e)| e == Event::Switch(c)).map(|&(at, _, _)| at)
+    }
+
+    #[test]
+    fn a_road_works_company_flips_at_its_minute_and_schedules_the_next() {
+        let cargoes: Vec<CargoIn> = (0..5).map(|i| cargo(&format!("k{i}"))).collect();
+        for (state, to_state, t) in [(1u8, 2u8, roadworks::OFF), (2, 1, roadworks::ON)] {
+            let mut cos = world(&cargoes);
+            // Company 0 holds the first queue sequence number, so its flip precedes any refill at 700.
+            cos[0].timed = true;
+            cos[0].state = state;
+            cos[0].first_flip = 700;
+            let w = World { companies: &cos, cargoes: &cargoes, trucks: Trucks::default(), units: &Ten, rules: Rules::default(), skills: Skills::default() };
+            let mut m = Market::new(&w, 5, 600);
+            m.start(&w);
+            assert_eq!(flip_at(&m, 0), Some(700));
+            m.advance(&w, 699);
+            assert_eq!((m.state[0], flip_at(&m, 0)), (state, Some(700)));
+            let mut probe = m.mt.clone();
+            m.advance(&w, 700);
+            assert_eq!(m.state[0], to_state);
+            // The next flip: now + floor(2T u / 2^32), T of the new state.
+            assert_eq!(flip_at(&m, 0), Some(700 + mt::pick(probe.next(), 2 * t)));
+            // A restart of the economy keeps the pending flip.
+            let at = flip_at(&m, 0);
+            m.start(&w);
+            assert_eq!(flip_at(&m, 0), at);
+        }
+    }
+
+    #[test]
+    fn state_2_is_hidden_as_source_and_as_target_in_the_job_lists() {
+        let cargoes: Vec<CargoIn> = (0..5).map(|i| cargo(&format!("k{i}"))).collect();
+        let cos = world(&cargoes);
+        let w = World { companies: &cos, cargoes: &cargoes, trucks: Trucks::default(), units: &Ten, rules: Rules::default(), skills: Skills::default() };
+        let mut m = Market::new(&w, 5, 600);
+        m.start(&w);
+        m.refill_seeds();
+        let all: Vec<(usize, usize)> = (0..cos.len()).flat_map(|c| m.listed_offers(c).map(move |(s, _)| (c, s)).collect::<Vec<_>>()).collect();
+        let held = m.slots.iter().flatten().filter(|s| s.offer.is_some()).count();
+        assert_eq!(all.len(), held);
+        // Source in state 2: none of its offers is listed, and its cargo market is empty.
+        let src = (0..cos.len()).find(|&c| m.slots[c].iter().any(|s| s.offer.is_some())).unwrap();
+        let target = m.slots[src].iter().find_map(|s| s.offer.as_ref()).unwrap().target;
+        m.state[src] = 2;
+        assert_eq!(m.listed_offers(src).count(), 0);
+        assert!(m.slots[src].iter().any(|s| s.offer.is_some()), "the offers are still held");
+        assert!(m.cargo_market(&w, src, &|_| Some(w.cargoes[0].trailers[0].clone())).iter().all(Option::is_none));
+        m.state[src] = 0;
+        // Target in state 2: offers aimed at it are hidden, the rest stay listed.
+        m.state[target] = 2;
+        for c in 0..cos.len() {
+            let want = m.slots[c].iter().filter_map(|s| s.offer.as_ref()).filter(|o| o.target != target).count();
+            assert_eq!(m.listed_offers(c).count(), if c == target { 0 } else { want }, "company {c}");
+        }
+        assert!(m.slots.iter().flatten().filter_map(|s| s.offer.as_ref()).any(|o| o.target == target));
+        // Cargo market offers never aim at a state-2 company.
+        for c in 0..cos.len() {
+            for o in m.cargo_market(&w, c, &|_| Some(w.cargoes[0].trailers[0].clone())).into_iter().flatten() {
+                assert_ne!(o.target, target);
+            }
+        }
+    }
+
+    #[test]
+    fn first_job_skips_state_2_companies() {
+        let cargoes: Vec<CargoIn> = (0..5).map(|i| cargo(&format!("k{i}"))).collect();
+        let mut cos = world(&cargoes);
+        for (i, c) in cos.iter_mut().enumerate() {
+            c.position = [i as f64 * 1000.0, 0.0, 0.0];
+            c.city = if i < 4 { "hq".into() } else { format!("t{i}") };
+        }
+        let pick = |cos: &[CompanyIn]| {
+            let w = World { companies: cos, cargoes: &cargoes, trucks: Trucks::default(), units: &Ten, rules: Rules::default(), skills: Skills::default() };
+            let mut m = Market::new(&w, 5, 600);
+            m.start(&w);
+            first_job(&w, &m, "hq").map(|(c, s)| (c, m.slots[c][s].offer.as_ref().unwrap().target))
+        };
+        let (c, t) = pick(&cos).unwrap();
+        cos[c].state = 2;
+        assert!(pick(&cos).is_none_or(|(c2, _)| c2 != c));
+        cos[c].state = 0;
+        cos[t].state = 2;
+        assert!(pick(&cos).is_none_or(|(_, t2)| t2 != t));
+    }
+
     #[test]
     fn first_job_is_the_nearest_destination_in_the_hq_city() {
         let cargoes: Vec<CargoIn> = (0..5).map(|i| cargo(&format!("k{i}"))).collect();
@@ -858,6 +989,30 @@ mod tests {
             }
         }
         assert_eq!(first_job(&w, &m, "nowhere"), None);
+    }
+
+    #[test]
+    fn first_job_passes_over_multi_trailer_offers() {
+        let mut cargoes: Vec<CargoIn> = (0..5).map(|i| cargo(&format!("k{i}"))).collect();
+        let mut cos = world(&cargoes);
+        for (i, c) in cos.iter_mut().enumerate() {
+            c.position = [i as f64 * 1000.0, 0.0, 0.0];
+            c.city = if i < 4 { "hq".into() } else { format!("t{i}") };
+        }
+        let pick = {
+            let w = World { companies: &cos, cargoes: &cargoes, trucks: Trucks::default(), units: &Ten, rules: Rules::default(), skills: Skills::default() };
+            let mut m = Market::new(&w, 5, 600);
+            m.start(&w);
+            let (c, s) = first_job(&w, &m, "hq").unwrap();
+            m.slots[c][s].offer.as_ref().unwrap().cargo
+        };
+        cargoes[pick].trailers[0].multi = true;
+        let w = World { companies: &cos, cargoes: &cargoes, trucks: Trucks::default(), units: &Ten, rules: Rules::default(), skills: Skills::default() };
+        let mut m = Market::new(&w, 5, 600);
+        m.start(&w);
+        let (c, s) = first_job(&w, &m, "hq").unwrap();
+        let other = m.slots.iter().take(4).flatten().filter_map(|s| s.offer.as_ref()).any(|o| o.cargo != pick);
+        assert!(!other || m.slots[c][s].offer.as_ref().unwrap().cargo != pick);
     }
 
     #[test]
@@ -903,7 +1058,7 @@ mod tests {
     #[test]
     fn typed_nodes_retry_nineteen_times_and_lengths_hold() {
         // A 20 m trailer never goes in a 15 m slot (code 1); "any" (15) takes it.
-        let t = TrailerOpt { def: 0, length: 20.0, countries: Vec::new(), kind: 0 };
+        let t = TrailerOpt { def: 0, length: 20.0, countries: Vec::new(), kind: 0, multi: false };
         assert!(!length_ok(0x10, t.length));
         assert!(length_ok(0xF0, t.length));
         assert!(length_ok(0x60, t.length));
