@@ -3,6 +3,9 @@
 //! [`Take`] for [`GameSave::take_job`]. Map facts (the unload spots, where the truck and trailer
 //! stand) come from the caller, which knows the yard.
 
+// Nothing calls this until the job menu (the menu lane's job_menu.rs) hooks a take.
+#![allow(dead_code)]
+
 use anyhow::{bail, Context, Result};
 use wts_formats::vfs::Vfs;
 use wts_freight::market::{earliest_start, Rules};
@@ -187,8 +190,13 @@ mod tests {
                 format!("company.volatile.{}", g.text(ob, "target").unwrap()) == target && g.text(ob, "cargo").unwrap() == cargo
             })
             .unwrap();
-        let here = Placement { pos: [0.0; 3], rot: [1.0, 0.0, 0.0, 0.0] };
-        let t = TakeIn { company: &company, slot, now: after.int(jb, "start_time").unwrap() as u32, first_job_truck: Some("volvo_vnl"), targets: [Some(here), None, None], truck_pose: Some(here), trailer_pose: here, trailer_attached: true, tank_liters: 831.77 };
+        // Stock's own spots and poses for this job, so the result can be loaded in the real game.
+        let a = after.id(player, "assigned_vehicles").unwrap().unwrap();
+        let ab = after.block_of(&a).unwrap();
+        let Value::PlaceArr(tps) = after.get(ab, "stored_trailer_placements").unwrap().clone() else { panic!() };
+        let (pos, rot) = wts_save::bsii::placement(&tps[0]);
+        let medium = after.place(jb, "target_placement_medium").ok().filter(|p| p.pos[1] < 1e19);
+        let t = TakeIn { company: &company, slot, now: after.int(jb, "start_time").unwrap() as u32, first_job_truck: Some("volvo_vnl"), targets: [Some(after.place(jb, "target_placement").unwrap()), medium, None], truck_pose: Some(after.place(ab, "stored_vehicle_placement").unwrap()), trailer_pose: Placement { pos, rot }, trailer_attached: true, tank_liters: 831.77 };
         let take = build(&vfs, &Rules::default(), &g, &t).unwrap();
         assert_eq!((take.time_lower_limit, take.time_upper_limit), (after.int(jb, "time_lower_limit").unwrap() as u32, after.int(jb, "time_upper_limit").unwrap() as u32));
         assert_eq!(take.trailer.len(), 6, "{:?}", take.trailer.iter().map(|u| (&u.kind, u.get("data_path"))).collect::<Vec<_>>());
@@ -198,5 +206,20 @@ mod tests {
         assert_eq!(take.truck.as_ref().unwrap()[0].get("odometer").unwrap(), &["0".to_string()]);
         let id = g.take_job(&take).unwrap();
         assert!(matches!(g.get(g.first("player").unwrap(), "current_job").unwrap(), Value::Id(i) if *i == id));
+        // OTS_TAKE_OUT=<dir>: a copy of the profile whose `quicksave` is this take, for the real game.
+        if let Ok(w) = std::env::var("OTS_TAKE_OUT") {
+            let w = std::path::PathBuf::from(w);
+            let _ = std::fs::remove_dir_all(&w);
+            copy_dir(std::path::Path::new(&dir), &w);
+            Profile::open(&w).unwrap().write_game("quicksave", "autosave_job", &g, "ots take", 1796700000).unwrap();
+        }
+    }
+
+    fn copy_dir(a: &std::path::Path, b: &std::path::Path) {
+        std::fs::create_dir_all(b).unwrap();
+        for e in std::fs::read_dir(a).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_dir() { copy_dir(&e.path(), &b.join(e.file_name())) } else { std::fs::copy(e.path(), b.join(e.file_name())).unwrap(); }
+        }
     }
 }
