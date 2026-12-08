@@ -259,3 +259,15 @@ the event's own min/max distance from its bank (6.1), the table row when the ban
 place sit at the eye point. The curve stays FMOD's inverse (6.1 `[inferred]`). In the cab the engine group is at 2.1 m
 (inside its 7.5 m minimum, full level); the tires are at 13.1 m against 4 m, so 0.30 (-10.3 dB) quieter than before.
 Checked: unit test from the 6.1/6.2 numbers; release drive like drive4 (`run/sound/drive5.*`): SOUND PASS, 0 clipped.
+
+## 2026-12-08: multi instrument playlists pick by play percentage (`sound-rules` 4)
+
+A playlist entry's f32 is its play percentage (137 of the 138 stock multis sum to 100; even splits are stored
+resolved), so 0 means never picked. `fev_play` used to pick among the loaded waves with equal chance and dropped
+entries that are not waves. Now every entry keeps its percentage; a silence entry or a sample that did not load plays
+nothing when picked. `interior/noise` therefore resolves to its silence entry (100 %) every time: stock's cab noise
+from that event is silent, which ours already was (the event is not loaded), so nothing audible changes for it. The
+change does affect the stock multis with uneven percentages (21 in mode 1, 9 in mode 2). Shuffle's no-repeat order is
+not applied (which mode is shuffle is not decoded).
+Checked: unit test from the spec's cases (100/0/0/0, 50/50, 80/0/20, the 94 % playlist); drive like drive5
+(`run/sound/drive6.*`): SOUND PASS, -21.5 dBFS RMS as before, 0 clipped.
