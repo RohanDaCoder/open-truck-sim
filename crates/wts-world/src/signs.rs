@@ -69,6 +69,8 @@ pub struct Placed {
     pub variant: String,
     pub position: Vec3,
     pub rotation: Quat,
+    /// The unit's `mass` in kg, 0 when it gives none: it adds to the sign's body (spec world-content-2 22.4 item 2.1).
+    pub mass: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -713,7 +715,8 @@ pub fn resolve(vfs: &Vfs, sign: &Sign, pmd: &str) -> Resolved {
         })
         .unwrap_or_else(|| t.stand.clone());
     let placed = |u: &Unit, position: Vec3, rotation: Quat| {
-        Some(Placed { pmd: u.get("model_desc")?.to_string(), look: u.get("look_name").unwrap_or("").to_string(), variant: u.get("variant_name").unwrap_or("").to_string(), position, rotation })
+        let mass = u.get("mass").and_then(|m| m.trim().parse::<f32>().ok()).unwrap_or(0.0);
+        Some(Placed { pmd: u.get("model_desc")?.to_string(), look: u.get("look_name").unwrap_or("").to_string(), variant: u.get("variant_name").unwrap_or("").to_string(), position, rotation, mass })
     };
     if let Some(s) = stand {
         match d.stands.get(&s).and_then(|u| placed(u, Vec3::ZERO, Quat::IDENTITY)) {
