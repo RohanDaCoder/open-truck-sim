@@ -186,6 +186,10 @@ pub enum StockSlot {
     /// save-job-take.md 6 step 2). The job menu calls it with the pre-take state.
     #[allow(dead_code)] // the job-menu lane calls it before `save_take::build`
     Job,
+    /// The second `autosave_job` write, when the cargo is loaded at the pickup (save-job-take.md 12.5
+    /// step 5): the job exists and the live camera is kept.
+    #[allow(dead_code)] // the rules lane calls it after `load_own_trailer`
+    JobLoaded,
 }
 
 /// Real seconds between `autosave_drive` writes (4.14; 120 s on special-transport jobs, which
@@ -199,7 +203,7 @@ impl StockSlot {
             // Autosaves carry an empty name; the load list shows "- Autosave -" (4.13).
             StockSlot::Exit | StockSlot::Delivery => ("autosave".into(), ""),
             StockSlot::Drive => (profile.next_rotating_slot("autosave_drive"), ""),
-            StockSlot::Job => (profile.next_rotating_slot("autosave_job"), ""),
+            StockSlot::Job | StockSlot::JobLoaded => (profile.next_rotating_slot("autosave_job"), ""),
         }
     }
 }
