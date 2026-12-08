@@ -575,6 +575,53 @@ fn plate_from(unit: &PlateUnit, rng: &mut PlateRng, taken: impl Fn(&str) -> bool
     text
 }
 
+/// z_rear of one trailer of a chain (save-job-take.md 14.1 step 2): the largest model-space z of the
+/// trailer's collision box, the union of the box corners of every collision shape. `member` is the
+/// trailer as [`GameSave::driven_trailer_parts`] gives it (its accessories with their `data_path`).
+/// Shapes come from an accessory def's `collision:` file (the chassis, `[inferred]` in the spec) and
+/// from the `.pmc` next to an `accessory_trailer_body_data` model; all variants of a file count (they
+/// share the rear on the stock trailers read). The cargo shape is left out: whether an unloaded
+/// trailer has one is open (14.6), and the parked test runs before loading.
+pub fn trailer_rear_z(vfs: &Vfs, member: &[TextUnit]) -> Option<f32> {
+    use wts_formats::collision::{self, Form};
+    let mut rear: Option<f32> = None;
+    for acc in member.iter().skip(1) {
+        let Some(d) = def_unit(vfs, acc) else { continue };
+        let pmc = match (field(&d, "collision"), field(&d, "model")) {
+            (Some(c), _) if !c.is_empty() => vfs.read(c.trim_start_matches('/')).ok().and_then(|b| collision::parse(&b).ok()),
+            (_, Some(m)) if d.kind == "accessory_trailer_body_data" && !m.is_empty() => collision::load(vfs, m).ok().flatten(),
+            _ => None,
+        };
+        let Some(pmc) = pmc else { continue };
+        for shape in pmc.variants.iter().flat_map(|(_, s)| s) {
+            let corners: Vec<[f32; 3]> = match &shape.form {
+                Form::Box { size } => box_corners([size[0] / 2.0, size[1] / 2.0, size[2] / 2.0]),
+                Form::Sphere { radius } => box_corners([*radius; 3]),
+                Form::Cylinder { radius, depth } => box_corners([*radius, *radius, depth / 2.0]),
+                Form::Convex { piece } => pmc.pieces.get(*piece).map(|p| p.vertices.clone()).unwrap_or_default(),
+            };
+            for c in corners {
+                let z = rotate_xyzw(shape.rotation, c)[2] + shape.position[2];
+                rear = Some(rear.map_or(z, |r: f32| r.max(z)));
+            }
+        }
+    }
+    rear
+}
+
+fn box_corners(h: [f32; 3]) -> Vec<[f32; 3]> {
+    (0..8).map(|i| [if i & 1 == 0 { -h[0] } else { h[0] }, if i & 2 == 0 { -h[1] } else { h[1] }, if i & 4 == 0 { -h[2] } else { h[2] }]).collect()
+}
+
+/// `v` turned by the (x, y, z, w) quaternion `q`.
+fn rotate_xyzw([x, y, z, w]: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let u = [x, y, z];
+    let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let t = cross(u, v).map(|c| 2.0 * c);
+    let ut = cross(u, t);
+    [v[0] + w * t[0] + ut[0], v[1] + w * t[1] + ut[1], v[2] + w * t[2] + ut[2]]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -793,6 +840,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&w);
         copy_dir(std::path::Path::new(&dir), &w);
         Profile::open(&w).unwrap().write_game("quicksave", "autosave_job", &g, "ots quick take", 1796700000).unwrap();
+    }
+
+    /// 14.1 step 2 [data]: the 53 ft dry van chassis (`collision: .../ch_53_f.pmc`) has z_rear 11.994 m.
+    #[test]
+    fn dry_van_rear_is_its_collision_box_end() {
+        let Ok(vfs) = Vfs::open(std::path::Path::new(GAME)) else { return };
+        fn find(vfs: &Vfs, dir: &str, name: &str) -> Option<String> {
+            let (files, dirs) = vfs.list(dir);
+            files.iter().find(|f| f.as_str() == name).map(|f| format!("{dir}/{f}")).or_else(|| dirs.iter().find_map(|d| find(vfs, &format!("{dir}/{d}"), name)))
+        }
+        let path = find(&vfs, "def/vehicle/trailer/scs_box", "dry_53_f.sii").expect("dry_53_f.sii in the install");
+        let member = read_units(&format!("trailer : .t {{\n}}\nvehicle_accessory : .c {{\n data_path: \"/{path}\"\n}}\n")).unwrap();
+        let z = trailer_rear_z(&vfs, &member).expect("a collision box");
+        assert!((z - 11.994).abs() < 0.002, "{z}");
+        // The test point is that far behind the origin along the trailer's back (+z).
+        let p = wts_save::game::rear_point([10.0, 0.0, 20.0], [1.0, 0.0, 0.0, 0.0], z);
+        assert!((p[2] - (20.0 + f64::from(z))).abs() < 1e-3 && (p[0] - 10.0).abs() < 1e-6);
     }
 
     /// 13.2: stock qj1 started at Unix second 1796724322 (seed 0xB362C1C0). Its generator made 12

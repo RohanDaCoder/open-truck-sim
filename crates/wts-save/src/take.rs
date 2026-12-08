@@ -1003,3 +1003,10 @@ mod pickup_tests {
         assert!(!parked_at([100.0, 5.0, 200.0], yaw(180.0), &spot));
     }
 }
+
+/// The parked test's point (save-job-take.md 14.1 step 2): the trailer origin moved `z_rear` along
+/// its local +z (backwards), so the trailer's rear is what must sit on the loading spot.
+pub fn rear_point(pos: [f64; 3], rot: [f32; 4], z_rear: f32) -> [f64; 3] {
+    let f = forward(rot);
+    [pos[0] - f64::from(f[0] * z_rear), pos[1] - f64::from(f[1] * z_rear), pos[2] - f64::from(f[2] * z_rear)]
+}
