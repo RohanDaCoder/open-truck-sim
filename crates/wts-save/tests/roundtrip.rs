@@ -461,3 +461,48 @@ fn truck_profit_logs_fold_entries_older_than_eight_days() {
     // A second load folds nothing more.
     assert_eq!(g.fold_truck_profit_logs().unwrap(), 0);
 }
+
+#[test]
+fn paid_refuel_of_an_owned_truck() {
+    let s = |id: u32, name: &str, fields: Vec<Field>| Block::Struct(Struct { id, name: name.into(), fields });
+    let u = |sid: u32, id: Id, values: Vec<Value>| Block::Unit(Unit { struct_id: sid, id, values });
+    let mut mode = f(0x37, "assigned_vehicles_mode");
+    mode.ordinals = vec![(0, "none".into()), (1, "truck".into())];
+    let (pv, veh, log) = (Id::Nameless(0x10), Id::Nameless(0x11), Id::Nameless(0x20));
+    let doc = |owned: bool| Document {
+        version: 3,
+        blocks: vec![
+            s(1, "economy", vec![f(0x27, "game_time"), f(0x27, "total_fuel_litres"), f(0x27, "total_fuel_price")]),
+            s(2, "player", vec![f(0x3b, "assigned_vehicles"), f(0x3b, "current_job"), f(0x03, "hq_city"), f(0x3c, "trucks"), mode.clone()]),
+            s(3, "player_vehicles", vec![f(0x3b, "vehicle")]),
+            s(4, "vehicle", vec![f(0x05, "fuel_relative")]),
+            s(5, "bank", vec![f(0x31, "money_account"), f(0x35, "overdraft")]),
+            s(6, "garage", vec![f(0x3b, "profit_log")]),
+            s(7, "profit_log", vec![f(0x3c, "stats_data"), f(0x27, "history_age")]),
+            u(1, Id::Nameless(1), vec![Value::U32(3000), Value::U32(10), Value::U32(40)]),
+            u(2, Id::Nameless(2), vec![Value::Id(pv.clone()), Value::Id(Id::Named(vec![])), Value::Token(tok("reno")), Value::IdArr(if owned { vec![veh.clone()] } else { vec![] }), Value::Ordinal(1)]),
+            u(3, pv.clone(), vec![Value::Id(veh.clone())]),
+            u(4, veh.clone(), vec![Value::F32(0.5f32.to_bits())]),
+            u(5, Id::Nameless(5), vec![Value::I64(100), Value::Bool(0)]),
+            u(6, named("garage.reno"), vec![Value::Id(log.clone())]),
+            u(7, log.clone(), vec![Value::IdArr(vec![]), Value::U32(14)]),
+        ],
+        trailer: vec![],
+    };
+    // A truck the player does not own: the employer pays, nothing changes.
+    let mut quick = GameSave::new(doc(false));
+    let before = quick.doc.to_bytes();
+    assert_eq!(quick.pay_refuel(120.4, 500.5).unwrap(), 0);
+    assert_eq!(quick.doc.to_bytes(), before);
+
+    let mut g = GameSave::new(doc(true));
+    assert_eq!(g.pay_refuel(120.4, 500.5).unwrap(), 501);
+    let (econ, bank, l) = (g.first("economy").unwrap(), g.first("bank").unwrap(), g.first("profit_log").unwrap());
+    assert_eq!(g.get(bank, "money_account").unwrap(), &Value::I64(-401));
+    assert_eq!(g.get(bank, "overdraft").unwrap(), &Value::Bool(1));
+    assert_eq!(g.get(econ, "total_fuel_litres").unwrap(), &Value::U32(130));
+    assert_eq!(g.get(econ, "total_fuel_price").unwrap(), &Value::U32(541));
+    let e = g.block_of(&g.ids(l, "stats_data").unwrap()[0]).unwrap();
+    assert_eq!((g.int(e, "fuel").unwrap(), g.int(e, "revenue").unwrap(), g.int(e, "distance").unwrap(), g.int(e, "timestamp_day").unwrap()), (501, 0, 0, 2));
+    assert_eq!(Document::parse(&g.doc.to_bytes()).unwrap().to_bytes(), g.doc.to_bytes());
+}

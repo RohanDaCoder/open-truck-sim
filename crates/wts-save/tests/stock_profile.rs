@@ -90,7 +90,7 @@ fn profit_entry_goes_to_the_hq_garage_and_driver() {
     let mut g: GameSave = Profile::open(std::path::Path::new(&dir)).unwrap().load_game("autosave").unwrap();
     let before = profit_logs(&g);
     let day = g.game_time().unwrap() / 1440;
-    let e = ProfitEntry { revenue: 877, distance: 345, on_job: true, cargo_count: 12 };
+    let e = ProfitEntry { revenue: 877, fuel: 0, distance: 345, on_job: true, cargo_count: 12 };
     assert_eq!(g.add_profit_entry(e).unwrap(), 2, "quick-job truck: driver and HQ garage only");
     let g = GameSave::new(wts_save::bsii::Document::parse(&g.doc.to_bytes()).unwrap());
     let after = profit_logs(&g);
