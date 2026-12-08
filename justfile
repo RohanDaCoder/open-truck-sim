@@ -17,7 +17,7 @@ land branch msg:
 # Repo rules as code (crates/wts-lint): clean room, Rust only, user paths, parser sources, root-instruction budget.
 # Part of the land-self gate (no queue: one small std-only crate, seconds). Prints `path:line: [rule] message` per violation.
 lint:
-    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --release -p wts-lint --bin wts-lint
+    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/coord}" cargo run -q --profile land -p wts-lint --bin wts-lint
 
 # Fail the scripted benchmark if a guarded play frame or fixed simulation tick calls the global allocator.
 alloc-check:
@@ -87,29 +87,71 @@ land-self msg:
     M=A:/dev/world-truck-sim
     b=$(git branch --show-current)
     test -n "$b" && test "$b" != main || { echo "run from a worker branch"; exit 1; }
+    # One build folder per lane: export CARGO_TARGET_DIR to the folder your own checks use (and build
+    # them with --profile land) so the gate reuses them. Unset, it is the branch's folder.
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-A:/dev/wts-targets/${b//\//-}}"
+    test -d "$CARGO_TARGET_DIR/land" || echo "WARNING: $CARGO_TARGET_DIR has no land build yet, so this gate builds cold (often over 600 s, retried). Export CARGO_TARGET_DIR to the folder your checks use and build them with --profile land."
     test -z "$(git status --porcelain --untracked-files=no)" || { echo "commit your work first"; exit 1; }
     git merge-base --is-ancestor main HEAD || { echo "merge main into $b first"; exit 1; }
+    # Scope: the crates the branch changes, every crate that depends on them, and always wts-app (the
+    # job simulation runs in it). A change outside any crate that can reach the build (root Cargo.toml,
+    # Cargo.lock, .cargo, tools) checks the whole workspace; docs, markdown, the justfile and run/ do not.
+    land_scope() {
+        local meta files f full=0 set next p deps d
+        meta=$(cargo metadata --no-deps --format-version 1 --offline | jq -r '.workspace_root as $r | .packages[] | "\(.name) \(.manifest_path | ltrimstr($r) | gsub("\\\\"; "/") | ltrimstr("/") | rtrimstr("/Cargo.toml")) \([.dependencies[] | select(.path != null) | .name] | join(" "))"')
+        files=$(git diff --name-only "$(git merge-base main HEAD)" HEAD)
+        set=" wts-app "
+        for f in $files; do
+            case "$f" in docs/*|*.md|justfile|run/*|.claude/*|.gitignore|LICENSE) continue ;; esac
+            p=$(echo "$meta" | awk -v f="$f" '{ if (index(f, $2 "/") == 1 && length($2) > best) { best = length($2); n = $1 } } END { print n }')
+            if [ -z "$p" ]; then full=1; else case "$set" in *" $p "*) ;; *) set="$set$p " ;; esac; fi
+        done
+        [ $full -eq 1 ] && { echo "--workspace"; return; }
+        while :; do
+            next="$set"
+            while read -r p d deps; do
+                case "$next" in *" $p "*) continue ;; esac
+                for d in $deps; do case "$set" in *" $d "*) next="$next$p "; break ;; esac; done
+            done <<< "$meta"
+            [ "$next" = "$set" ] && break; set="$next"
+        done
+        for p in $set; do printf -- '-p %s ' "$p"; done
+    }
+    scope=$(land_scope); echo "gate scope: $scope"
     # spira-tool caps a job at 600 s; a cold branch build can need more, and each try keeps what it built.
-    land_build() { for try in 1 2 3; do rc=0; GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n "$1" -t 580 -- cargo test --release --workspace --all-targets --no-run || rc=$?; [ $rc -eq 0 ] && return 0; [ $rc -eq 124 ] || return $rc; echo "$1 hit the time cap (try $try of 3): building on from where it stopped"; done; return 124; }
+    land_build() { for try in 1 2 3; do rc=0; GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n "$1" -t 580 -- cargo test --profile land $scope --all-targets --no-run || rc=$?; [ $rc -eq 0 ] && return 0; [ $rc -eq 124 ] || return $rc; echo "$1 hit the time cap (try $try of 3): building on from where it stopped"; done; return 124; }
     land_build land-check
     gate_mark cargo-check
     just lint
     gate_mark lint
-    cargo run -q --release -p wts-lint --bin bvcheck
+    cargo run -q --profile land -p wts-lint --bin bvcheck
     gate_mark bvcheck
-    simout=$(OTS_SIM_JOBS="45:34,3:1" OTS_JOB_MPH=55 OTS_SIM_SECONDS=900 OTS_SIM_CACHE="$CARGO_TARGET_DIR/land-sim-cache" GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-sim -t 580 -- cargo test --release -p wts-app sim_jobs_env -- --ignored --nocapture 2>&1 | grep -E "##### job|^error" || true); echo "$simout"
-    gate_mark job-simulation
-    echo "$simout" | grep -q "job 45 seed 34: Ok(Delivered)" || { echo "job simulation did not deliver (job 45 seed 34, no window): fix it or tell the coordinator"; exit 1; }
+    # One queue job per delivery, so each gets its own 580 s; a job killed at the cap is retried once and
+    # reported as a timeout, never as "did not deliver".
+    land_sim() {
+        local job=$1 seed=$2 try rc out
+        for try in 1 2; do
+            rc=0
+            out=$(OTS_SIM_JOBS="$job:$seed" OTS_JOB_MPH=55 OTS_SIM_SECONDS=900 OTS_SIM_CACHE="$CARGO_TARGET_DIR/land-sim-cache" GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n "land-sim-$job" -t 580 -- cargo test --profile land -p wts-app sim_jobs_env -- --ignored --nocapture 2>&1) || rc=$?
+            echo "$out" | grep -E "##### job|^error|exceeded" || true
+            echo "$out" | grep -q "job $job seed $seed: Ok(Delivered)" && return 0
+            [ $rc -eq 124 ] || { echo "job simulation did not deliver (job $job seed $seed, no window): fix it or tell the coordinator"; return 1; }
+            echo "job simulation TIMED OUT at the 580 s cap (job $job seed $seed, try $try of 2): not a failed delivery"
+        done
+        echo "job simulation timed out twice (job $job seed $seed): the queue is overloaded; run just land-self again or tell the coordinator"; return 1
+    }
+    # OTS_SIM_JOBS overrides the job:seed list when an offer list changes (index = position in the seed's offers).
     # 3:1 backs in at Coastline Mining (-98037, 9790) at about 540 s; before bd71ba8 it gave up there at 55 and 65 mph.
-    echo "$simout" | grep -q "job 3 seed 1: Ok(Delivered)" || { echo "job simulation did not deliver (job 3 seed 1, no window): fix it or tell the coordinator"; exit 1; }
+    gate_jobs="${OTS_SIM_JOBS:-45:34,3:1}"; echo "gate jobs: $gate_jobs"
+    for js in ${gate_jobs//,/ }; do land_sim "${js%%:*}" "${js##*:}" || exit 1; done
+    gate_mark job-simulation
     until mkdir "$M/run/land.lock" 2>/dev/null; do test -f "$M/run/land.lock" && { echo "run/land.lock is a file, not the lock directory: tell the coordinator"; exit 1; }; sleep 10; done
     trap 'rmdir "$M/run/land.lock"' EXIT
     if ! git merge-base --is-ancestor main HEAD; then
         echo "main moved while you checked: merging it under the lock and re-running cargo check only"
         git merge --no-edit main || { git merge --abort; echo "main conflicts with $b: merge main yourself and run just land-self again"; exit 1; }
         land_build land-recheck
-        cargo run -q --release -p wts-lint --bin bvcheck
+        cargo run -q --profile land -p wts-lint --bin bvcheck
     fi
     if git log --format='%an %ae %cn %ce' main..HEAD | grep -Ev '^finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com finalpantasy ([0-9]+\+)?finalpantasy@users.noreply.github.com$'; then echo "identity scan failed"; exit 1; fi
     if git diff main...HEAD | grep '^+' | grep -nEf "$M/.git/info/pii-patterns"; then echo "identity scan failed"; exit 1; fi
@@ -118,17 +160,24 @@ land-self msg:
     git -C "$M" log --oneline -1
     trap - EXIT; rmdir "$M/run/land.lock"
     h=$(git -C "$M" log -1 --format=%h)
-    GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-build -t 580 -- cargo build --release -p wts-app --color never 2>&1 | grep -E "^error|Finished|failed" || true
+    # Copy to the desktop build only when this build succeeded; a failed or timed-out build must not be stamped.
+    if bout=$(GLSLC=${GLSLC:-A:/dev/toolchains/VulkanSDK/1.4.363.1/Bin/glslc.exe} spira-tool heavy --cpu -n land-build -t 580 -- cargo build --profile land -p wts-app --color never 2>&1); then
+        echo "$bout" | grep -E "Finished" || true
+        cp "$CARGO_TARGET_DIR/land/ots.exe" A:/dev/ots-play/ots.exe.new && mv -f A:/dev/ots-play/ots.exe.new A:/dev/ots-play/ots.exe && git -C "$M" log -1 --format='%h %s' > A:/dev/ots-play/build.txt || echo "desktop build in use, not refreshed"
+    else
+        echo "$bout" | grep -E "^error|failed|exceeded" | head -5 || true
+        echo "desktop build failed: A:/dev/ots-play not refreshed (your landing stays)"
+    fi
     gate_mark desktop-build
-    cp "$CARGO_TARGET_DIR/release/ots.exe" A:/dev/ots-play/ots.exe.new && mv -f A:/dev/ots-play/ots.exe.new A:/dev/ots-play/ots.exe && git -C "$M" log -1 --format='%h %s' > A:/dev/ots-play/build.txt || echo "desktop build in use, not refreshed"
     # Main watch: the window drive check no longer gates a landing; the first lander after 30 minutes runs it on what it just landed.
     echo "GATE TOTAL before main watch: $((SECONDS - gate_start)) s"
     last=$(cat "$M/run/main-watch.stamp" 2>/dev/null || echo 0); now=$(date +%s)
     if [ $((now - last)) -ge 1800 ]; then
         echo "$now" > "$M/run/main-watch.stamp"
         echo "main watch is due: running the window drive check on $h"
-        out=$(just drive-check "--vsync" 2>&1 | tail -3); echo "$out"
-        echo "$out" | grep -q "PLAY PASS" || { out=$(just drive-check "--vsync" 2>&1 | tail -3); echo "$out"; }
+        # || true: under pipefail a failing drive-check would end land-self here and skip the FAIL report below.
+        out=$(just drive-check "--vsync" 2>&1 | tail -3) || true; echo "$out"
+        echo "$out" | grep -q "PLAY PASS" || { out=$(just drive-check "--vsync" 2>&1 | tail -3) || true; echo "$out"; }
         if echo "$out" | grep -q "PLAY PASS" && echo "$out" | grep -q "models not in the store 0, textures not in the store 0, materials not in the store 0"; then
             echo "$(date '+%F %H:%M') PASS $h" >> "$M/run/main-watch.log"
         else
