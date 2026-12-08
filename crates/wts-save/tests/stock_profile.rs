@@ -214,7 +214,7 @@ fn cargo_market_take_adds_only_the_job() {
     let load = cargo_load_minutes(20, 30.0);
     assert_eq!(load, 10, "12.4: 20 units x 30 s");
     let spot = Placement { pos: [10.0, 1.0, -20.0], rot: [1.0, 0.0, 0.0, 0.0] };
-    let t = CargoTake { company: company.clone(), seed_index: 0, new_seed: now + 900, now, cargo: "cargo.ins_panel".into(), target: company.clone(), units_count: 20, fill_ratio: 1.0, planned_distance_km: 120, urgency: 1, ferry_time: 0, ferry_price: 0, time_lower_limit: now + 200 + load, time_upper_limit: now + 600 + load, cargo_model_index: before[0] as u32, is_articulated: true, last_reported_fuel: 300.0, source_placement: spot, targets: [Some(spot), None, None] };
+    let t = CargoTake { company: company.clone(), seed_index: 0, new_seed: now + 900, now, cargo: "cargo.ins_panel".into(), target: company.clone(), units_count: 20, fill_ratio: 1.0, planned_distance_km: 120, urgency: 1, ferry_time: 0, ferry_price: 0, time_lower_limit: now + 200 + load, time_upper_limit: now + 600 + load, cargo_model_index: before[0] as u32, is_articulated: true, last_reported_fuel: 300.0, source_placement: spot, targets: [Some(spot), None, None], reserved_slot: None };
     let job = g.take_cargo_market(&t).unwrap();
     assert_eq!((g.all("vehicle").len(), g.all("trailer").len(), g.all("player_job").len()), (vehicles, trailers, jobs + 1));
     assert_eq!(g.all("vehicle_cargo_accessory").len(), 0, "step 13: no visible cargo until the pickup");
