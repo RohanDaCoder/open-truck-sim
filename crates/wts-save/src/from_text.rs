@@ -332,3 +332,15 @@ fn type_code(v: &Value) -> u32 {
 pub(crate) fn scalar_value(s: &str) -> Value {
     scalar(s, None)
 }
+
+/// A value typed from its text the way [`to_document`] types it: `items` of an array (`arr`) or the
+/// single value. For a new unit in a text save whose first unit of that kind fixed another type
+/// (an empty array reads as `0`, a u32).
+pub(crate) fn text_value(field: &str, items: &[String], arr: bool) -> Value {
+    let h = hint(field);
+    if arr {
+        array(items, h)
+    } else {
+        scalar(items.first().map_or("", String::as_str), h)
+    }
+}

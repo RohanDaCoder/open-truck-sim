@@ -716,7 +716,7 @@ mod tests {
         let Ok(dir) = std::env::var("OTS_TEST_QJ1") else { return };
         let Ok(vfs) = Vfs::open(std::path::Path::new(GAME)) else { return };
         let p = Profile::open(std::path::Path::new(&dir)).unwrap();
-        let (g, after) = (p.load_game("autosave_job_1").unwrap(), p.load_game("autosave").unwrap());
+        let (mut g, after) = (p.load_game("autosave_job_1").unwrap(), p.load_game("autosave").unwrap());
         let all = read_units(&wts_save::text::to_text(&after.doc)).unwrap();
         let unit = |n: &str| all.iter().find(|u| u.name == n).unwrap().clone();
         let pj = all.iter().find(|u| u.kind == "player_job").expect("stock player_job");
@@ -767,6 +767,11 @@ mod tests {
             }).collect()
         };
         assert_eq!(rgb(ours_paint), rgb(&stock_paint), "11.3 A paint");
+        // In the save, every paint part reads as stock's: flake and flip never zero.
+        g.take_job(&take).unwrap();
+        let saved = read_units(&wts_save::text::to_text(&g.doc)).unwrap();
+        let zero = saved.iter().filter(|u| u.kind == "vehicle_paint_job_accessory").filter(|u| field(u, "flake_color") == Some("(0, 0, 0)") || field(u, "flip_color") == Some("(0, 0, 0)")).count();
+        assert_eq!(zero, 0, "paint parts with no flake or flip colour");
     }
 
     /// 12.2 on p1's `autosave_job` (no job): a Freight Market take adds the job and the

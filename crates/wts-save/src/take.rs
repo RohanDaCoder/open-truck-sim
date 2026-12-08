@@ -902,10 +902,26 @@ impl GameSave {
                     if f.name == "paint_color" && f.ty == 0x09 {
                         return Ok(Value::V3([1f32.to_bits(); 3]));
                     }
+                    // A paint job the def leaves them out of: flake (0, 1, 0), flip (1, 0, 0) (570 of
+                    // 571 paint parts in p1, p2 and qj1, 2026-12-08; the one other came from its def).
+                    if u.kind == "vehicle_paint_job_accessory" && (f.name == "flake_color" || f.name == "flip_color") {
+                        let flake = f.name == "flake_color";
+                        match f.ty {
+                            // A text save types integer-looking vectors as V3i.
+                            0x11 => return Ok(Value::V3i(if flake { [0, 1, 0] } else { [1, 0, 0] })),
+                            0x09 => {
+                                let (one, zero) = (1f32.to_bits(), 0f32.to_bits());
+                                return Ok(Value::V3(if flake { [zero, one, zero] } else { [one, zero, zero] }));
+                            }
+                            _ => {}
+                        }
+                    }
                     return Ok(default_value(f.ty, &f.ordinals, &place));
                 };
                 let items: Vec<String> = items.iter().map(local).collect();
-                value_as(&items, *arr, f.ty, &f.ordinals, &place).ok_or_else(|| Error::Take(format!("{} {}: {:?} does not read as type {:#x}", u.kind, f.name, items, f.ty)))
+                value_as(&items, *arr, f.ty, &f.ordinals, &place)
+                    .or_else(|| self.text.then(|| crate::from_text::text_value(&f.name, &items, *arr)))
+                    .ok_or_else(|| Error::Take(format!("{} {}: {:?} does not read as type {:#x}", u.kind, f.name, items, f.ty)))
             })
             .collect::<Result<Vec<_>, Error>>()?;
         Ok(Unit { struct_id: sid, id, values })
