@@ -83,6 +83,9 @@ pub struct TrailerOpt {
     pub countries: Vec<String>,
     /// The trailer type a node's type nibble is matched against; 0 when not known (see [`accepts`]).
     pub kind: u8,
+    /// The trailer definition lists more than one `mass_ratio[]` entry (doubles, triples, B-trains):
+    /// the first job's 1,000,000 m penalty (first-job.md P3.1).
+    pub multi: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -663,9 +666,9 @@ impl Market {
 
 /// The first job of a new career (`first-job.md` 2.2): of the live offers of the companies in
 /// `hq_city`, the one whose destination company stands nearest in a straight line
-/// (`first_job_preferred_radius` 0), a source named `trs_whs` scored 1,000,000 m further; ties go
+/// (`first_job_preferred_radius` 0), an offer on a multi-trailer definition or from a source named
+/// `trs_whs` scored 1,000,000 m further (P3.1); ties go
 /// to the earlier company and slot. `None`: stock logs "Error generating first job!" and quits.
-/// The spec's second penalty (an offer class not yet resolved) is not applied.
 pub fn first_job(world: &World, market: &Market, hq_city: &str) -> Option<(usize, usize)> {
     let mut best: Option<(f64, usize, usize)> = None;
     for (c, co) in world.companies.iter().enumerate() {
@@ -680,7 +683,8 @@ pub fn first_job(world: &World, market: &Market, hq_city: &str) -> Option<(usize
             }
             let (a, b) = (co.position, to.position);
             let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
-            let score = d + if co.token == "trs_whs" { 1_000_000.0 } else { 0.0 };
+            let multi = world.cargoes[o.cargo].trailers.get(o.trailer).is_some_and(|t| t.multi);
+            let score = d + if multi || co.token == "trs_whs" { 1_000_000.0 } else { 0.0 };
             if best.is_none_or(|b| score < b.0) {
                 best = Some((score, c, s));
             }
@@ -747,7 +751,7 @@ mod tests {
     }
 
     fn cargo(token: &str) -> CargoIn {
-        CargoIn { token: token.into(), weight: 1.0, heavy: false, valuable: false, fragility: 0.3, adr_class: 0, min_km: 0, max_km: 0, trailers: vec![TrailerOpt { def: 0, length: 16.0, countries: Vec::new(), kind: 0 }] }
+        CargoIn { token: token.into(), weight: 1.0, heavy: false, valuable: false, fragility: 0.3, adr_class: 0, min_km: 0, max_km: 0, trailers: vec![TrailerOpt { def: 0, length: 16.0, countries: Vec::new(), kind: 0, multi: false }] }
     }
 
     /// 40 companies on a line 30 km apart; each ships and takes every cargo.
@@ -861,6 +865,30 @@ mod tests {
     }
 
     #[test]
+    fn first_job_passes_over_multi_trailer_offers() {
+        let mut cargoes: Vec<CargoIn> = (0..5).map(|i| cargo(&format!("k{i}"))).collect();
+        let mut cos = world(&cargoes);
+        for (i, c) in cos.iter_mut().enumerate() {
+            c.position = [i as f64 * 1000.0, 0.0, 0.0];
+            c.city = if i < 4 { "hq".into() } else { format!("t{i}") };
+        }
+        let pick = {
+            let w = World { companies: &cos, cargoes: &cargoes, trucks: Trucks::default(), units: &Ten, rules: Rules::default(), skills: Skills::default() };
+            let mut m = Market::new(&w, 5, 600);
+            m.start(&w);
+            let (c, s) = first_job(&w, &m, "hq").unwrap();
+            m.slots[c][s].offer.as_ref().unwrap().cargo
+        };
+        cargoes[pick].trailers[0].multi = true;
+        let w = World { companies: &cos, cargoes: &cargoes, trucks: Trucks::default(), units: &Ten, rules: Rules::default(), skills: Skills::default() };
+        let mut m = Market::new(&w, 5, 600);
+        m.start(&w);
+        let (c, s) = first_job(&w, &m, "hq").unwrap();
+        let other = m.slots.iter().take(4).flatten().filter_map(|s| s.offer.as_ref()).any(|o| o.cargo != pick);
+        assert!(!other || m.slots[c][s].offer.as_ref().unwrap().cargo != pick);
+    }
+
+    #[test]
     fn truck_lists() {
         let t = Trucks::new(vec!["volvo_vnr_e".into(), "westernstar_49x_s72".into()], vec!["heavy/westernstar_49x_s72".into()], Vec::new());
         assert_eq!(t.long, vec!["westernstar_49x_s72".to_string()]);
@@ -903,7 +931,7 @@ mod tests {
     #[test]
     fn typed_nodes_retry_nineteen_times_and_lengths_hold() {
         // A 20 m trailer never goes in a 15 m slot (code 1); "any" (15) takes it.
-        let t = TrailerOpt { def: 0, length: 20.0, countries: Vec::new(), kind: 0 };
+        let t = TrailerOpt { def: 0, length: 20.0, countries: Vec::new(), kind: 0, multi: false };
         assert!(!length_ok(0x10, t.length));
         assert!(length_ok(0xF0, t.length));
         assert!(length_ok(0x60, t.length));
