@@ -1119,3 +1119,53 @@ fn coll_near_env() {
     }
     jobs.shutdown();
 }
+
+/// `OTS_KM_PAIRS=file`: lines `source city target city km ferry_time` (the offers of a stock save)
+/// against our yard km table (job-offers.md 3.10, `wts_freight::market_km`): how many agree, and the worst.
+#[test]
+#[ignore]
+fn km_pairs_env() -> anyhow::Result<()> {
+    let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let vfs = Arc::new(Vfs::open(Path::new(&game))?);
+    let jobs = Jobs::new(0);
+    let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
+    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
+    let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
+    let t0 = std::time::Instant::now();
+    let table = wts_freight::market_km::load_or_build(&graph, &fsites, &jobs, &nav_path.with_extension("yardkm"))?;
+    println!("yard km table: {} yards in {:.1} s", table.n, t0.elapsed().as_secs_f64());
+    let at: std::collections::HashMap<(&str, &str), usize> = fsites.iter().enumerate().map(|(i, s)| ((s.company.as_str(), s.city.as_str()), i)).collect();
+    let text = std::fs::read_to_string(std::env::var("OTS_KM_PAIRS")?)?;
+    let (mut same, mut one, mut n, mut missing) = (0, 0, 0, 0);
+    let mut worst: Vec<(i64, String)> = Vec::new();
+    let mut ratios: Vec<f64> = Vec::new();
+    for l in text.lines() {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        if f.len() < 6 || f[5] != "0" {
+            continue;
+        }
+        let (Some(&a), Some(&b)) = (at.get(&(f[0], f[1])), at.get(&(f[2], f[3]))) else {
+            missing += 1;
+            continue;
+        };
+        let want: i64 = f[4].parse()?;
+        let Some(ours) = table.get(a, b) else {
+            missing += 1;
+            continue;
+        };
+        n += 1;
+        let d = i64::from(ours) - want;
+        same += usize::from(d == 0);
+        one += usize::from(d.abs() == 1);
+        ratios.push(f64::from(ours) / want as f64);
+        worst.push((d, l.to_string()));
+    }
+    worst.sort_by_key(|w| -w.0.abs());
+    ratios.sort_by(f64::total_cmp);
+    println!("pairs {n} (no yard or no road {missing}): same km {same}, off by one {one}; ours/stock median {:.3}, 10% {:.3}, 90% {:.3}", ratios[n / 2], ratios[n / 10], ratios[n * 9 / 10]);
+    for (d, l) in worst.iter().take(15) {
+        println!("  {d:+} km: {l}");
+    }
+    jobs.shutdown();
+    Ok(())
+}
