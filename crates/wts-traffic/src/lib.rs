@@ -10,6 +10,8 @@
 
 pub mod character;
 pub mod follow;
+pub mod lanes;
+pub mod limits;
 pub mod params;
 pub mod signals;
 pub mod sim;

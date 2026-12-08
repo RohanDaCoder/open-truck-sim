@@ -26,6 +26,20 @@ pub struct VehicleDef {
     pub colors: Vec<[f32; 3]>,
     /// `max_speed`, km/h.
     pub max_speed_kph: f32,
+    /// `vehicle_mass`, kg, when the file sets it.
+    pub mass: Option<f32>,
+    /// `engine_power` (about hp), when the file sets it; most cars leave it to the built-in default.
+    pub engine_power: Option<f32>,
+    /// `deceleration_limit`, m/s2, when the file sets it (else `params::DECELERATION_LIMIT_*`).
+    pub deceleration_limit: Option<f32>,
+    /// `safe_distance`, m: room followers keep behind it.
+    pub safe_distance: f32,
+    /// It lists `trailer_chains[]`: it spawns pulling trailers.
+    pub trailer: bool,
+}
+
+fn num(v: Option<&str>) -> Option<f32> {
+    v.and_then(|s| s.trim().parse::<f32>().ok()).filter(|x| *x > 0.0)
 }
 
 fn clean(v: &str) -> String {
@@ -37,7 +51,7 @@ pub fn load(vfs: &Vfs, storage: &str, truck: bool) -> Vec<VehicleDef> {
     let all = units(vfs, storage);
     let mut out = Vec::new();
     for v in all.iter().filter(|u| u.kind == "traffic_vehicle") {
-        let mut def = VehicleDef { name: v.short_name().to_string(), truck, chassis: String::new(), variant: "default".into(), look: "default".into(), front_wheel: None, rear_wheels: Vec::new(), colors: Vec::new(), max_speed_kph: v.get("max_speed").and_then(|s| s.trim().parse().ok()).unwrap_or(120.0) };
+        let mut def = VehicleDef { name: v.short_name().to_string(), truck, chassis: String::new(), variant: "default".into(), look: "default".into(), front_wheel: None, rear_wheels: Vec::new(), colors: Vec::new(), max_speed_kph: v.get("max_speed").and_then(|s| s.trim().parse().ok()).unwrap_or(120.0), mass: num(v.get("vehicle_mass")), engine_power: num(v.get("engine_power")), deceleration_limit: num(v.get("deceleration_limit")), safe_distance: num(v.get("safe_distance")).unwrap_or(0.0), trailer: v.all("trailer_chains").next().is_some() };
         for c in v.all("color") {
             let f: Vec<f32> = c.trim().trim_start_matches('(').trim_end_matches(')').split(',').filter_map(|x| x.trim().parse().ok()).collect();
             if f.len() == 3 {
