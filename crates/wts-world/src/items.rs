@@ -631,13 +631,16 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                     eprintln!("SIGN {pmd} at {:.0} {:.0}", node_position(node)[0], node_position(node)[2]);
                 }
                 let look = if s.look.0 != 0 { s.look.0 } else { u.get("look_name").map_or(0, wts_formats::token) };
+                // A sign model with `dynamic: true` is a free body, its stand and boards part of it; the sign's flag wins
+                // over the stand's (spec world-content-2 22.4 items 1 and 5).
+                let free = u.get("dynamic").is_some_and(|v| v == "true");
                 out.wants.push(ModelWant {
                     pmd: pmd.to_string(),
                     look,
                     variant: s.variant.0,
                     parts: Vec::new(),
                     tints: Vec::new(),
-                    hide: Vec::new(), free: false,
+                    hide: Vec::new(), free,
                     instance: Instance { position: node_position(node), basis: basis(dquat(node.rotation).as_quat(), Vec3::ONE) },
                 });
                 *out.counts.entry("Sign").or_default() += 1;
@@ -658,7 +661,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                         variant: wts_formats::token(&m.variant),
                         parts: Vec::new(),
                         tints: Vec::new(),
-                        hide: Vec::new(), free: false,
+                        hide: Vec::new(), free,
                         instance: Instance { position: at.to_array(), basis: basis(rot * m.rotation, Vec3::ONE) },
                     });
                 }
