@@ -700,6 +700,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
                 parts: Vec::new(),
                 tints: Vec::new(),
                 hide,
+                free: false,
                 instance: Instance { position: pos.to_array(), basis: basis(q.as_quat(), Vec3::ONE) },
             });
             out.corners += 1;

@@ -76,7 +76,7 @@ since the job test waits for its workers (lockstep). Elegrid 38:2 delivers, and 
 before it turns round (`docs/jobs.md`, "Pick-ups at load points"). The vehicle-body sweep before the trailer is
 made (spec L5) runs at every take; it hits nothing in the 14 rows. Row 9:1 (job 9, seed 1) is checked too, and it
 now delivers: the rig backs through the 4 m gap between American Lines' logo sign and a construction light on a
-line 1 m right of the axis (`docs/jobs.md`, "9:1 at American Lines"). `just land-self` runs 3:1 as well as 45:34.
+line 1 m right of the axis (`docs/jobs.md`, "9:1 at American Lines"). `just land-self` runs 3:1 as well as 17:34 (Chemso to Starbridge, 6 km; 45:34 moved out, see Known failures).
 3:3 delivers at 55 mph (0.50 m beside, 0.53 m along, 1.5 degrees). Angel City Airport leaves 39 m of axis before
 two parked cars, so the rig straightens on a line 40 degrees off the axis and curves onto it 18 m out (the
 short-lot back-in, `docs/jobs.md`, "Job 3, seeds 1 to 6"). It also delivers at 40, 50, 60 and 65 mph, but not at
@@ -107,7 +107,7 @@ With the same search at the delivery place (2026-12-07): 17 of 20 deliver; 35:3 
 ### Known back-leg failures (owner call, 2026-12-07)
 
 17 of 20 is enough for this round. Three rows are known failures in their Back leg: expected, not gate failures.
-`just land-self` keeps running 45:34 and 3:1, which deliver.
+`just land-self` runs 17:34 and 3:1, which deliver.
 
 | Row | Place | Where the rig stops | Why |
 |---|---|---|---|
@@ -131,6 +131,27 @@ The same run (20 rows) shows 8 rows stopping in their Road leg, before any yard,
 | 35:3, 3:3, 3:4, 3:6 | -100042.1, 19.4, 16338.7 |
 
 At 64ba68c, before that merge, 12:2 delivers.
+
+### Road-leg stalls fixed (2026-12-08)
+
+`just bisect-job 64ba68c main 12 2 1500` names 1ee6a72 (road-side model offset counted from the road edge), merged
+in 927e627. At all three positions the truck hits the first delineator post of a Road item. Our placeholder puts that
+post at s = 0, and with the lateral now counted from the road edge it stands on a merging carriageway's lane. The
+post units set `dynamic: true` with a mass, which stock treats as a free body the truck knocks aside
+(world-content-2.md 12.2 and 22.3). Such posts are now drawn but get no fixed collision shape
+(`SectorPackage::free`). Where along the item the first post stands is still open (run/lanes/re-questions.md).
+
+With that fix and coll floors as wheel ground (item-collision-and-curves.md 10), 16 of the 19 matrix rows deliver.
+12:2, 26:2, 25:3, 34:3 and 3:3 deliver again, and 3:4 and 3:6 are back to their known Back-leg failure at
+-102026.9, 17616.7. 35:3 stops in its Road leg at -102415.1, 14.5, 15655.5:
+
+| Row | Where | What happens |
+|---|---|---|
+| 35:3 | -102415.1, 14.5, 15655.5 | at -102350, 15696 the drive ground steps up 0.55 m along a diagonal strip (bridge split `or_bridge_split_0-3_exit`). The truck jumps 1 m at 45 mph, holds steer -0.06 after landing and runs into a pole 10.7 m tall, 7.3 m off its lane. |
+
+The step is in the plain drive ground. The coll floors only make one wheel track meet it about 1 m sooner. The build
+before this change makes the same 1 m jump and the same steer and passes the pole about 1.8 m further away
+(run/yards/mx/g-base35.txt). The step in the drive ground is the defect to fix; the pole is a fixed solid.
 
 ## Routes end at the yard's gate (2026-12-07)
 
@@ -382,3 +403,6 @@ script does. The yard rows are the script's own backing; a hand driver backs in 
 | 3 | 50 | sg_whs | ent_whs (wichita_fall) | dropdeck | 99.3 | not run (20 km or more) |
 | 3 | 51 | sg_whs | elm_whs (austin) | box | 120.4 | not run (20 km or more) |
 | 3 | 52 | sg_whs | ent_whs (harrison) | box | 125.1 | not run (20 km or more) |
+
+## Known failures (2026-12-08, jobmenu)
+- 45:34 (SellGoods to Bitumen, Barstow): stops at -96618.2, 11819.4, ends Driving. Cause: PAVEMENT ENDS sign pole at -96615.8, 11822.8 is solid here; stock's is a dynamic Sign body (world-content-2.md 22.3, mass 50/100). Out of the land-self gate until Sign items are dynamic.

@@ -533,7 +533,7 @@ impl Placer<'_> {
 
     /// A vehicle or trailer: its chassis, and a wheel model at each wheel locator.
     fn vehicle(&mut self, v: &Vehicle, m: &ModelHooks, position: DVec3, rot: Mat3, tints: Vec<(String, [u8; 3])>) {
-        self.out.wants.push(ModelWant { hide: Vec::new(), pmd: v.chassis.clone(), look: wts_formats::token(&v.look), variant: wts_formats::token(&v.variant), parts: Vec::new(), tints, instance: Instance { position: position.to_array(), basis: rot.to_cols_array_2d() } });
+        self.out.wants.push(ModelWant { hide: Vec::new(), free: false, pmd: v.chassis.clone(), look: wts_formats::token(&v.look), variant: wts_formats::token(&v.variant), parts: Vec::new(), tints, instance: Instance { position: position.to_array(), basis: rot.to_cols_array_2d() } });
         if std::env::var_os("WTS_CONTENT_NOWHEELS").is_some() {
             return;
         }
@@ -548,7 +548,7 @@ impl Placer<'_> {
                 variant: wts_formats::token(if at.x < 0.0 { "left" } else { "right" }),
                 parts: Vec::new(),
                 tints: Vec::new(),
-                hide: Vec::new(),
+                hide: Vec::new(), free: false,
                 instance: Instance { position: (position + (rot * *at).as_dvec3()).to_array(), basis: (rot * Mat3::from_quat(*turn)).to_cols_array_2d() },
             });
         }
@@ -560,7 +560,7 @@ impl Placer<'_> {
         match self.reg.hooks.get(hook) {
             Some(Hook::Model { model, looks }) => {
                 let look = if looks.is_empty() { "default".to_string() } else { looks[(chance(p, 1) * looks.len() as f32) as usize % looks.len()].clone() };
-                self.out.wants.push(ModelWant { hide: Vec::new(), pmd: model.clone(), look: wts_formats::token(&look), variant: wts_formats::token("default"), parts: Vec::new(), tints: Vec::new(), instance: Instance { position: p, basis: rot.to_cols_array_2d() } });
+                self.out.wants.push(ModelWant { hide: Vec::new(), free: false, pmd: model.clone(), look: wts_formats::token(&look), variant: wts_formats::token("default"), parts: Vec::new(), tints: Vec::new(), instance: Instance { position: p, basis: rot.to_cols_array_2d() } });
                 self.count("hookup model placed");
             }
             Some(Hook::Parked { allowed, conditions }) => {
@@ -638,7 +638,7 @@ impl Placer<'_> {
                             variant: s.variant,
                             parts: s.parts.clone(),
                             tints: Vec::new(),
-                            hide: Vec::new(),
+                            hide: Vec::new(), free: false,
                             instance: Instance { position: (position + (rot * s.at).as_dvec3()).to_array(), basis: (rot * s.basis).to_cols_array_2d() },
                         });
                     }
@@ -656,7 +656,7 @@ impl Placer<'_> {
                     return self.count(format!("mover hookup: no body for {group}"));
                 };
                 let variant = variant.map_or_else(|| wts_formats::token("default"), wts_formats::token);
-                self.out.wants.push(ModelWant { hide: Vec::new(), pmd, look: wts_formats::token("default"), variant, parts: Vec::new(), tints: Vec::new(), instance: Instance { position: p, basis: rot.to_cols_array_2d() } });
+                self.out.wants.push(ModelWant { hide: Vec::new(), free: false, pmd, look: wts_formats::token("default"), variant, parts: Vec::new(), tints: Vec::new(), instance: Instance { position: p, basis: rot.to_cols_array_2d() } });
                 self.count("mover hookup person placed");
             }
             Some(Hook::Other(kind)) => self.count(format!("{kind} hookup not built")),
@@ -716,7 +716,7 @@ pub(crate) fn collect(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, region: Region,
                     pl.count("standing mover with no mover_model unit");
                     continue;
                 };
-                pl.out.wants.push(ModelWant { hide: Vec::new(), pmd: pmd.clone(), look: m.look.0, variant, parts: Vec::new(), tints: Vec::new(), instance: Instance { position: p, basis: basis(dquat(node.rotation).as_quat(), Vec3::ONE) } });
+                pl.out.wants.push(ModelWant { hide: Vec::new(), free: false, pmd: pmd.clone(), look: m.look.0, variant, parts: Vec::new(), tints: Vec::new(), instance: Instance { position: p, basis: basis(dquat(node.rotation).as_quat(), Vec3::ONE) } });
                 if std::env::var_os("WTS_CONTENT_DEBUG").is_some() {
                     eprintln!("standing mover {pmd} at {:.1} {:.1} {:.1}", p[0], p[1], p[2]);
                 }
