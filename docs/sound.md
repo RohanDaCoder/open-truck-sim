@@ -215,11 +215,12 @@ is 326 to 352 ms with 100+ late callbacks on the loaded machine (dropouts).
   driver's window (w = -1.478 rad, t = 0.349 rad, times (1 + window opening) x 0.5). `window_out` is -6 dB at 0 and +4
   dB at 1; each side return -7 dB at 0 and -42 dB at 1. No `interior_sound_volume` (0.25) or `interior_sound_pitch`
   (0.8): stock applies neither to the player's truck.
-- Assumed, not in the spec (asked): each return receives the outside sum at 0 dB (the pre-fader send levels).
-  Not played: the side returns' `cabin_rot` pans, the reverbs' wet part, the 3-band EQ's 24 dB/oct crossover shape
+- Each return receives the outside sum at 0 dB: the three pre-fader sends on `outside` have no level property and
+  no automation (`sound-rules` 2.1), so closing a window does not switch a send off. Not played: the side returns' `cabin_rot` pans, the reverbs' wet part, the 3-band EQ's 24 dB/oct crossover shape
   (built as two shelves), FMOD's own filter curves (ours are RBJ), the 0.5 (-6 dB) default of every category bus.
 - Engine: the engine event's `turbo` is no longer driven (stays 0, 1.2). The turbo event's `turbo` follows the spec's
-  fit, target 0.075 + 0.592 x load, time constant 0.7 s rising, 0.6 s falling (1.3).
+  fit, target 0.075 x sqrt(rpm / 600) + 0.586 x max(0, (load - 0.05) / 0.95), time constant 0.7 s rising, 0.6 s falling
+  (1.3): 0.075 at idle, 0.667 held at load 1 and 700 rpm.
 - Park brake set also starts `effects/air_brake` at `air_pressure` 1 (3.3).
 - `interior/noise` (cab rolling noise, 3.3) is wired to start and stop with rolling, but our reader does not decode the
   event's multi instrument (a weight-100 entry it cannot read, its three samples at weight 0), so it is not loaded.
@@ -229,5 +230,5 @@ Checked: wts-audio tests (cab EQ from the W900 numbers: 20 Hz -12.5..-15 dB, 150
 --seconds 45 --sound-wav` with the same keys as drive3: SOUND PASS, 0 clipped. Against drive3 (old 0.25 factor):
 outside idle unchanged (-16.4 dBFS RMS); cab idle -28.4 -> -20.6 dBFS RMS, +8.7 dB below 200 Hz, +4.4 dB around
 700 Hz, -1 dB around 2.5 kHz, -5.5 dB above 6 kHz; horn in the cab +10 dB. Most of the low-end rise is the two side
-returns adding to the central one, so it depends on the unconfirmed 0 dB send level.
+returns adding to the central one (sends confirmed at 0 dB).
 Not checked: nobody listened; no stock cab capture to compare against.
