@@ -53,6 +53,9 @@ pub struct SaveState {
     /// Real seconds played since the stock save was loaded ([`SaveHook`] fills it in for stock writes).
     #[serde(skip)]
     pub real_s: f64,
+    /// Map metres the trailer moved coupled since the stock save was loaded ([`SaveHook`] fills it in).
+    #[serde(skip)]
+    pub trailer_m: f64,
 }
 
 /// A stock save's `player_job`, in the names our freight data uses.
@@ -164,6 +167,8 @@ pub struct SaveHook {
     /// The job was delivered at the last frame (`None` before the first): the delivery autosave fires
     /// once, when this turns true (save-delivery.md 6).
     pub was_delivered: Option<bool>,
+    /// Map metres the trailer moved while coupled (save-delivery.md 8.1: its own odometer).
+    pub trailer_m: f64,
 }
 
 /// Which stock slot a write goes to (menus-and-autosave.md 4): `F6` the `quicksave` slot, leaving
@@ -240,6 +245,7 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: Stock
         real_min: (state.real_s.max(0.0) / 60.0) as u32,
         exp_free_roam: wts_save::game::Driven::EXP_FREE_ROAM,
         free_roam_limit: wts_save::game::Driven::FREE_ROAM_LIMIT,
+        trailer_km: state.trailer_m.max(0.0) * scale / 1000.0,
     };
     game.add_driven(driven).map_err(err)?;
     // A delivered stock job is torn down as stock does (save-delivery.md 1.3): the trailer goes to
@@ -324,14 +330,14 @@ impl SaveHook {
             loaded = Some(load_stock(Path::new(&dir), &slot)?);
             stock = Some((PathBuf::from(dir), slot));
         }
-        Ok(Self { save_path, loaded, stock, drive_s: 0.0, loaded_at: std::time::Instant::now(), was_delivered: None })
+        Ok(Self { save_path, loaded, stock, drive_s: 0.0, loaded_at: std::time::Instant::now(), was_delivered: None, trailer_m: 0.0 })
     }
 
     /// Writes `state` synchronously (used once on exit).
     pub fn save_on_exit(&self, state: &SaveState) {
         finish_quick_saves(); // an F6 write in flight finishes first: two writers must not share a temp file
         if let Some((dir, slot)) = &self.stock {
-            match write_stock(dir, slot, &SaveState { real_s: self.real_s(), ..state.clone() }, StockSlot::Exit) {
+            match write_stock(dir, slot, &SaveState { real_s: self.real_s(), trailer_m: self.trailer_m, ..state.clone() }, StockSlot::Exit) {
                 Ok(p) => println!("save: wrote stock save {}", p.display()),
                 Err(e) => eprintln!("save: stock save failed: {e:#}"),
             }
@@ -376,7 +382,7 @@ impl SaveHook {
 
     /// Writes an autosave (`kind` Drive or Delivery) on a background thread.
     pub fn spawn_autosave(&self, mut state: SaveState, kind: StockSlot) {
-        state.real_s = self.real_s();
+        (state.real_s, state.trailer_m) = (self.real_s(), self.trailer_m);
         let Some((dir, slot)) = self.stock.clone() else { return };
         queue_write("play-autosave", move || match write_stock(&dir, &slot, &state, kind) {
             Ok(p) => println!("save: autosaved stock {}", p.display()),
@@ -386,7 +392,7 @@ impl SaveHook {
 
     /// Spawns a background thread for `F6` quick-save so the frame loop never blocks.
     pub fn spawn_quick_save(&self, mut state: SaveState) {
-        state.real_s = self.real_s();
+        (state.real_s, state.trailer_m) = (self.real_s(), self.trailer_m);
         if let Some((dir, slot)) = self.stock.clone() {
             let st = state.clone();
             queue_write("play-save-stock", move || match write_stock(&dir, &slot, &st, StockSlot::Quick) {
@@ -483,6 +489,7 @@ pub fn snapshot(
         destination,
         stock_job: None,
         real_s: 0.0,
+        trailer_m: 0.0,
     }
 }
 
@@ -551,6 +558,7 @@ pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
             planned_km: j.planned_km,
         }),
         real_s: 0.0,
+        trailer_m: 0.0,
     })
 }
 
@@ -605,7 +613,7 @@ mod tests {
 
     #[test]
     fn drive_timer_fires_every_300_s_on_stock_profiles_only() {
-        let mut h = SaveHook { save_path: None, loaded: None, stock: None, drive_s: 0.0, loaded_at: std::time::Instant::now(), was_delivered: None };
+        let mut h = SaveHook { save_path: None, loaded: None, stock: None, drive_s: 0.0, loaded_at: std::time::Instant::now(), was_delivered: None, trailer_m: 0.0 };
         assert!(!(0..20_000).any(|_| h.drive_timer(1.0 / 60.0)));
         h.stock = Some((PathBuf::from("p"), "autosave".into()));
         let fired: Vec<usize> = (1..=40_000).filter(|_| h.drive_timer(1.0 / 60.0)).collect();
@@ -679,7 +687,7 @@ mod tests {
 
     #[test]
     fn delivery_autosave_fires_once_on_the_turn() {
-        let mut h = SaveHook { save_path: None, loaded: None, stock: Some((PathBuf::from("p"), "autosave".into())), drive_s: 0.0, loaded_at: std::time::Instant::now(), was_delivered: None };
+        let mut h = SaveHook { save_path: None, loaded: None, stock: Some((PathBuf::from("p"), "autosave".into())), drive_s: 0.0, loaded_at: std::time::Instant::now(), was_delivered: None, trailer_m: 0.0 };
         // A save loaded with its job already delivered does not autosave again.
         assert!(!h.delivery_due(true));
         assert!(!h.delivery_due(false));
