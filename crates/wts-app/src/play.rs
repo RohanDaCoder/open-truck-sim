@@ -623,6 +623,13 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => self.quit = true,
             WindowEvent::Resized(_) => self.resized = true,
             WindowEvent::KeyboardInput { event, .. } => {
+                // intro boxes hook (intro_hook.rs): Enter and Escape belong to the boxes, the driving keys wait
+                if let PhysicalKey::Code(k) = event.physical_key && crate::intro_hook::active() {
+                    if event.state == ElementState::Pressed && !event.repeat {
+                        crate::intro_hook::key(k);
+                    }
+                    return;
+                }
                 // job menu hook: the list's keys (the arrows are throttle, brake and steering) do not reach the driving input
                 if !matches!(event.physical_key, PhysicalKey::Code(k) if event.state == ElementState::Pressed && job_menu::takes(k)) {
                     self.mapper.key_event(&event);
@@ -638,6 +645,7 @@ impl ApplicationHandler for App {
                 }
             }
             e => {
+                crate::intro_hook::event(&e); // intro boxes hook: the mouse on the button
                 crate::controls::pointer_event(&e); // controls hook: the mouse on the pause menu
                 crate::hud::window_event(&e) // HUD hook (hud.rs): the mouse on the world map
             }
@@ -960,6 +968,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     // What ran before this function: the operating system loading the program.
     let launch_s = os::seconds_since_process_start();
     let mut phases = start::Phases::new();
+    crate::intro_hook::want(flag(&mut args, "--intro")); // intro boxes hook (intro_hook.rs): the game intro boxes after the load
     let script = flag(&mut args, "--script") | job_menu::Args::scripted(&args); // job menu hook 2 of 9: --menu-script N is a scripted run
     let menu_args = job_menu::Args::take(&mut args)?;
     let route_loop = take(&mut args, "--route-loop"); // test map loop hook: the loop of testmap.json instead of a route to a city
@@ -1957,6 +1966,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             m.draw(o, presenter.extent()); // job menu hook 8 of 9
         }
         if let Some(o) = hud.overlay() {
+            crate::intro_hook::frame(&vfs, o, &mut f.renderer, presenter.extent()); // intro boxes hook (intro_hook.rs)
             if crate::controls::paused() && pause_menu.is_none() {
                 pause_menu = crate::ui::menu_pause::Pause::new(&vfs, o, &mut f.renderer).ok(); // stock pause menu hook (ui/menu_pause.rs)
                 crate::controls::stock_pause(pause_menu.is_some());
