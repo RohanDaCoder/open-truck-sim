@@ -61,6 +61,8 @@ pub struct TrailerDef {
     pub axles: u32,
     /// `length`, metres.
     pub length: f32,
+    /// Entries of `mass_ratio[]`: one per trailer body or dolly, so more than one is a multi-trailer (first-job.md P3.1).
+    pub mass_ratios: u32,
 }
 
 /// One company: its `company_permanent` unit and the cargo files in its folder.
@@ -125,6 +127,7 @@ impl TrailerDef {
                 gross_limit: number(&u, "gross_trailer_weight_limit"),
                 axles: number(&u, "axles") as u32,
                 length: number(&u, "length"),
+                mass_ratios: u.all("mass_ratio").count() as u32,
             })
             .collect()
     }
