@@ -226,6 +226,8 @@ struct Band<'a> {
     section: crate::build::Section<'a>,
     /// Sphere inclusion mode (spec world-content-2 18.4.3): only points inside some sphere are kept.
     inclusion: bool,
+    /// The side's noise level and join rows (spec terrain-noise.md 2, 3): plant height follows the ground mesh.
+    noise: crate::terrain::SideNoise,
 }
 
 /// The nine (min, max) scale pairs, indexed by `scale_type`.
@@ -346,17 +348,36 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
     let origin = DVec3::from(node_position(a));
     let size = band.width as f32;
     let sec = &band.section;
+    // The join and the noise follow the ground's own rule (`build::terrain_strip`, spec terrain-noise.md 2 and 3): over
+    // the first K stored rows the previous profile blends in by smoothstep (column distances linearly), and the noise of
+    // the world position is added to the height of the vertices that take it.
+    let noise = band.noise;
+    let k = if noise.join_rows > 0 { noise.join_rows.min(qy) } else { 0 };
+    let prev_cross: Option<Vec<f32>> = sec.from.and_then(|(p0, _)| p0).map(|p0| p0.vertices(size).into_iter().map(|(d, _)| d).collect()).filter(|v: &Vec<f32>| v.len() == qx + 1);
     let mut grid = Vec::with_capacity((qy + 1) * (qx + 1));
     for r in 0..=qy {
         let t = r as f64 / qy as f64;
         let (p, right, up, _) = crate::build::frame(a, b, t);
         for c in 0..=qx {
-            let d = dist(c);
+            let mut d = dist(c);
             let mut h = crate::terrain::height(sec.profile, sec.coef, d as f32, size);
             if let Some((p0, c0)) = sec.from {
-                h = crate::terrain::height(p0, c0, d as f32, size) * (1.0 - t as f32) + h * t as f32;
+                if k > 0 {
+                    let lin = (r as f32 / k as f32).min(1.0);
+                    if let Some(pc) = &prev_cross {
+                        d = f64::from(pc[c] + (d as f32 - pc[c]) * lin);
+                    }
+                    let prev = crate::terrain::height(p0, c0, d as f32, size);
+                    h = prev + (h - prev) * crate::terrain::join_weight(r, k);
+                } else {
+                    h = crate::terrain::height(p0, c0, d as f32, size) * (1.0 - t as f32) + h * t as f32;
+                }
             }
-            let mut w = p + right * (band.side * (band.base + d)) + up * f64::from(h);
+            let across = p + right * (band.side * (band.base + d));
+            if noise.factor > 0.0 && crate::terrain::noisy(r, c, qy, k, noise.quiet) {
+                h += crate::terrain::noise(across.x, across.z) * noise.factor;
+            }
+            let mut w = across + up * f64::from(h);
             if let Some(o) = crate::terrain::quad_offset(band.quads, r as u16, c as u16) {
                 let moved_to = origin + DVec3::new(f64::from(o[0]), f64::from(o[1]), f64::from(o[2]));
                 if moved_to.distance(w) < crate::sidewalk::MOVED_LIMIT {
@@ -822,6 +843,11 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
         }
         for (si, (side, width, bands, quads, profile)) in sides.iter().enumerate() {
             let is_road = matches!(item.data, ItemData::Road(_));
+            let noise = match &item.data {
+                ItemData::Road(_) => crate::terrain::SideNoise::road(item.header.flags, si == 1),
+                ItemData::Terrain(_) => crate::terrain::SideNoise::terrain(item.header.flags, si == 1),
+                _ => crate::terrain::SideNoise::default(),
+            };
             let base = base[si];
             let ground = crate::build::terrain_profile(defs, profile);
             let cols: Vec<f32> = match &ground {
@@ -847,7 +873,7 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
                 let item_flags = if matches!(item.data, ItemData::Terrain(_)) { item.header.flags } else { 0 };
                 let stream = stream_seed(side_index(*side), bi as u32, seed);
                 let first = out.len();
-                place_band(&curve, &Band { veg, models: &set.weighted, unique: &set.unique, dmap, item_flags, side: *side, base, width: *width, seed: stream, quads, cols: &cols, nodes: (a, b), inclusion: inclusion_mode(item.data.type_id(), item.header.flags), section: crate::build::Section { profile: ground.as_ref(), coef, from: previous.as_ref().map(|(p, c)| (p.as_ref(), *c)) } }, &spheres, &area, &mut out, cap);
+                place_band(&curve, &Band { veg, models: &set.weighted, unique: &set.unique, dmap, item_flags, side: *side, base, width: *width, seed: stream, quads, cols: &cols, nodes: (a, b), inclusion: inclusion_mode(item.data.type_id(), item.header.flags), noise, section: crate::build::Section { profile: ground.as_ref(), coef, from: previous.as_ref().map(|(p, c)| (p.as_ref(), *c)) } }, &spheres, &area, &mut out, cap);
                 // `WTS_PROBE_VEG=x,z,radius` prints every band plant near a point with the band it came from.
                 if let Some(at) = probe.as_ref() {
                     for p in out[first..].iter().filter(|p| (p.position[0] - at[0]).hypot(p.position[2] - at[1]) <= at[2]) {
@@ -908,13 +934,18 @@ mod tests {
     }
 
     fn run_full(v: &Vegetation, words: Vec<u32>, qx: u16, spheres: &[([f64; 3], f64, u32)], seed: u32, item_flags: u32, dmap: Option<&DistMap>) -> Vec<Placement> {
+        run_noise(v, words, qx, spheres, seed, item_flags, dmap, crate::terrain::SideNoise::default())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_noise(v: &Vegetation, words: Vec<u32>, qx: u16, spheres: &[([f64; 3], f64, u32)], seed: u32, item_flags: u32, dmap: Option<&DistMap>, noise: crate::terrain::SideNoise) -> Vec<Placement> {
         let curve = Curve::from_nodes(&node(0.0, 0.0), &node(0.0, -100.0));
         let models = vec![Plant { hi: "/a.pmd".into(), sprite: Some("/a_sprite.pmd".into()) }, Plant { hi: "/b.pmd".into(), sprite: None }];
         let quads = QuadInfo { size_x: qx, size_y: 25, quads: words, ..Default::default() };
         let cols: Vec<f32> = (1..=qx).map(|c| f32::from(c) * 10.0).collect();
         let mut out = Vec::new();
         let (a, b) = (node(0.0, 0.0), node(0.0, -100.0));
-        place_band(&curve, &Band { veg: v, models: &models, unique: &models, dmap, item_flags, side: 1.0, base: 0.0, width: f64::from(qx) * 10.0, seed, quads: &quads, cols: &cols, nodes: (&a, &b), inclusion: false, section: crate::build::Section { profile: None, coef: 0.0, from: None } }, spheres, &big(), &mut out, 100_000);
+        place_band(&curve, &Band { veg: v, models: &models, unique: &models, dmap, item_flags, side: 1.0, base: 0.0, width: f64::from(qx) * 10.0, seed, quads: &quads, cols: &cols, nodes: (&a, &b), inclusion: false, noise, section: crate::build::Section { profile: None, coef: 0.0, from: None } }, spheres, &big(), &mut out, 100_000);
         out
     }
 
@@ -953,6 +984,23 @@ mod tests {
         let right = DVec3::new(-tan.z, 0.0, tan.x).normalize();
         let moved = curve_plant_sample(&path, t, 2.0, (0.5, 1.0));
         assert!((moved - got).distance(right * 1.5 + DVec3::Y) < 1e-9);
+    }
+
+    #[test]
+    fn plants_follow_the_noisy_ground_height() {
+        // Flat ground (no profile): without noise every plant stands at 0; with the side's noise the interior vertices move
+        // by noise x factor (spec terrain-noise.md 2), so the plants rise and sink within the table's range.
+        let v = veg(20.0, 0.0, 100.0, 5);
+        let flat = run(&v, vec![0; 25], 3, &[], 1);
+        assert!(flat.iter().all(|p| p.position[1] == 0.0));
+        let noise = crate::terrain::SideNoise { factor: 1.5, join_rows: 0, quiet: false };
+        let bumpy = run_noise(&v, vec![0; 75], 3, &[], 1, 0, None, noise);
+        assert!(bumpy.iter().any(|p| p.position[1].abs() > 0.05));
+        assert!(bumpy.iter().all(|p| p.position[1].abs() <= 1.5 * 0.76 + 1e-6));
+        // Row 0 and the last row, and columns 0 and 1, stay flat: a plant in the first row's cells is bounded by the
+        // noisy vertices of row 1 only.
+        let quiet = crate::terrain::SideNoise { factor: 0.0, ..noise };
+        assert!(run_noise(&v, vec![0; 75], 3, &[], 1, 0, None, quiet).iter().all(|p| p.position[1] == 0.0));
     }
 
     #[test]

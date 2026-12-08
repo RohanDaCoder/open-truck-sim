@@ -369,18 +369,30 @@ fn corner_ground(arc: &[(DVec3, DVec3)], width: f64, size: f64, sec: Section, qu
     // values). Until 2026-12-06 only the first kind was read here, so every per-cell grid
     // drew its first material: yellow dirt where the map paints sand with scrub.
     let nrm = grid_normals(&pts, along, across, quads, along == qy);
-    let cells = if along == qy { crate::terrain::grid_cells(quads) } else { Vec::new() };
+    paint_cells(&pts, &nrm, along, across, quads, along == qy, mats, first, out);
+}
+
+/// Lays the cells of a prefab ground grid into `out`, each with its stored quad word's material key and corner
+/// colours (`terrain::drawn_cell_paint`; prefab ground always reads the corner flags per corner, spec format-unknowns
+/// answers 2026-12-07 (a)). Without a stored grid every cell is `first`, untinted.
+#[allow(clippy::too_many_arguments)]
+fn paint_cells(pts: &[DVec3], nrm: &[DVec3], along: usize, across: usize, quads: &QuadInfo, stored: bool, mats: &[String], first: &str, out: &mut Built) {
+    let (qx, qy) = (usize::from(quads.size_x), usize::from(quads.size_y));
+    let plain = [[128, 128, 128, 0]; 4];
     for r in 0..along {
         for c in 0..across {
-            let m = cells.get(r * across + c).and_then(|&k| mats.get(k)).unwrap_or(first);
-            let batch = out.batches.entry(m.clone()).or_default();
+            let paint = if stored { crate::terrain::drawn_cell_paint(&quads.quads, qx, qy, along, across, r, c, true, mats, &quads.colors) } else { None };
+            let (key, col) = paint.unwrap_or_else(|| (first.to_string(), plain));
+            let batch = out.batches.entry(key).or_default();
+            batch.col.resize(batch.pos.len(), [128; 4]);
             let base = batch.pos.len() as u32;
             let quad = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| pts[(r + dr) * (across + 1) + c + dc]);
             let qn = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| nrm[(r + dr) * (across + 1) + c + dc]);
-            for (w, n) in quad.into_iter().zip(qn) {
+            for ((w, n), k) in quad.into_iter().zip(qn).zip(col) {
                 batch.pos.push((w - out.anchor).as_vec3().to_array());
                 batch.nrm.push(n.as_vec3().to_array());
                 batch.uv.push(ground_uv(out.anchor, w));
+                batch.col.push(k);
             }
             batch.idx.extend(crate::terrain::quad_indices(quad).map(|i| base + i));
         }
@@ -444,22 +456,7 @@ pub(crate) fn outline_ground(outline: &[(DVec3, DVec3)], size: f64, sec: Section
     }
     let nrm = grid_normals(&pts, along, across, quads, stored);
     // One value per vertex on painted grids, one per cell otherwise.
-    let cells: Vec<usize> = if stored { crate::terrain::grid_cells(quads) } else { Vec::new() };
-    for r in 0..along {
-        for c in 0..across {
-            let m = cells.get(r * across + c).and_then(|&k| mats.get(k)).unwrap_or(first);
-            let batch = out.batches.entry(m.clone()).or_default();
-            let base = batch.pos.len() as u32;
-            let quad = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| pts[(r + dr) * (across + 1) + c + dc]);
-            let qn = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| nrm[(r + dr) * (across + 1) + c + dc]);
-            for (w, n) in quad.into_iter().zip(qn) {
-                batch.pos.push((w - out.anchor).as_vec3().to_array());
-                batch.nrm.push(n.as_vec3().to_array());
-                batch.uv.push(ground_uv(out.anchor, w));
-            }
-            batch.idx.extend(crate::terrain::quad_indices(quad).map(|i| base + i));
-        }
-    }
+    paint_cells(&pts, &nrm, along, across, quads, stored, mats, first, out);
 }
 
 /// Width of a corner model at its first node: how far its shown pieces reach
@@ -597,7 +594,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             let world: Vec<DVec3> = points.iter().map(|p| at + rot * Vec3::from(p.position).as_dvec3()).collect();
             let line: Vec<(DVec3, DVec3)> = (0..world.len()).map(|j| (world[j], outline_away(&world, j, rot * Vec3::from(points[j].normal).as_dvec3()))).collect();
             let mats: Vec<String> = quads.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
-            let mats = crate::terrain::keyed(&mats, &quads.colors);
+            // Plain paths: the corner tints go into the vertex colour (`terrain::drawn_cell_paint`).
             let (profile, coef) = w.p.nodes.get(i).map_or((None, 1.0), |n| (terrain_profile(defs, &n.terrain_profile.to_string()), n.terrain_profile_coef));
             let mut built = Built::new(crate::build::MeshClass::Sidewalk, line[0].0);
             outline_ground(&line, size, Section { profile: profile.as_ref(), coef, from: None }, quads, first_node, &mats, &mut built);
@@ -714,7 +711,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             let (p0, p1) = (at + rot * (origin_l + qy * cp0), at + rot * (origin_l + qy * cp1));
             let (f0, f1) = (rot * (qy * cd0), -(rot * end_dir));
             let mats: Vec<String> = quads.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
-            let mats = crate::terrain::keyed(&mats, &quads.colors);
+            // Plain paths: the corner tints go into the vertex colour (`terrain::drawn_cell_paint`).
             // Rows: the stored grid's when it has one (moved vertices index it),
             // else about one per 4 m of arc.
             let rows = if quads.size_y > 0 { usize::from(quads.size_y) } else { ((p0.distance(p1) * 1.11 / 4.0).ceil() as usize).clamp(1, 64) };

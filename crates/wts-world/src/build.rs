@@ -858,7 +858,7 @@ pub(crate) struct Section<'a> {
 /// the computed position. Material per cell is the majority of the cell's
 /// corner values in `quads` (see `terrain::cell_materials`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f64, side: Side, sec: Section, quads: &wts_formats::map::common::QuadInfo, mats: &[String], own_edge: bool, out: &mut Built) {
+pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f64, side: Side, sec: Section, quads: &wts_formats::map::common::QuadInfo, mats: &[String], per_corner: bool, noise: terrain::SideNoise, rows: Option<usize>, own_edge: bool, out: &mut Built) {
     if size <= 0.1 || mats.is_empty() {
         return;
     }
@@ -872,23 +872,43 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
         }
     };
     let across = cross.len() - 1;
-    // Moved vertices need the stored grid; otherwise subdivide long strips.
+    // Moved vertices need the stored grid; a terrain item draws its rows from the step bits (`terrain::terrain_rows`,
+    // the stock row count, so noise and joins fall on the same rows); otherwise subdivide long strips.
     let moved = qy > 0 && !quads.offsets.is_empty();
-    let along = if moved { qy } else { ((length / 4.0).ceil() as usize).max(qy).clamp(1, 256) };
+    let along = match rows {
+        _ if moved => qy,
+        Some(n) => n.clamp(1, 256),
+        None => ((length / 4.0).ceil() as usize).max(qy).clamp(1, 256),
+    };
     let sign = if side == Side::Right { 1.0 } else { -1.0 };
     let a0 = dpos(a);
     let mut pts = Vec::with_capacity((along + 1) * (across + 1));
     let mut edge_up: Vec<DVec3> = Vec::with_capacity(along + 1);
+    // Join (spec terrain-noise.md 3): over the first K stored rows the profile blends from the previous one by
+    // smoothstep, column distances linearly; K = 0 (road sides) keeps the strip-long linear blend. Drawn rows map to
+    // stored rows by length when the grids differ.
+    let row_scale = if qy > 0 { qy as f64 / along as f64 } else { 1.0 };
+    let k_drawn = if noise.join_rows > 0 { ((noise.join_rows as f64 / row_scale).round() as usize).max(1) } else { 0 };
+    let prev_cross: Option<Vec<f32>> = sec.from.and_then(|(p0, _)| p0).map(|p0| p0.vertices(size as f32).into_iter().map(|(d, _)| d).collect()).filter(|v: &Vec<f32>| v.len() == cross.len());
     for r in 0..=along {
         let t = r as f64 / along as f64;
         let (p, right, up, f) = frame(a, b, t);
         edge_up.push(right.cross(f).try_normalize().unwrap_or(DVec3::Y));
         for (c, &(d, h)) in cross.iter().enumerate() {
-            let h = match sec.from {
-                Some((p0, c0)) => terrain::height(p0, c0, d, size as f32) * (1.0 - t as f32) + h * t as f32,
-                None => h,
+            let (d, h) = match sec.from {
+                Some((p0, c0)) if k_drawn > 0 => {
+                    let lin = (r as f32 / k_drawn as f32).min(1.0);
+                    let d = prev_cross.as_ref().map_or(d, |pc| pc[c] + (d - pc[c]) * lin);
+                    let prev = terrain::height(p0, c0, d, size as f32);
+                    (d, prev + (h - prev) * terrain::join_weight(r, k_drawn))
+                }
+                Some((p0, c0)) => (d, terrain::height(p0, c0, d, size as f32) * (1.0 - t as f32) + h * t as f32),
+                None => (d, h),
             };
-            let mut w = p + right * (sign * (inner + f64::from(d))) + up * f64::from(h);
+            let mut w = p + right * (sign * (inner + f64::from(d)));
+            // Noise (spec terrain-noise.md 1, 2): world-locked, vertical, after the profile height.
+            let h = if noise.factor > 0.0 && terrain::noisy(r, c, along, k_drawn, noise.quiet) { h + terrain::noise(w.x, w.z) * noise.factor } else { h };
+            w += up * f64::from(h);
             if moved && c <= qx {
                 if let Some(o) = terrain::quad_offset(quads, r as u16, c as u16) {
                     let moved_to = a0 + DVec3::new(f64::from(o[0]), f64::from(o[1]), f64::from(o[2]));
@@ -940,27 +960,23 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
             }
         }
     }
-    // Material of each cell: majority of its corners on the stored grid.
-    let cells: Vec<usize> = terrain::grid_cells(quads);
-    let cell_mat = |r: usize, c: usize| -> usize {
-        if cells.is_empty() {
-            return 0;
-        }
-        let qr = (r * qy / along).min(qy - 1);
-        let qc = (c * qx / across).min(qx - 1);
-        cells[qr * qx + qc]
-    };
+    // Material and corner colours of each cell from its stored quad word (spec format-unknowns, answers 2026-12-07):
+    // A, B or the A+B pair, the corner tints in rgb and the B amount in alpha (`terrain::drawn_cell_paint`).
+    let plain = [[128, 128, 128, 0]; 4];
     for r in 0..along {
         for c in 0..across {
-            let m = mats.get(cell_mat(r, c)).unwrap_or(&mats[0]);
-            let batch = out.batches.entry(m.clone()).or_default();
+            let (key, col) = terrain::drawn_cell_paint(&quads.quads, qx, qy, along, across, r, c, per_corner, mats, &quads.colors).unwrap_or_else(|| (mats[0].clone(), plain));
+            let batch = out.batches.entry(key).or_default();
+            // Another builder may have put colourless vertices in the same batch: neutral colour for those.
+            batch.col.resize(batch.pos.len(), [128; 4]);
             let base = batch.pos.len() as u32;
             let quad = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| pts[(r + dr) * (across + 1) + c + dc]);
             let qn = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| nrm[(r + dr) * w1 + c + dc]);
-            for (w, n) in quad.into_iter().zip(qn) {
+            for ((w, n), k) in quad.into_iter().zip(qn).zip(col) {
                 batch.pos.push((w - out.anchor).as_vec3().to_array());
                 batch.nrm.push(n.as_vec3().to_array());
                 batch.uv.push(ground_uv(out.anchor, w));
+                batch.col.push(k);
             }
             batch.idx.extend(terrain::quad_indices(quad).map(|i| base + i));
         }
@@ -1123,6 +1139,8 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     // Roads a neighbor sector builds that pass close by: they go into the road index only.
     let mut edge_roads = Vec::new();
     let mut terrains = Vec::new();
+    // Item flags of each road and terrain item by its node pair: noise levels and join rows; on terrain, bit 18 turns on per-corner quad mode (`terrain::PER_CORNER_MODE`).
+    let mut item_flags: HashMap<(u64, u64), u32> = HashMap::new();
     let mut model_grounds: Vec<Built> = Vec::new();
     let mut patches = Vec::new();
     let mut clock = StageClock::new();
@@ -1220,6 +1238,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                         Some(DataPayload::Road(d)) => Some(d.clone()),
                         _ => None,
                     };
+                    item_flags.insert((r.node0_uid, r.node1_uid), item.header.flags);
                     roads.push((r.clone(), a.clone(), b.clone(), data));
                 }
                 ItemData::Terrain(t) => {
@@ -1228,6 +1247,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                         continue;
                     }
                     *stats.items.entry("Terrain").or_default() += 1;
+                    item_flags.insert((t.node0_uid, t.node1_uid), item.header.flags);
                     terrains.push((t.clone(), a.clone(), b.clone()));
                 }
                 ItemData::BezierPatch(p) => {
@@ -1500,8 +1520,10 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     let before_profile = before.and_then(|(p, _)| terrain_profile(defs, &p.to_string()));
                     let from = before.map(|(_, c)| (before_profile.as_ref(), c));
                     let mats: Vec<String> = rs.terrain.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
-                    let mats = terrain::keyed(&mats, &rs.terrain.colors);
-                    terrain_strip(a, b, length, f64::from(h), rs.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef, from }, &rs.terrain, &mats, true, &mut side_terrain);
+                    // Roads: per-corner quad mode is road_flags bit 17 (format-unknowns A.1); the noise levels stay on the item flags.
+                    let flags = item_flags.get(&(r.node0_uid, r.node1_uid)).copied().unwrap_or(0);
+                    let noise = terrain::SideNoise::road(flags, side == Side::Left);
+                    terrain_strip(a, b, length, f64::from(h), rs.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef, from }, &rs.terrain, &mats, r.road_flags & terrain::ROAD_PER_CORNER_MODE != 0, noise, None, true, &mut side_terrain);
                 }
             }
             Some(((out, side_terrain, half), rails))
@@ -1555,10 +1577,12 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             for (side, ts, q) in [(Side::Right, &t.right, &t.right_terrain), (Side::Left, &t.left, &t.left_terrain)] {
                 let profile = terrain_profile(defs, &ts.profile.to_string());
                 let mats: Vec<String> = q.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
-                let mats = terrain::keyed(&mats, &q.colors);
+                let flags = item_flags.get(&(t.node0_uid, t.node1_uid)).copied().unwrap_or(0);
+                let per_corner = flags & terrain::PER_CORNER_MODE != 0;
+                let noise = terrain::SideNoise::terrain(flags, side == Side::Left);
                 let before = (ts.previous_profile.0 != 0 && (ts.previous_profile.0 != ts.profile.0 || ts.previous_profile_coef != ts.profile_coef)).then(|| terrain_profile(defs, &ts.previous_profile.to_string()));
                 let from = before.as_ref().map(|p| (p.as_ref(), ts.previous_profile_coef));
-                terrain_strip(a, b, length, 0.0, ts.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef: ts.profile_coef, from }, q, &mats, false, &mut out);
+                terrain_strip(a, b, length, 0.0, ts.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef: ts.profile_coef, from }, q, &mats, per_corner, noise, terrain::terrain_rows(flags, length), false, &mut out);
             }
             out
         });
