@@ -88,6 +88,20 @@ impl Program {
             Lamp::RedYellow
         }
     }
+
+    /// Whether AI traffic must stop for the light (spec `traffic.md` 11): yellow,
+    /// red and red-yellow block like red, except red-yellow with under 1 s
+    /// left, so AI pulls away 1 s before green. There is no "can I stop" test
+    /// for yellow: the vehicle brakes for the stop point like for a standing leader.
+    pub fn blocks(&self, t: f64) -> bool {
+        let total = f64::from(self.total());
+        if total <= 0.0 {
+            return false;
+        }
+        let p = (t + f64::from(self.offset)).rem_euclid(total) as f32;
+        let [g, y, r, _] = self.intervals;
+        p >= g && !(p >= g + y + r && self.total() - p < 1.0)
+    }
 }
 
 /// One signal slot of one prefab on the map.
@@ -399,6 +413,12 @@ impl SignalSet {
     }
 
     /// What signal `signal` shows after `ticking` seconds of ticking (see [`ticking_time`]).
+    /// [`Program::blocks`] for one signal at traffic time `now`, on the same 0.1 s clock as [`Self::lamp`].
+    pub fn blocks(&self, signal: u32, now: f64) -> bool {
+        let s = &self.signals[signal as usize];
+        s.program.blocks(ticking_time(now - s.created, s.cold))
+    }
+
     pub fn lamp_ticking(&self, signal: u32, ticking: f64) -> Lamp {
         self.signals[signal as usize].program.lamp(ticking)
     }
@@ -420,6 +440,18 @@ impl SignalSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn yellow_and_red_block_and_red_yellow_frees_1_s_early() {
+        let p = Program { intervals: [20.0, 4.0, 28.0, 3.0], offset: 0.0 };
+        assert!(!p.blocks(10.0), "green");
+        assert!(p.blocks(21.0), "yellow blocks like red");
+        assert!(p.blocks(40.0), "red");
+        assert!(p.blocks(53.5), "red-yellow, 1.5 s left");
+        assert!(!p.blocks(54.2), "red-yellow, 0.8 s left");
+        let stock = Program { intervals: [20.0, 4.0, 28.0, 0.0], offset: 0.0 };
+        assert!(stock.blocks(51.5), "red to the end when red-yellow is 0 s");
+    }
 
     #[test]
     fn phases_follow_the_intervals() {

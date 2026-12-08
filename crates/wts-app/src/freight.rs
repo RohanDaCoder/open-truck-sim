@@ -277,6 +277,8 @@ pub(super) struct Job {
     dest_city: String,
     dest_company: String,
     pay: f64,
+    /// Econ hook: the price to book when delivered; `None` without `--econ`.
+    pub econ: Option<super::econ_hook::Ticket>,
     planned_m: f64,
     /// The destination's unloading places, and the one the route leads to.
     unload: Vec<Spot>,
@@ -753,7 +755,9 @@ impl Job {
     #[allow(clippy::too_many_arguments)]
     pub fn from_loaded(l: &Loaded, a: Args, map: &str, vfs: &Vfs, jobs: &Jobs, graph: &Arc<Graph>, truck: &TruckSpec, script: bool) -> Result<Job> {
         let (scale, metric) = map_units(map);
-        let o = a.n.checked_sub(1).and_then(|i| l.offers.get(i)).with_context(|| format!("--job {}: {} has offers 1 to {} (ots jobs --city {})", a.n, a.city, l.offers.len(), a.city))?.clone();
+        let mut o = a.n.checked_sub(1).and_then(|i| l.offers.get(i)).with_context(|| format!("--job {}: {} has offers 1 to {} (ots jobs --city {})", a.n, a.city, l.offers.len(), a.city))?.clone();
+        let econ = super::econ_hook::quote(l.defs.cargoes.get(&o.cargo), o.units, o.map_km); // econ hook (econ_hook.rs): the stock pay behind --econ
+        if let Some(t) = &econ { o.pay = t.pay as f64; }
         let summary = offer_line(l, &o, metric);
         // The trailer the cargo is on, from the definition's own files; the dry van stands in when they do not load.
         let wanted = l.defs.assets[o.trailer].as_ref().filter(|_| o.drawn).map(|a| TrailerFiles { chassis: a.chassis.clone(), definition: a.definition.clone(), body: a.body.clone() });
@@ -842,6 +846,7 @@ impl Job {
             dest_city: dest.city.clone(),
             dest_company: dest.company.clone(),
             pay: o.pay,
+            econ,
             planned_m: o.road_m,
             dest_at: aim.map_or(dest.position, |s| s.position),
             unload,

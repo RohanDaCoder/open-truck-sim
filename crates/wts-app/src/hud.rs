@@ -385,6 +385,7 @@ impl Inner {
             a.draw(o, (w, h), s, graph, dt, input);
             map_open = a.map_open();
         }
+        crate::fly::play::chase_cam::set_map_open(map_open); // chase camera hook: the map takes the mouse
         self.mirror.draw(o, (w, h));
         // Read once: on Windows every `var_os` call allocates the wide name, and this runs every frame.
         static NOTICE_TEST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

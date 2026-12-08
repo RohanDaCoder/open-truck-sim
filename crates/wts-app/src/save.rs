@@ -157,6 +157,7 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState) -> Result<P
         let saved_min = game.game_time().map_err(err)?;
         game.set_game_time(stock_minutes(saved_min, h)).map_err(err)?;
     }
+    crate::fly::play::econ_hook::apply(&mut game)?; // econ hook (econ_hook.rs): with --econ, its money and XP
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     profile.write_game(STOCK_QUICKSAVE, source_slot, &game, "OTS quick save", now).map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(dir.join("save").join(STOCK_QUICKSAVE))
@@ -173,6 +174,32 @@ fn stock_minutes(saved_min: u32, hours: f32) -> u32 {
         minutes += 1440; // the clock passed midnight
     }
     minutes
+}
+
+/// The newest quick-save writer. Each new writer first waits for the one before it, so F6 pressed
+/// twice, or just before quitting, never has two threads on one temp file (the frame loop never waits).
+static LAST_WRITER: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+
+fn queue_write(name: &str, job: impl FnOnce() + Send + 'static) {
+    let mut last = LAST_WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    let before = last.take();
+    *last = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            if let Some(b) = before {
+                let _ = b.join();
+            }
+            job();
+        })
+        .ok();
+}
+
+/// Waits for the quick-save writers still running.
+fn finish_quick_saves() {
+    let last = LAST_WRITER.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(h) = last {
+        let _ = h.join();
+    }
 }
 
 impl SaveHook {
@@ -207,6 +234,7 @@ impl SaveHook {
 
     /// Writes `state` synchronously (used once on exit).
     pub fn save_on_exit(&self, state: &SaveState) {
+        finish_quick_saves(); // an F6 write in flight finishes first: two writers must not share a temp file
         if let Some((dir, slot)) = &self.stock {
             match write_stock(dir, slot, state) {
                 Ok(p) => println!("save: wrote stock save {}", p.display()),
@@ -224,13 +252,13 @@ impl SaveHook {
     pub fn spawn_quick_save(&self, state: SaveState) {
         if let Some((dir, slot)) = self.stock.clone() {
             let st = state.clone();
-            let _ = std::thread::Builder::new().name("play-save-stock".into()).spawn(move || match write_stock(&dir, &slot, &st) {
+            queue_write("play-save-stock", move || match write_stock(&dir, &slot, &st) {
                 Ok(p) => println!("save: quick-saved stock {}", p.display()),
                 Err(e) => eprintln!("save: stock quick-save failed: {e:#}"),
             });
         }
         let path = self.save_path.clone().unwrap_or_else(|| PathBuf::from(DEFAULT_SAVE));
-        let _ = std::thread::Builder::new().name("play-save".into()).spawn(move || match write_atomic(&path, &state) {
+        queue_write("play-save", move || match write_atomic(&path, &state) {
             Ok(()) => println!("save: quick-saved {}", path.display()),
             Err(e) => eprintln!("save: quick-save {} failed: {e:#}", path.display()),
         });
@@ -526,6 +554,23 @@ mod tests {
         write_atomic(&bad_ver, &s).unwrap();
         assert!(load_file(&bad_ver).is_err());
         let _ = std::fs::remove_file(&bad_ver);
+    }
+
+    #[test]
+    fn quick_save_writers_run_one_after_another() {
+        use std::sync::{Arc, Mutex};
+        let log = Arc::new(Mutex::new(Vec::new()));
+        for i in 0..4u32 {
+            let log = log.clone();
+            queue_write("test-save", move || {
+                log.lock().unwrap().push((i, 'a'));
+                std::thread::sleep(std::time::Duration::from_millis(20 * u64::from(4 - i)));
+                log.lock().unwrap().push((i, 'b'));
+            });
+        }
+        finish_quick_saves();
+        let want: Vec<_> = (0..4).flat_map(|i| [(i, 'a'), (i, 'b')]).collect();
+        assert_eq!(*log.lock().unwrap(), want);
     }
 
     #[test]

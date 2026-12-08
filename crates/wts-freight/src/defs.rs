@@ -36,6 +36,13 @@ pub struct Cargo {
     /// `adr_class` (0 = not dangerous goods).
     pub adr_class: u32,
     pub body_types: Vec<String>,
+    /// `prob_coef`: the weight of the offer cargo draw; no base-game cargo sets it, so 1.
+    pub prob_coef: f32,
+    /// `minimum_distance` and `maximum_distance`, km; 0 for none.
+    pub min_km: u32,
+    pub max_km: u32,
+    /// `overweight` or `oversize`: offers get a heavy company truck (`job-offers.md` 3.3 step 11).
+    pub heavy: bool,
 }
 
 /// One `trailer_def` unit.
@@ -128,7 +135,7 @@ impl Defs {
         let cargoes = definitions(vfs, "/def", "cargo")
             .into_iter()
             .filter(|(_, u)| u.kind == "cargo_data")
-            .map(|(token, u)| (token.clone(), Cargo { token, volume: number(&u, "volume"), mass: number(&u, "mass"), unit_reward_per_km: number(&u, "unit_reward_per_km"), fragility: number(&u, "fragility"), valuable: u.get("valuable").is_some_and(|v| word(v) == "true"), adr_class: number(&u, "adr_class") as u32, body_types: u.all("body_types").map(word).collect() }))
+            .map(|(token, u)| (token.clone(), Cargo { token, volume: number(&u, "volume"), mass: number(&u, "mass"), unit_reward_per_km: number(&u, "unit_reward_per_km"), fragility: number(&u, "fragility"), valuable: u.get("valuable").is_some_and(|v| word(v) == "true"), adr_class: number(&u, "adr_class") as u32, body_types: u.all("body_types").map(word).collect(), prob_coef: u.get("prob_coef").map_or(1.0, |_| number(&u, "prob_coef")), min_km: number(&u, "minimum_distance") as u32, max_km: number(&u, "maximum_distance") as u32, heavy: ["overweight", "oversize"].iter().any(|k| u.get(k).is_some_and(|v| word(v) == "true")) }))
             .collect();
 
         let mut trailers = Vec::new();
