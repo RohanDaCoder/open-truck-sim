@@ -389,7 +389,10 @@ fn sweep_length(from: DVec3, dir: DVec3, len: f64) -> Option<f64> {
         let (a, b) = ((from - o).as_vec3(), (to - o).as_vec3());
         let pad = Vec3::splat(RADIUS as f32);
         let d = dir.as_vec3();
-        sec.query(a.min(b) - pad, a.max(b) + pad, &mut |_, tri| {
+        sec.query(a.min(b) - pad, a.max(b) + pad, &mut |kind, tri| {
+            if kind == wts_world::collide::Kind::CollInvis {
+                return; // the camera ignores the `invis` group (spec 6.3)
+            }
             if let Some(t) = sweep::sphere_triangle(a, d, best.unwrap_or(len as f32), RADIUS as f32, tri) {
                 best = Some(t);
             }
@@ -408,7 +411,10 @@ pub fn clear_length(from: DVec3, dir: DVec3, len: f64) -> Option<f64> {
         let (a, b) = ((from - o).as_vec3(), (to - o).as_vec3());
         let pad = Vec3::splat(RADIUS as f32);
         let d = dir.as_vec3();
-        sec.query(a.min(b) - pad, a.max(b) + pad, &mut |_, tri| {
+        sec.query(a.min(b) - pad, a.max(b) + pad, &mut |kind, tri| {
+            if kind == wts_world::collide::Kind::CollInvis {
+                return; // the camera ignores the `invis` group (spec 6.3)
+            }
             if let Some(t) = segment_triangle(a, d, len as f32, tri) {
                 let t = f64::from(t);
                 if best.is_none_or(|b| t < b) {
