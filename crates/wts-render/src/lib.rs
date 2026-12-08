@@ -1867,7 +1867,7 @@ impl Renderer {
                 }
                 JobKind::Mesh { slot, part, done } => {
                     let e = self.meshes[*slot as usize].as_ref().unwrap();
-                    let mesh = e.data.mesh();
+                    let mesh = e.data.as_ref().expect("mesh data is kept until its upload finishes").mesh();
                     loop {
                         if *part as usize == shared::MESH_PARTS {
                             break true;
@@ -2030,6 +2030,14 @@ impl Renderer {
                 JobKind::Buffer { data, .. } | JobKind::Inst { data, .. } | JobKind::Draws { data, .. } => {
                     if self.config.defer_drops {
                         self.garbage.push(Garbage::Flat(data));
+                    }
+                }
+                JobKind::Mesh { slot, .. } => {
+                    // Copied into the staging buffer: the CPU arrays are not needed again.
+                    if let Some(d) = self.meshes[slot as usize].as_mut().and_then(|e| e.data.take()) {
+                        if self.config.defer_drops {
+                            self.garbage.push(Garbage::Mesh(d));
+                        }
                     }
                 }
                 JobKind::Tex { slot, swap: true, .. } => self.tex_swaps.push(slot),
