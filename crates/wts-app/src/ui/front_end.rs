@@ -67,6 +67,8 @@ struct Input {
     right: bool,
     /// The cursor at the last frame, for the map drag.
     last: [f32; 2],
+    /// F12: save a picture of the frame (`OTS_SHOT_DIR`, else the current folder).
+    shot: bool,
 }
 
 /// Which screen is up.
@@ -568,6 +570,10 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if event.physical_key == PhysicalKey::Code(KeyCode::F12) {
+                    self.input.shot = true;
+                    return;
+                }
                 if let PhysicalKey::Code(k) = event.physical_key {
                     self.input.keys.push(k);
                 }
@@ -604,7 +610,10 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
     let vfs = Arc::new(Vfs::open(&c.game).with_context(|| c.game.display().to_string())?);
     let mut r = Renderer::new(Options { width: size.0, height: size.1, supersample: 1, mesh_shaders: None, lod_pixels: 1.0 })?;
     let mut o = Overlay::new(&mut r, &system_font()?, &[16.0])?;
-    let profiles = take(&mut args, "--profiles").map(PathBuf::from);
+    let profiles = take(&mut args, "--profiles").map(PathBuf::from).or_else(default_profiles);
+    if let Some(p) = &profiles {
+        let _ = std::fs::create_dir_all(p);
+    }
     let settings_path = take(&mut args, "--settings").map_or_else(|| profiles.as_deref().and_then(|p| p.parent()).unwrap_or(std::path::Path::new(".")).join("ots_settings.txt"), PathBuf::from);
     let mut fe = FrontEnd::new(&vfs, c.game.clone(), &mut o, &mut r, profiles, settings_path)?;
     let window = (size.0 as f32, size.1 as f32);
@@ -683,6 +692,10 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
         println!("ots menu: wrote {path}");
         return Ok(fe.outcome.unwrap_or(Outcome::Quit));
     }
+    if fe.current.is_none() && fe.profiles.is_some() {
+        // Stock with no profile opens the profile creation at once (first run: Escape asks to quit).
+        fe.new_career();
+    }
     let mut event_loop = EventLoop::new().context("event loop")?;
     let mut app = App { window: None, size, visible: !hidden, input: Input::default() };
     for _ in 0..200 {
@@ -709,6 +722,16 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<Outcome> {
         }
         if let Some(out) = fe.outcome.take() {
             break out;
+        }
+        if std::mem::take(&mut app.input.shot) {
+            clear_frame(&mut r)?;
+            o.draw_on_frame(&mut r)?;
+            let rgba = r.read_rgba()?;
+            let dir = std::env::var_os("OTS_SHOT_DIR").map_or_else(|| PathBuf::from("."), PathBuf::from);
+            let _ = std::fs::create_dir_all(&dir);
+            let name = format!("menu-{}.png", started.elapsed().as_millis());
+            crate::shot::write_png(&dir.join(&name), size.0, size.1, &rgba)?;
+            println!("ots menu: wrote {name}");
         }
         clear_frame(&mut r)?;
         if app.input.resized || !presenter.present_with(&r, Some(&mut o))? {
@@ -767,4 +790,10 @@ pub fn inventory(c: &Common, out: Option<String>) -> Result<()> {
         None => print!("{text}"),
     }
     Ok(())
+}
+
+/// Our own profiles folder when `--profiles` is not given: `%LOCALAPPDATA%\OpenTruckSim\home\profiles`, never the
+/// player's Documents folder (the stock game's profiles are not touched).
+fn default_profiles() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("OpenTruckSim").join("home").join("profiles"))
 }
