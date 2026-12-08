@@ -230,3 +230,24 @@ fn cargo_market_take_adds_only_the_job() {
     let back = GameSave::new(wts_save::bsii::Document::parse(&g.doc.to_bytes()).unwrap());
     assert!(back.id(back.first("player").unwrap(), "current_job").unwrap().is_some());
 }
+
+/// Timings on p1's biggest save (release): load, binary encode, text encode, text read.
+#[test]
+#[ignore]
+fn save_timings_p1() {
+    let Ok(dir) = std::env::var("OTS_TEST_PROFILE_P1") else { return };
+    let p = Profile::open(std::path::Path::new(&dir)).unwrap();
+    let t = std::time::Instant::now();
+    let g = p.load_game("1").unwrap();
+    let load = t.elapsed();
+    let t = std::time::Instant::now();
+    let bytes = g.doc.to_bytes();
+    let enc = t.elapsed();
+    let t = std::time::Instant::now();
+    let text = wts_save::text::to_text(&g.doc);
+    let txt = t.elapsed();
+    let t = std::time::Instant::now();
+    let _ = wts_save::game::read_units(&text).unwrap();
+    let units = t.elapsed();
+    println!("p1 save 1: load {load:?}, binary {enc:?} ({} KB), text {txt:?} ({} KB), read_units {units:?}", bytes.len() / 1024, text.len() / 1024);
+}
