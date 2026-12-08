@@ -50,6 +50,20 @@ fn key_of(code: KeyCode) -> Option<Key> {
 }
 
 impl InputState {
+    /// While the UI is hidden: keep the modifiers and the cursor position current (no events queued), so a
+    /// Ctrl released or a mouse moved with the menu closed is right when it opens again.
+    pub fn track(&mut self, event: &WindowEvent) {
+        match event {
+            WindowEvent::CursorMoved { position, .. } => self.cursor = Some([position.x as f32, position.y as f32]),
+            WindowEvent::CursorLeft { .. } => self.cursor = None,
+            WindowEvent::ModifiersChanged(m) => {
+                let s: ModifiersState = m.state();
+                self.mods = Modifiers { alt: s.alt_key(), ctrl: s.control_key(), shift: s.shift_key(), mac_cmd: false, command: s.control_key() };
+            }
+            _ => {}
+        }
+    }
+
     pub fn feed(&mut self, event: &WindowEvent) {
         match event {
             WindowEvent::CursorMoved { position, .. } => {
