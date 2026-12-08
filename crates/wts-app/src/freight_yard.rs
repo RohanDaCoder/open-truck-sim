@@ -1264,3 +1264,33 @@ fn stock_offers_env() -> anyhow::Result<()> {
     Ok(())
 }
 
+
+/// `StockMarket` slots of `OTS_STOCK_CITY` (default barstow): each row names its real company and
+/// slot; taking the first row empties that slot, and the market refills it at the same minute.
+#[test]
+#[ignore]
+fn stock_slots_env() -> anyhow::Result<()> {
+    let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let city = std::env::var("OTS_STOCK_CITY").unwrap_or_else(|_| "barstow".into());
+    let vfs = Arc::new(Vfs::open(Path::new(&game))?);
+    let jobs = Jobs::new(0);
+    let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
+    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
+    let fdefs = Defs::load(&vfs);
+    let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
+    let mut s = super::stock_jobs::StockMarket::new_career(&vfs, &jobs, &graph, &fdefs, &fsites, &nav_path, 1)?;
+    let rows = s.city_slots(&graph, &fsites, &city);
+    for r in &rows {
+        assert_eq!(s.market.slots[r.company][r.slot].offer.as_ref(), Some(&r.offer));
+        println!("SLOT|company.volatile.{}|slot {}|{}", r.company_id, r.slot, r.line);
+    }
+    let r = rows.first().expect("offers in the city");
+    let taken = s.take(r.company, r.slot);
+    assert_eq!(taken.as_ref(), Some(&r.offer));
+    assert!(s.market.slots[r.company][r.slot].offer.is_none());
+    let (company, slot) = (r.company, r.slot);
+    s.advance(s.market.now);
+    println!("SLOT after take and advance: {}", if s.market.slots[company][slot].offer.is_some() { "refilled" } else { "empty (no-cargo draw)" });
+    jobs.shutdown();
+    Ok(())
+}
