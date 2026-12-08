@@ -50,6 +50,9 @@ pub struct SaveState {
     /// A stock save's current job (not in our JSON saves; `stock_job.rs` makes the freight job).
     #[serde(skip)]
     pub stock_job: Option<StockJob>,
+    /// Real seconds played since the stock save was loaded ([`SaveHook`] fills it in for stock writes).
+    #[serde(skip)]
+    pub real_s: f64,
 }
 
 /// A stock save's `player_job`, in the names our freight data uses.
@@ -156,6 +159,8 @@ pub struct SaveHook {
     pub stock: Option<(PathBuf, String)>,
     /// Real seconds since the last `autosave_drive` write (stock's timer, menus-and-autosave.md 4.14).
     pub drive_s: f64,
+    /// When the save was loaded: stock writes add the real minutes since then to the career.
+    pub loaded_at: std::time::Instant,
 }
 
 /// Which stock slot a write goes to (menus-and-autosave.md 4): `F6` the `quicksave` slot, leaving
@@ -197,11 +202,24 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: Stock
         game.set_trailer(Placement { pos: t.position, rot: q(t.orientation) }, coupled).map_err(err)?;
     }
     game.set_money(crate::ui::status::balance()).map_err(err)?;
+    let saved_min = game.game_time().map_err(err)?;
     if let Some(h) = state.clock.hours {
         // Only the clock is needed: a save whose other parts `summary()` cannot read still gets its time.
-        let saved_min = game.game_time().map_err(err)?;
         game.set_game_time(stock_minutes(saved_min, h)).map_err(err)?;
     }
+    // The career counters grow by what was driven since the load (save-format.md 9.2). A stock
+    // load starts the odometer at 0, so it is the distance since the load.
+    // Game km are map metres times the map scale, as job distances are (freight.rs `map_units`:
+    // 1:20 ATS, 1:19 ETS2); save-delivery.md 8.1 infers the odometer uses the same scale.
+    let scale = if state.map == "usa" { 20.0 } else { 19.0 };
+    let driven = wts_save::game::Driven {
+        distance_km: state.truck.odometer_m.max(0.0) * scale / 1000.0,
+        game_min: game.game_time().map_err(err)?.saturating_sub(saved_min),
+        real_min: (state.real_s.max(0.0) / 60.0) as u32,
+        exp_free_roam: wts_save::game::Driven::EXP_FREE_ROAM,
+        free_roam_limit: wts_save::game::Driven::FREE_ROAM_LIMIT,
+    };
+    game.add_driven(driven).map_err(err)?;
     crate::fly::play::econ_hook::apply(&mut game)?; // econ hook (econ_hook.rs): with --econ, its money and XP
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let (slot, name) = kind.target(&profile);
@@ -275,14 +293,14 @@ impl SaveHook {
             loaded = Some(load_stock(Path::new(&dir), &slot)?);
             stock = Some((PathBuf::from(dir), slot));
         }
-        Ok(Self { save_path, loaded, stock, drive_s: 0.0 })
+        Ok(Self { save_path, loaded, stock, drive_s: 0.0, loaded_at: std::time::Instant::now() })
     }
 
     /// Writes `state` synchronously (used once on exit).
     pub fn save_on_exit(&self, state: &SaveState) {
         finish_quick_saves(); // an F6 write in flight finishes first: two writers must not share a temp file
         if let Some((dir, slot)) = &self.stock {
-            match write_stock(dir, slot, state, StockSlot::Exit) {
+            match write_stock(dir, slot, &SaveState { real_s: self.real_s(), ..state.clone() }, StockSlot::Exit) {
                 Ok(p) => println!("save: wrote stock save {}", p.display()),
                 Err(e) => eprintln!("save: stock save failed: {e:#}"),
             }
@@ -292,6 +310,11 @@ impl SaveHook {
             Ok(()) => println!("save: wrote {}", path.display()),
             Err(e) => eprintln!("save: failed to write {}: {e:#}", path.display()),
         }
+    }
+
+    /// Real seconds since the save was loaded.
+    fn real_s(&self) -> f64 {
+        self.loaded_at.elapsed().as_secs_f64()
     }
 
     /// Adds a frame's real seconds to the drive timer; true when an `autosave_drive` is due
@@ -309,7 +332,8 @@ impl SaveHook {
     }
 
     /// Writes the next `autosave_drive` slot on a background thread.
-    pub fn spawn_drive_autosave(&self, state: SaveState) {
+    pub fn spawn_drive_autosave(&self, mut state: SaveState) {
+        state.real_s = self.real_s();
         let Some((dir, slot)) = self.stock.clone() else { return };
         queue_write("play-autosave", move || match write_stock(&dir, &slot, &state, StockSlot::Drive) {
             Ok(p) => println!("save: autosaved stock {}", p.display()),
@@ -318,7 +342,8 @@ impl SaveHook {
     }
 
     /// Spawns a background thread for `F6` quick-save so the frame loop never blocks.
-    pub fn spawn_quick_save(&self, state: SaveState) {
+    pub fn spawn_quick_save(&self, mut state: SaveState) {
+        state.real_s = self.real_s();
         if let Some((dir, slot)) = self.stock.clone() {
             let st = state.clone();
             queue_write("play-save-stock", move || match write_stock(&dir, &slot, &st, StockSlot::Quick) {
@@ -414,6 +439,7 @@ pub fn snapshot(
         job,
         destination,
         stock_job: None,
+        real_s: 0.0,
     }
 }
 
@@ -481,6 +507,7 @@ pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
             cargo_kg: j.cargo_mass_kg,
             planned_km: j.planned_km,
         }),
+        real_s: 0.0,
     })
 }
 
@@ -511,11 +538,22 @@ pub fn write_atomic(path: &Path, state: &SaveState) -> Result<()> {
     let tmp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
     let json = serde_json::to_vec_pretty(state)?;
     std::fs::write(&tmp, &json).with_context(|| format!("write {}", tmp.display()))?;
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("rename {} -> {}", tmp.display(), path.display()));
+    // Windows refuses a rename onto a file another writer just replaced or a reader still has open
+    // (access denied, sharing violation) for a few milliseconds: try again before giving up.
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(_) if tries < 200 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e).with_context(|| format!("rename {} -> {}", tmp.display(), path.display()));
+            }
+        }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -524,7 +562,7 @@ mod tests {
 
     #[test]
     fn drive_timer_fires_every_300_s_on_stock_profiles_only() {
-        let mut h = SaveHook { save_path: None, loaded: None, stock: None, drive_s: 0.0 };
+        let mut h = SaveHook { save_path: None, loaded: None, stock: None, drive_s: 0.0, loaded_at: std::time::Instant::now() };
         assert!(!(0..20_000).any(|_| h.drive_timer(1.0 / 60.0)));
         h.stock = Some((PathBuf::from("p"), "autosave".into()));
         let fired: Vec<usize> = (1..=40_000).filter(|_| h.drive_timer(1.0 / 60.0)).collect();
@@ -561,8 +599,22 @@ mod tests {
         assert_ne!(profile.next_rotating_slot("autosave_drive"), expect);
         let back = load_stock(&dir, &expect).unwrap();
         assert!((back.truck.position[0] - state.truck.position[0]).abs() < 0.01);
-        write_stock(&dir, "autosave", &state, StockSlot::Exit).unwrap();
+        // 2.5 km of map (50 game km) and 130 s since the load: the career gains 50 km, 2 real minutes.
+        let km_before = wts_save::profile::Profile::open(&dir).unwrap().distance_km;
+        // Older saves have no `*_by_mode` totals, so no mirror (the profile keeps its values).
+        let mirrors = |slot: &str| profile.load_game(slot).unwrap().profile_mirror().ok();
+        let before = mirrors("autosave");
+        let mut driven = state.clone();
+        (driven.truck.odometer_m, driven.real_s) = (2500.0, 130.0);
+        write_stock(&dir, "autosave", &driven, StockSlot::Exit).unwrap();
         assert_eq!(profile.saves()[0].slot, "autosave");
+        let km_after = wts_save::profile::Profile::open(&dir).unwrap().distance_km;
+        if let (Some(b), Some(a)) = (before, mirrors("autosave")) {
+            assert_eq!(a.distance, b.distance + 50); // 2.5 km of map at 1:20
+            assert_eq!(a.real_minutes, b.real_minutes + 2);
+            assert_eq!(km_after, a.distance);
+        }
+        println!("cached_distance {km_before} -> {km_after}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -189,3 +189,41 @@ fn rotating_autosave_takes_unused_then_oldest() {
     // `autosave_job` is its own set.
     assert_eq!(prof.next_rotating_slot("autosave_job"), "autosave_job");
 }
+
+/// Free roam with an odometer at .6: 12.5 km carry 13 whole km; 150 + 13 free-roam km cross 161
+/// once (80 XP, back to 0, then 2 more); the integrity odometer truncates (save-delivery.md 8).
+#[test]
+fn driven_km_carry_on_the_odometer_and_pay_free_roam_once() {
+    use wts_save::game::{Driven, DrivenResult};
+    let s = |id: u32, name: &str, fields: Vec<Field>| Block::Struct(Struct { id, name: name.into(), fields });
+    let u = |sid: u32, id: Id, values: Vec<Value>| Block::Unit(Unit { struct_id: sid, id, values });
+    let (pv, veh) = (Id::Nameless(0x10), Id::Nameless(0x11));
+    let doc = Document {
+        version: 3,
+        blocks: vec![
+            s(1, "economy", vec![f(0x27, "game_time"), f(0x27, "experience_points"), f(0x28, "total_distances_by_mode"), f(0x28, "total_game_times_by_mode")]),
+            s(2, "player", vec![f(0x3b, "assigned_vehicles"), f(0x3b, "current_job"), f(0x27, "free_roam_distance")]),
+            s(3, "player_vehicles", vec![f(0x3b, "vehicle"), f(0x19, "stored_vehicle_placement")]),
+            s(4, "vehicle", vec![f(0x27, "odometer"), f(0x05, "odometer_float_part"), f(0x27, "integrity_odometer"), f(0x05, "integrity_odometer_float_part")]),
+            u(1, Id::Nameless(1), vec![Value::U32(700), Value::U32(5), Value::U32Arr(vec![42]), Value::U32Arr(vec![93, 0, 0])]),
+            u(2, Id::Nameless(2), vec![Value::Id(pv.clone()), Value::Id(Id::Named(vec![])), Value::U32(150)]),
+            u(3, pv, vec![Value::Id(veh.clone()), Value::Place(bsii::encode_placement([0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]))]),
+            u(4, veh, vec![Value::U32(42), Value::F32(fl(0.6)), Value::U32(42), Value::F32(fl(0.6))]),
+        ],
+        trailer: vec![],
+    };
+    let mut g = GameSave::new(doc);
+    let d = Driven { distance_km: 12.5, game_min: 30, real_min: 2, exp_free_roam: Driven::EXP_FREE_ROAM, free_roam_limit: Driven::FREE_ROAM_LIMIT };
+    assert_eq!(g.add_driven(d).unwrap(), DrivenResult { km: 13, free_roam_xp: 80 });
+    let econ = g.first("economy").unwrap();
+    let player = g.first("player").unwrap();
+    let veh = g.first("vehicle").unwrap();
+    assert_eq!(g.get(econ, "experience_points").unwrap(), &Value::U32(85));
+    assert_eq!(g.get(econ, "total_distances_by_mode").unwrap(), &Value::U32Arr(vec![55, 0, 0]));
+    assert_eq!(g.get(econ, "total_game_times_by_mode").unwrap(), &Value::U32Arr(vec![123, 0, 0]));
+    assert_eq!(g.get(player, "free_roam_distance").unwrap(), &Value::U32(2));
+    assert_eq!(g.get(veh, "odometer").unwrap(), &Value::U32(55));
+    assert_eq!(g.get(veh, "integrity_odometer").unwrap(), &Value::U32(55));
+    let Value::F32(b) = g.get(veh, "odometer_float_part").unwrap() else { panic!() };
+    assert!((f32::from_bits(*b) - 0.1).abs() < 1e-4);
+}
