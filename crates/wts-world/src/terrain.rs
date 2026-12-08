@@ -267,6 +267,123 @@ pub fn drawn_cell_paint(words: &[u32], qx: usize, qy: usize, along: usize, acros
     Some((key, out))
 }
 
+/// Ground noise height (spec terrain-noise.md 1, before the side's factor) at world `x`, `z` metres: a 256 x 256
+/// table looked up at the nearest whole metre, no interpolation, no seed. Built once on first use.
+pub fn noise(x: f64, z: f64) -> f32 {
+    static TABLE: std::sync::OnceLock<Box<[f32]>> = std::sync::OnceLock::new();
+    let t = TABLE.get_or_init(noise_table);
+    // Section 1.1: in f32 like the builder; both coordinates far negative shift the lattice by (43402, 28089).
+    let (x, z) = (x as f32, z as f32);
+    let (cx, cz) = if x >= -31100.0 || z >= -5450.0 { ((x + 0.5).floor(), (z + 0.5).floor()) } else { ((x + 43402.5).floor(), (z + 28089.5).floor()) };
+    t[((cx as i32 & 255) as usize) << 8 | (cz as i32 & 255) as usize]
+}
+
+/// Noise height factor of a side's 2-bit level (spec terrain-noise.md 2): 0 is 1.5, 1 is 0.85, 2 and 3 are 0.
+pub fn noise_factor(level: u32) -> f32 {
+    match level & 3 {
+        0 => 1.5,
+        1 => 0.85,
+        _ => 0.0,
+    }
+}
+
+/// Rows over which a join blends the previous profile into this one (spec terrain-noise.md 3), from the side's
+/// 2-bit setting: 0 is 16, 1 is 8, 2 is 4, 3 is 32; three times that when `triple`.
+pub fn join_rows(setting: u32, triple: bool) -> usize {
+    [16, 8, 4, 32][(setting & 3) as usize] * if triple { 3 } else { 1 }
+}
+
+/// The join blend weight of row `row` of `k` (spec terrain-noise.md 3): smoothstep of row / k.
+pub fn join_weight(row: usize, k: usize) -> f32 {
+    let t = (row as f32 / k.max(1) as f32).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Whether vertex (`row`, `col`) of a side grid with `rows` + 1 rows gets noise (spec terrain-noise.md 2): never
+/// columns 0 and 1 or the end rows; rows inside the first `k` (the join blend) always; others unless `quiet`.
+pub fn noisy(row: usize, col: usize, rows: usize, k: usize, quiet: bool) -> bool {
+    col >= 2 && row > 0 && row < rows && (!quiet || row < k)
+}
+
+/// Terrain item flags that set noise and joins (spec terrain-noise.md 2, 3): side levels (right bits 0-1, left
+/// 24-25), join rows (right bits 2-3, left 26-27), bit 12 triples the join rows, bit 15 keeps noise to the join rows.
+pub mod terrain_flags {
+    pub fn noise_level(flags: u32, left: bool) -> u32 {
+        (flags >> if left { 24 } else { 0 }) & 3
+    }
+    pub fn join_setting(flags: u32, left: bool) -> u32 {
+        (flags >> if left { 26 } else { 2 }) & 3
+    }
+    pub const JOIN_TRIPLE: u32 = 1 << 12;
+    pub const QUIET: u32 = 1 << 15;
+}
+
+/// Road item flags (spec terrain-noise.md 2, 3): side noise levels (right bits 2-3, left 0-1). The join rows (bits
+/// 4-7, which pair is which side not verified) and the no-noise bit (road record byte +0x70, not in our parser) are
+/// left out.
+pub fn road_noise_level(flags: u32, left: bool) -> u32 {
+    (flags >> if left { 0 } else { 2 }) & 3
+}
+
+/// Noise and join settings of one side grid (spec terrain-noise.md 2, 3). `Default`: no noise, the old linear join.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SideNoise {
+    /// [`noise_factor`] of the side's level.
+    pub factor: f32,
+    /// Stored-grid rows of the join blend ([`join_rows`]); 0 keeps the strip-long linear blend (road sides, whose
+    /// join row setting is not mapped to a side yet).
+    pub join_rows: usize,
+    /// Noise only inside the join rows (terrain flag bit 15).
+    pub quiet: bool,
+}
+
+impl SideNoise {
+    /// A terrain item side from the item's flags.
+    pub fn terrain(flags: u32, left: bool) -> Self {
+        SideNoise {
+            factor: noise_factor(terrain_flags::noise_level(flags, left)),
+            join_rows: join_rows(terrain_flags::join_setting(flags, left), flags & terrain_flags::JOIN_TRIPLE != 0),
+            quiet: flags & terrain_flags::QUIET != 0,
+        }
+    }
+
+    /// A road's side terrain from the road item's flags: the noise level only.
+    pub fn road(flags: u32, left: bool) -> Self {
+        SideNoise { factor: noise_factor(road_noise_level(flags, left)), join_rows: 0, quiet: false }
+    }
+}
+
+/// The table of [`noise`] (spec terrain-noise.md 1.2), row i (from x) high byte, column j (from z) low byte.
+fn noise_table() -> Box<[f32]> {
+    // Hashed lattice value, -1..1, wrapping i32.
+    fn r(x: i32, y: i32) -> f32 {
+        let n = x.wrapping_add(57i32.wrapping_mul(y));
+        let n = (n << 13) ^ n;
+        let m = n.wrapping_mul(n.wrapping_mul(n).wrapping_mul(15731).wrapping_add(789_221)).wrapping_add(1_376_312_589) & 0x7fff_ffff;
+        1.0 - m as f32 / 1_073_741_824.0
+    }
+    fn s(x: i32, y: i32) -> f32 {
+        let (x1, x0, y1, y0) = (x.wrapping_add(1), x.wrapping_sub(1), y.wrapping_add(1), y.wrapping_sub(1));
+        (r(x, y1) + r(x, y0) + r(x1, y) + r(x0, y)) / 8.0 + (r(x1, y1) + r(x0, y1) + r(x1, y0) + r(x0, y0)) / 16.0 + r(x, y) / 4.0
+    }
+    fn n(a: f32, b: f32) -> f32 {
+        let (ia, ib) = (a.trunc(), b.trunc());
+        let w = |f: f32| (1.0 - (f * std::f32::consts::PI).cos()) * 0.5;
+        let (wa, wb) = (w(a - ia), w(b - ib));
+        let (ia, ib) = (ia as i32, ib as i32);
+        (s(ia, ib) * (1.0 - wa) + s(ia + 1, ib) * wa) * (1.0 - wb) + (s(ia + 1, ib + 1) * wa + s(ia, ib + 1) * (1.0 - wa)) * wb
+    }
+    let mut t = vec![0.0f32; 256 * 256].into_boxed_slice();
+    for i in 0..256 {
+        let fi = i as f32;
+        for j in 0..256 {
+            let fj = j as f32;
+            t[i << 8 | j] = 0.25 * n(2.0 * fi, fj) + n(fi, fj / 2.0) + 0.0625 * n(4.0 * fi, 2.0 * fj);
+        }
+    }
+    t
+}
+
 /// Terrain item flag bit 18 (wiki "smooth detail vegetation"): the item's quads use per-corner
 /// mode ([`QuadWord::takes_b`]). Prefab ground always does. Roads test the same bit on the
 /// road item flags [code]; the wiki names that bit "invert railing", so road use is still open.
@@ -384,6 +501,40 @@ mod tests {
         // The same cell stored the other way round still faces up.
         let flipped = [dart[1], dart[0], dart[3], dart[2]];
         assert_eq!(cover(flipped), (0.25, true));
+    }
+
+    #[test]
+    fn noise_matches_the_spec_table() {
+        // spec terrain-noise.md 1.3; tolerance 1e-6 (f32 addition order).
+        let pairs: [((f64, f64), f32); 11] = [
+            ((0.0, 0.0), 0.009_751_6),
+            ((1.0, 0.0), -0.104_546_9),
+            ((128.0, 64.0), 0.348_071_7),
+            ((0.49, 0.51), 0.113_726_3),
+            ((-1.0, -1.0), -0.208_040_5),
+            ((12.3, -45.6), 0.143_369_6),
+            ((-94690.0, 12135.0), 0.020_033_9),
+            ((-98676.0, 10185.0), 0.244_213_6),
+            ((-40000.0, -6000.0), -0.138_525_6),
+            ((-31100.4, -5450.6), -0.487_961_1),
+            ((256.0, 512.0), 0.009_751_6),
+        ];
+        for ((x, z), want) in pairs {
+            let got = noise(x, z);
+            assert!((got - want).abs() < 1e-6, "noise({x}, {z}) = {got}, spec {want}");
+        }
+        assert_eq!((noise_factor(0), noise_factor(1), noise_factor(2), noise_factor(3)), (1.5, 0.85, 0.0, 0.0));
+        assert_eq!((join_rows(0, false), join_rows(1, false), join_rows(2, false), join_rows(3, true)), (16, 8, 4, 96));
+        assert_eq!((join_weight(0, 16), join_weight(8, 16), join_weight(16, 16)), (0.0, 0.5, 1.0));
+        // Columns 0-1 and the end rows never; a quiet side only inside the join rows.
+        assert!(!noisy(3, 1, 10, 0, false) && !noisy(0, 5, 10, 0, false) && !noisy(10, 5, 10, 0, false));
+        assert!(noisy(3, 2, 10, 0, false) && noisy(3, 2, 10, 4, true) && !noisy(5, 2, 10, 4, true));
+        assert_eq!((terrain_flags::noise_level(0x0100_0001, false), terrain_flags::noise_level(0x0200_0001, true)), (1, 2));
+        assert_eq!((terrain_flags::join_setting(0x0c00_0004, false), terrain_flags::join_setting(0x0c00_0004, true)), (1, 3));
+        assert_eq!((road_noise_level(0b1001, false), road_noise_level(0b1001, true)), (2, 1));
+        // Right side level 1, join setting 2 tripled, quiet.
+        assert_eq!(SideNoise::terrain(0b1001 | 1 << 12 | 1 << 15, false), SideNoise { factor: 0.85, join_rows: 12, quiet: true });
+        assert_eq!(SideNoise::terrain(0x0200_0000, true).factor, 0.0);
     }
 
     #[test]
