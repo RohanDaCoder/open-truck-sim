@@ -911,7 +911,6 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
     out
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
