@@ -270,10 +270,13 @@ pub fn draw(o: &mut wts_render::overlay::Overlay, window: (u32, u32)) {
     if let (Some(v), true) = (crate::cruise::set_speed(), h >= 1.0) {
         // The speed cruise control holds, above the speed dial (both units: the dashboard's unit is not known here).
         let px = |v: f32| (v * h / 900.0).round();
-        let text = format!("Cruise {:.0} mph ({:.0} km/h)", v * 2.236_936, v * 3.6);
-        let (x, y, tw) = (px(14.0), h - px(232.0), o.text_width(1, &text));
+        // A fixed buffer: this draws every frame while cruise control is on.
+        let mut text: wts_render::overlay::TextBuf<40> = wts_render::overlay::TextBuf::new();
+        let _ = std::fmt::Write::write_fmt(&mut text, format_args!("Cruise {:.0} mph ({:.0} km/h)", v * 2.236_936, v * 3.6));
+        let text = text.as_str();
+        let (x, y, tw) = (px(14.0), h - px(232.0), o.text_width(1, text));
         o.rect(x, y, tw + px(16.0), o.line_height(1) + px(8.0), [8, 10, 14, 200]);
-        o.text(1, x + px(8.0), y + px(4.0), [120, 220, 120, 255], &text);
+        o.text(1, x + px(8.0), y + px(4.0), [120, 220, 120, 255], text);
     }
     if !paused || w < 1.0 || h < 1.0 || state().stock {
         return;
@@ -411,6 +414,17 @@ pub fn set_looking(on: bool) {
         (s.yaw, s.pitch) = (0.0, 0.0);
     }
     s.looking = on;
+}
+
+/// The right stick past its dead zone (x right, y up), each -1 to 1, zero while LB holds it for shifting. Not gated
+/// by [`set_looking`]: the chase camera reads it too.
+pub fn look_stick() -> (f64, f64) {
+    let s = state();
+    if s.raw[LB] > 0.5 {
+        return (0.0, 0.0);
+    }
+    let dead = |v: f32| if v.abs() < LOOK_DEAD { 0.0 } else { f64::from((v.abs() - LOOK_DEAD) / (1.0 - LOOK_DEAD) * v.signum()) };
+    (dead(s.raw[RX]), dead(s.raw[RY]))
 }
 
 /// Where the head is turned, degrees: yaw to the right, pitch up.

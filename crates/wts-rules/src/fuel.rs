@@ -111,6 +111,15 @@ pub fn time_scale(speed_mps: f32, in_city: bool, on_road: bool) -> f32 {
     if speed_mps.abs() * 3.6 >= 0.1 && on_road && !in_city { 19.0 } else { 3.0 }
 }
 
+/// The simple model's idle burn, liters per game hour with the engine running and the truck standing (skills.md B1).
+pub fn simple_idle_l_per_h(kind: EngineKind) -> f32 {
+    match kind {
+        EngineKind::Diesel => 2.1,
+        EngineKind::Petrol => 1.3,
+        EngineKind::Electric => 0.0,
+    }
+}
+
 /// Ecodriving saving by rank 0..6 (`skill_percentage_decrease`, skills.md 2.5).
 const ECO_SAVING: [f32; 7] = [0.0, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35];
 
@@ -143,16 +152,18 @@ pub struct Fuel {
     empty_told: bool,
     /// Set for the simple model: liters per km, and the game km already counted.
     simple: Option<(f32, f64)>,
+    idle_l_per_h: f32,
 }
 
 impl Fuel {
     /// Switches to the simple per-km model (fuel simulation off) at `l_per_km`; `None` returns to the engine rate.
     pub fn set_simple(&mut self, l_per_km: Option<f32>) {
+        self.idle_l_per_h = if l_per_km.is_some() { simple_idle_l_per_h(self.defs.kind) } else { 0.0 };
         self.simple = l_per_km.map(|q| (q, self.simple.map_or(0.0, |s| s.1)));
     }
 
     pub fn new(defs: FuelDefs, fraction: f32) -> Self {
-        Fuel { defs, fraction: fraction.clamp(0.0, 1.0), pending: 0.0, smoothed_lps: 0.0, trip_m: 0.0, trip_liters: 0.0, empty_told: false, simple: None }
+        Fuel { defs, fraction: fraction.clamp(0.0, 1.0), pending: 0.0, smoothed_lps: 0.0, trip_m: 0.0, trip_liters: 0.0, empty_told: false, simple: None, idle_l_per_h: 0.0 }
     }
 
     pub fn liters(&self) -> f32 {
@@ -177,6 +188,15 @@ impl Fuel {
             let now = km + f64::from(i.speed_mps.abs() * i.dt * i.time_scale) / 1000.0;
             let whole = now.floor() - km.floor();
             self.simple = Some((q_km, now));
+            if i.engine_running && (i.speed_mps * 3.6).abs() <= 1.0 && self.defs.tank_liters > 0.0 {
+                let used = self.idle_l_per_h * i.dt * i.time_scale / 3600.0;
+                self.pending -= used / self.defs.tank_liters;
+                self.trip_liters += f64::from(used);
+                if self.pending.abs() > 1e-5 {
+                    self.fraction = (self.fraction + self.pending).clamp(0.0, 1.0);
+                    self.pending = 0.0;
+                }
+            }
             if whole >= 1.0 && self.defs.tank_liters > 0.0 {
                 let used = q_km * whole as f32;
                 self.fraction = (self.fraction - used / self.defs.tank_liters).max(0.0);
@@ -228,6 +248,20 @@ impl Fuel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_simple_model_idles_at_two_point_one_liters_an_hour() {
+        let mut f = Fuel::new(FuelDefs { tank_liters: 500.0, ..FuelDefs::default() }, 1.0);
+        f.set_simple(Some(0.23));
+        // 15 game minutes at time scale 3 is 300 real seconds.
+        let i = RulesInput { dt: 1.0, engine_running: true, time_scale: 3.0, ..Default::default() };
+        for _ in 0..300 {
+            f.step(&i, &mut Vec::new());
+        }
+        assert!((500.0 - f.liters() - 0.525).abs() < 1e-3, "{}", 500.0 - f.liters());
+        f.step(&RulesInput { engine_running: false, ..i }, &mut Vec::new());
+        assert!((500.0 - f.liters() - 0.525).abs() < 1e-3);
+    }
 
     #[test]
     fn the_simple_model_matches_the_listed_rates_and_drains_by_whole_km() {

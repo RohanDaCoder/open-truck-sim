@@ -57,6 +57,10 @@ pub struct EconomyState {
     pub loan_limit: i64,
     /// `bank.payment_timer`, game seconds to the next daily loan payment; `None` if absent.
     pub payment_timer_s: Option<f32>,
+    /// `economy.screen_access_list`: the locked screen ids (spec `job-offers.md` 5a); empty when the save has none.
+    pub screen_access: Vec<String>,
+    /// `player.flags`; bit 3 (8) is set once the first job is past.
+    pub flags: u32,
     pub job: Option<SavedJob>,
     pub offers: Vec<SavedOffer>,
 }
@@ -95,6 +99,8 @@ trait Src {
     fn field(&self, u: usize, f: &'static str) -> Option<String>;
     /// Unit indices of an id array.
     fn ids(&self, u: usize, f: &'static str) -> Vec<usize>;
+    /// A string array field, empty when absent.
+    fn strs(&self, u: usize, f: &'static str) -> Vec<String>;
     fn id(&self, u: usize, f: &'static str) -> Option<usize>;
 
     fn int(&self, u: usize, f: &'static str) -> R<i64> {
@@ -145,6 +151,12 @@ impl Src for GameSave {
             _ => return None,
         })
     }
+    fn strs(&self, u: usize, f: &'static str) -> Vec<String> {
+        match self.get(u, f) {
+            Ok(Value::StrArr(a)) => a.clone(),
+            _ => Vec::new(),
+        }
+    }
     fn ids(&self, u: usize, f: &'static str) -> Vec<usize> {
         match self.get(u, f) {
             Ok(Value::IdArr(a)) => a.iter().filter(|i| !i.is_null()).filter_map(|i| self.block_of(i).ok()).collect(),
@@ -179,6 +191,9 @@ impl Src for TextDoc {
     }
     fn field(&self, u: usize, f: &'static str) -> Option<String> {
         self.units[u].get(f).map(unquote)
+    }
+    fn strs(&self, u: usize, f: &'static str) -> Vec<String> {
+        self.units[u].array(f).into_iter().map(unquote).collect()
     }
     fn ids(&self, u: usize, f: &'static str) -> Vec<usize> {
         self.units[u].array(f).into_iter().filter_map(|id| self.units.iter().position(|x| x.id == id.trim())).collect()
@@ -269,6 +284,8 @@ fn read(s: &dyn Src) -> R<EconomyState> {
             .collect::<R<_>>()?,
         loan_limit: s.int(bank, "loan_limit").unwrap_or(0),
         payment_timer_s: s.flt(bank, "payment_timer").ok(),
+        screen_access: s.strs(econ, "screen_access_list"),
+        flags: s.int(player, "flags").unwrap_or(0).max(0) as u32,
         job,
         offers,
     })
