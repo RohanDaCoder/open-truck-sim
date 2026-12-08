@@ -200,6 +200,15 @@ impl StockSlot {
 /// The source slot's save as it was before this run wrote anything: read once, then reused. Every
 /// write is "the loaded save plus everything since the load", so a write into the source slot
 /// itself (the delivery `autosave`, F6 with `--save-slot quicksave`) does not count the drive twice.
+/// The economy's result for the delivery being saved (see [`note_delivery`]).
+static DELIVERY: std::sync::Mutex<Option<wts_save::game::DeliveryResult>> = std::sync::Mutex::new(None);
+
+/// The economy hands over a booked delivery (pay, XP, damage, parking): the next stock write that
+/// tears the job down records it in `delivery_log` (save-delivery.md 2) and counts the job.
+pub fn note_delivery(r: wts_save::game::DeliveryResult) {
+    *DELIVERY.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+}
+
 fn source_game(profile: &wts_save::profile::Profile, dir: &Path, slot: &str) -> Result<wts_save::game::GameSave> {
     // The document and whether it was a text save (written back the same way).
     type Cache = std::collections::HashMap<PathBuf, (wts_save::bsii::Document, bool)>;
@@ -258,6 +267,14 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: Stock
     if let Some(j) = state.job.as_ref().filter(|j| j.stage == "delivered") {
         let same = game.summary().ok().and_then(|s| s.job).is_some_and(|sj| company_city(&sj.source_company).1 == j.city);
         if same {
+            // The job's own delivery_log entry, when the economy booked the delivery (note_delivery).
+            // Kept, not taken: every write starts from the save as loaded and tears the job down again.
+            let noted = *DELIVERY.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(r) = noted {
+                if let Some(e) = game.job_log_entry(&r).map_err(err)? {
+                    game.add_delivery_log_entry(e.0, true).map_err(err)?;
+                }
+            }
             game.finish_delivered_job(coupled).map_err(err)?;
         }
     }
@@ -702,8 +719,18 @@ mod tests {
             if let Some(t) = done.trailer.as_mut() {
                 t.coupled = false;
             }
+            let entries = |p: &wts_save::profile::Profile| {
+                let g = p.load_game("autosave").unwrap();
+                g.first("delivery_log").ok().map(|l| match g.get(l, "entries").unwrap() { wts_save::bsii::Value::IdArr(a) => a.len(), _ => 0 })
+            };
+            let n0 = entries(&profile);
+            note_delivery(wts_save::game::DeliveryResult { xp: 50, pay: 877, pay_before: 877, cargo_damage: 0.0, parking: 1, teleported: false });
             write_stock(&dir, "autosave", &done, StockSlot::Exit).unwrap();
             let after = load_stock(&dir, "autosave").unwrap();
+            if let (Some(a), Some(b)) = (n0, entries(&profile)) {
+                assert_eq!(b, a + 1, "job delivery_log entry");
+            }
+            *DELIVERY.lock().unwrap() = None;
             assert!(after.stock_job.is_none(), "job still in the save after delivery");
             assert!(after.trailer.is_none() || state.trailer.is_none(), "trailer still in the player's record");
             println!("delivered {} -> {}: job cleared", sj.source.1, sj.target.1);
