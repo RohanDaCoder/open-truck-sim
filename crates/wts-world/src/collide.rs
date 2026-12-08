@@ -46,7 +46,7 @@ use crate::build::MeshClass;
 use crate::sector::{SectorBuilder, SectorPackage};
 
 /// Changes when the build rules or the file layout change.
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 11;
 /// Off: the game gives no shape to anything without a `.pmc`; our visible-wall stand-in is not built.
 const WALLS_FROM_VISIBLE: bool = false;
 const MAGIC: u32 = u32::from_le_bytes(*b"WCOL");
@@ -79,6 +79,8 @@ pub enum Kind {
     Bent = 2,
     /// The model's `coll` part, as authored (prefabs, buildings, map models).
     Coll = 3,
+    /// A `coll` piece of substance `invis` (spec item-collision-and-curves 10.1): it stops the body, never a wheel.
+    CollInvis = 4,
 }
 
 /// A node of a shape's tree. `count > 0`: a leaf holding triangles
@@ -115,8 +117,8 @@ pub struct Placed {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Stats {
     /// Placed copies and their triangles (a shared shape counted per copy), by [`Kind`].
-    pub placed: [u32; 4],
-    pub triangles: [u64; 4],
+    pub placed: [u32; 5],
+    pub triangles: [u64; 5],
     /// Model instances left out on purpose (plants, decals, far scenery).
     pub skipped: u32,
     /// Model instances with nothing to collide with (no walls found, model not in the store).
@@ -206,7 +208,8 @@ impl SectorCollide {
             0 => Kind::Real,
             1 => Kind::Visible,
             2 => Kind::Bent,
-            _ => Kind::Coll,
+            3 => Kind::Coll,
+            _ => Kind::CollInvis,
         };
         let mut stack = [0u32; 64];
         let mut top = 1;
@@ -234,6 +237,47 @@ impl SectorCollide {
                 f(kind, tri);
             }
         }
+    }
+
+    /// The nearest wheel ground of this sector's `coll` parts along a ray given in world `f64`, at most `max`
+    /// away: (distance, unit normal facing back along the ray). Triangles are hit from either side; `invis`
+    /// pieces are not wheel ground (spec item-collision-and-curves 10.1, 10.2). No allocation.
+    pub fn cast_ground(&self, from: [f64; 3], dir: [f32; 3], max: f32) -> Option<(f32, [f32; 3])> {
+        let o = Vec3::from([0, 1, 2].map(|k| (from[k] - self.origin[k]) as f32));
+        let d = Vec3::from(dir);
+        let end = o + d * max;
+        let mut best: Option<(f32, [f32; 3])> = None;
+        self.query(o.min(end), o.max(end), &mut |kind, [a, b, c]| {
+            if kind != Kind::Coll {
+                return;
+            }
+            // Moller-Trumbore, either winding.
+            let (e1, e2) = (b - a, c - a);
+            let p = d.cross(e2);
+            let det = e1.dot(p);
+            if det.abs() < 1e-9 {
+                return;
+            }
+            let inv = 1.0 / det;
+            let s = o - a;
+            let u = s.dot(p) * inv;
+            if !(0.0..=1.0).contains(&u) {
+                return;
+            }
+            let q = s.cross(e1);
+            let v = d.dot(q) * inv;
+            if v < 0.0 || u + v > 1.0 {
+                return;
+            }
+            let t = e2.dot(q) * inv;
+            if t < 0.0 || t > best.map_or(max, |b| b.0) {
+                return;
+            }
+            let n = e1.cross(e2).normalize_or_zero();
+            let n = if n.dot(d) > 0.0 { -n } else { n };
+            best = Some((t, n.to_array()));
+        });
+        best
     }
 
     /// Obstacles from plain triangles in sector coordinates (test pads).
@@ -642,15 +686,27 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
     let mesh = group[0].0;
     let mut steps = Vec::new();
     let mut shapes = 0u32;
+    // Free bodies (`SectorPackage::free`) are knocked aside, not run into: no fixed shape (spec world-content-2 12.2).
+    let free = |inst: u32| pkg.free.binary_search(&inst).is_ok();
     let instances = |f: &mut dyn FnMut(u32, Vec<u32>)| {
         let mut i = 0;
         while i < group.len() {
             let inst = group[i].1;
             let n = group[i..].iter().take_while(|d| d.1 == inst).count();
-            f(inst, group[i..i + n].iter().map(|d| d.2).collect());
+            if !free(inst) {
+                f(inst, group[i..i + n].iter().map(|d| d.2).collect());
+            }
             i += n;
         }
     };
+    let mut i = 0;
+    while i < group.len() {
+        let inst = group[i].1;
+        if free(inst) {
+            steps.push(Step::Skipped);
+        }
+        i += group[i..].iter().take_while(|d| d.1 == inst).count();
+    }
     if (mesh as usize) < pkg.models.len() {
         let path = &pkg.models[mesh as usize];
         if SKIP_WORDS.iter().any(|w| path.contains(w)) {
@@ -668,36 +724,42 @@ fn mesh_steps(pkg: &SectorPackage, vfs: &Vfs, store: &Store, group: &[(u32, u32,
         let bytes = vfs.read(&pmg).ok();
         let mut coll = false;
         if let Some(bytes) = &bytes {
-            let mut by_variant: BTreeMap<usize, Option<u32>> = BTreeMap::new();
+            // Which of the model's materials are `invis` (spec section 10.1): their pieces stop the body, never a
+            // wheel. A material without a `substance` line is `static`, wheel ground.
+            let invis: Vec<bool> = vfs
+                .read(path)
+                .ok()
+                .and_then(|d| wts_formats::model::Descriptor::parse(&d).ok())
+                .and_then(|d| d.materials.into_iter().next())
+                .map(|mats| mats.iter().map(|m| wts_formats::material::Material::load(vfs, m).is_ok_and(|m| m.substance.as_deref() == Some("invis"))).collect())
+                .unwrap_or_default();
+            let mut by_variant: BTreeMap<usize, [Option<u32>; 2]> = BTreeMap::new();
             instances(&mut |inst, subs| {
                 let drawn = view.as_ref().map_or(0, |v| drawn_variant(v, &subs));
                 let shape = *by_variant.entry(drawn).or_insert_with(|| {
                     let keep = |p: usize| view.as_ref().is_none_or(|v| v.shows(drawn, p));
-                    let (cp, mut ct) = wts_formats::model::collision_mesh(bytes, &keep).unwrap_or_else(|e| {
+                    let (cp, ct, mats) = wts_formats::model::collision_mesh_materials(bytes, &keep).unwrap_or_else(|e| {
                         eprintln!("collide: {pmg}: {e:#}");
                         Default::default()
                     });
-                    // A `coll` part holds the drive surface as well as the walls (spec section 9.2). Our wheels
-                    // stand on the drawn ground, so the floor's triangles (facing up more than 45 degrees)
-                    // (either winding) stay out: a few centimetres above the drawn ground they held a trailer's body at
-                    // Barstow's supermarket (34:1).
-                    // PROVISIONAL, waiting on RE (coordinator 2026-12-07): our own rule, not a stock one. Whether
-                    // stock wheel contact uses the coll parts' floors (raised docks, ramps) is asked of reverse
-                    // engineering; replace this filter with the stock rule once it is known.
-                    ct.retain(|t| {
-                        let [a, b, c] = t.map(|i| Vec3::from(cp[i as usize]));
-                        let n = (b - a).cross(c - a);
-                        n.y.abs() <= 0.7 * n.length()
-                    });
-                    (!ct.is_empty()).then(|| {
-                        steps.push(Step::Shape(Made::of(cp.into_iter().map(Vec3::from).collect(), ct)));
-                        shapes += 1;
-                        shapes - 1
+                    // Every triangle of a `coll` part, floors too, whichever way it faces (spec section 10):
+                    // wheel ground unless its piece's substance is `invis`.
+                    let cp: Vec<Vec3> = cp.into_iter().map(Vec3::from).collect();
+                    let is_invis = |m: u32| invis.get(m as usize).copied().unwrap_or(false);
+                    let (ground, body): (Vec<_>, Vec<_>) = ct.iter().zip(&mats).partition(|(_, m)| !is_invis(**m));
+                    [ground, body].map(|list| {
+                        (!list.is_empty()).then(|| {
+                            steps.push(Step::Shape(Made::of(cp.clone(), list.into_iter().map(|(t, _)| *t).collect())));
+                            shapes += 1;
+                            shapes - 1
+                        })
                     })
                 });
-                if let Some(shape) = shape {
-                    coll = true;
-                    steps.push(Step::Place { shape, kind: Kind::Coll, inst, quiet: false });
+                for (shape, kind) in shape.into_iter().zip([Kind::Coll, Kind::CollInvis]) {
+                    if let Some(shape) = shape {
+                        coll = true;
+                        steps.push(Step::Place { shape, kind, inst, quiet: false });
+                    }
                 }
             });
         }
