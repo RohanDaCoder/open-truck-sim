@@ -771,7 +771,12 @@ job-offers-answers.md 11.4 (the offer distance search gives secret and not-on-UI
   lane reaching the target's node. It never drives a HIDDEN or truck-closed lane. Costs follow route-advisor 2.2-2.3
   with the in-city speed column and the roundabout x2 (11.8). Against S1 (6313 pairs): 65 with no road (265 before
   snapping), 4162 exact, 285 off by one; 1750 come out 2+ km shorter than stock (our path leaves the interstate for
-  town streets; being traced), 51 longer.
+  town streets; being traced), 51 longer. `OTS_KM_TRACE="company city company city"` in `km_pairs_env` prints our
+  path item by item (tc flags, L, D, cost, crossing events); `OTS_KM_FRESH=1` builds the table without the cache.
+  Gillette to Rapid City (stock 302, ours 180) and bn_farm to re_train in Gillette (153 against 134): our path runs
+  5.4 and 2.4 km of map on tc-3 town streets (node flags 0x0332.../0x0329..., bit 25 really set) where stock
+  leaves room for about 1 km. Test only, not landed as a rule: costing slow-time items x2 gives 5280 exact of 6248
+  (351 shorter, 276 longer); x5 overshoots (1791 longer). Question with the spec writer.
 - Job 35:3 (ed_mkt Barstow to Page & Price Paper, Oxnard): its way out of the ed_mkt yard needs a hidden item, so the
   drive does not route on main though the offer exists.
 - Job 45:34 (`sg_whs@barstow/truss/bit_rd_svc@barstow`) ends at t=0 with "no route over the road graph to Bitumen" since

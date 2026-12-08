@@ -1133,8 +1133,36 @@ fn km_pairs_env() -> anyhow::Result<()> {
     let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
     let t0 = std::time::Instant::now();
     let cost = wts_freight::mode0::costs(&graph, &wts_freight::mode0::Limits::load(&vfs), &wts_freight::mode0::lane_classes(&vfs), &wts_freight::mode0::Params::default());
-    let table = wts_freight::market_km::load_or_build(&graph, &cost, &fsites, &jobs, &nav_path.with_extension("yardkm"))?;
+    let table = if std::env::var_os("OTS_KM_FRESH").is_some() { wts_freight::market_km::build(&graph, &cost, &fsites, &jobs) } else { wts_freight::market_km::load_or_build(&graph, &cost, &fsites, &jobs, &nav_path.with_extension("yardkm"))? };
     println!("yard km table: {} yards in {:.1} s", table.n, t0.elapsed().as_secs_f64());
+    // OTS_KM_TRACE="company city company city": the items of our cheapest way, one line an item.
+    if let Ok(spec) = std::env::var("OTS_KM_TRACE") {
+        let w: Vec<&str> = spec.split_whitespace().collect();
+        let find = |c: &str, t: &str| fsites.iter().find(|s| s.company == c && s.city == t);
+        if let (Some(a), Some(b)) = (find(w[0], w[1]), find(w[2], w[3])) {
+            use wts_freight::market_km as mk;
+            let (from, to) = (mk::snap(&graph, a).unwrap(), mk::snap(&graph, b).unwrap());
+            let (lv, ar) = (mk::Leaving::new(&graph, 0), mk::Leaving::new(&graph, 1));
+            let path = mk::path_between(&graph, &cost, &lv, &ar, from, to);
+            let (mut sum_d, mut sum_l, mut last) = (0f64, 0f64, u32::MAX);
+            for &e in &path {
+                let x = &graph.edges[e as usize];
+                let (c, d) = cost[e as usize];
+                let l = graph.curve_len.get(e as usize).copied().unwrap_or(x.length);
+                sum_d += f64::from(d);
+                sum_l += f64::from(l);
+                let p = graph.point(e, 0);
+                let f = x.flags;
+                let tags: String = [(wts_nav::eflag::SLOW_TIME, 'S'), (wts_nav::eflag::IN_CITY, 'C'), (wts_nav::eflag::ROUNDABOUT, 'R'), (wts_nav::eflag::MAIN, 'M')].iter().map(|&(b, ch)| if f & b != 0 { ch } else { '.' }).collect();
+                let it = &graph.items[x.item as usize];
+                if x.item != last || x.kind == 1 {
+                    println!("  item {:6} uid {:016x} k{} {tags} L {l:8.1} D {d:8.1} cost {c:8.1} spd {:3} at {:.0},{:.0}  sum D {:.1} km L {:.1} km ev sem {} rule {} cf {:#x}", x.item, it.uid, x.kind, x.speed_kph, p[0], p[2], sum_d / 1000.0, sum_l / 1000.0, x.semaphore, if x.traffic_rule == u16::MAX { "-" } else { graph.name(u32::from(x.traffic_rule)) }, x.curve_flags);
+                }
+                last = x.item;
+            }
+            println!("trace {spec}: {} lanes, D {:.1} km, L {:.1} km", path.len(), sum_d / 1000.0, sum_l / 1000.0);
+        }
+    }
     let snapped: Vec<f64> = fsites
         .iter()
         .filter_map(|s| wts_freight::market_km::snap(&graph, s).map(|n| graph.snap_nodes[n as usize]).map(|q| (0..3).map(|i| (q[i] - s.position[i]).powi(2)).sum::<f64>().sqrt()))
