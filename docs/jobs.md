@@ -777,6 +777,12 @@ job-offers-answers.md 11.4 (the offer distance search gives secret and not-on-UI
   5.4 and 2.4 km of map on tc-3 town streets (node flags 0x0332.../0x0329..., bit 25 really set) where stock
   leaves room for about 1 km. Test only, not landed as a rule: costing slow-time items x2 gives 5280 exact of 6248
   (351 shorter, 276 longer); x5 overshoots (1791 longer). Question with the spec writer.
+  2026-12-08, route-advisor 12.2-12.3 applied: a prefab curve's L is max(chord, stored length) (no change on S1);
+  the stop wait comes from `traffic_rules.sii` units with `rule: "stop"` or a stop in `additional_rules`
+  (`mode0::stop_rules`: stop, cross_line_s, speed_bump_s and the train and tram stops; +9 exact); the light wait
+  needs prefab flag bit 19 (6193 prefabs have it, as the spec's census; only 6170 of the 19920 prefabs with
+  semaphore curves keep the wait): -183 exact. Now 3986 exact, 276 off by one, 1944 shorter, 42 longer. The lights
+  we counted before were hiding part of the town-street gap; the question stays open.
 - Job 35:3 (ed_mkt Barstow to Page & Price Paper, Oxnard): its way out of the ed_mkt yard needs a hidden item, so the
   drive does not route on main though the offer exists.
 - Job 45:34 (`sg_whs@barstow/truss/bit_rd_svc@barstow`) ends at t=0 with "no route over the road graph to Bitumen" since
