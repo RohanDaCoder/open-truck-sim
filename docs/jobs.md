@@ -762,18 +762,20 @@ job-offers-answers.md 11.4 (the offer distance search gives secret and not-on-UI
 - `offers.rs` plans its own road metres with `RouteScratch::allowing_hidden` (8263f5ab): an offer starts at a load place
   inside the yard, on the yard's own roads. Without it, 44 of the 155 Barstow offers of seeds 34, 1 and 3 have no road
   (most of sg_whs, cm_brx_pln and ed_mkt, every Oxnard job of ed_mkt). How stock routes from inside a yard is not in the specs.
-- `market_km.rs` (the stock generator's km) never drives through a HIDDEN edge and starts at the source's gate. Against
-  the stock save S1, 265 of 6313 company pairs then have no road although stock gives them a km; most are farms (bn_farm
-  El Centro, sc_frm Indio, evg_frm Council Bluffs) as source or target. So the bits we mark HIDDEN likely include items
-  stock routes through. Asked the specs lane which flags those are.
+- `market_km.rs` (the stock generator's km) goes from snap node to snap node (job-offers-answers 11.7 (3)): the map
+  nodes whose joined items are all visible roads or prefabs, open to trucks (node flag bits 5 and 28 clear) and on a
+  lane that is not hidden (`Graph::snap_nodes`, `edge_snap`, nav FORMAT 8). Each company snaps to the nearest such
+  node in a 200.125 m box around its company item; it starts on every open lane leaving that node and ends on any
+  lane reaching the target's node. It never drives a HIDDEN or truck-closed lane. Stock first moves the point to the
+  company prefab's nearest "prefab exit" map point; not done, because the map point record layout is not in the specs
+  (asked the RE lane). Against S1 (6313 pairs): 70 with no road (265 before), 4119 exact, 303 off by one; 1766 come out
+  2+ km shorter than stock (slow-time question with the spec writer), 55 longer.
 - Job 35:3 (ed_mkt Barstow to Page & Price Paper, Oxnard): its way out of the ed_mkt yard needs a hidden item, so the
   drive does not route on main though the offer exists.
 - Job 45:34 (`sg_whs@barstow/truss/bit_rd_svc@barstow`) ends at t=0 with "no route over the road graph to Bitumen" since
   fa74eefd; like 35:3, its way out of the sg_whs yard needs a hidden item. Before that it ended `Ok(Driving)` at the
   PAVEMENT ENDS sign pole (-96615.8, 11822.8), a dynamic Sign in stock (world-content-2 22.3). The gate jobs are 17:34
   and 3:1, named in the justfile.
-- job-offers-answers 11.5 (3) now says how stock gets out of the yard: each company end snaps to the nearest map node
-  within 200 m of the company prefab's exit map point whose items are all visible and open to trucks. Not built yet.
 
 ### Bakersfield offer 9 through `ots play --job 9 --seed 1 --city bakersfield --script` (2026-12-08, first-job drive)
 American Lines (aml_rail_str) to HMS Machinery (hms_con_svc), 2.46 km, forklifts on a dropdeck, pay 1506 (offer table, not the stock first-job pick).

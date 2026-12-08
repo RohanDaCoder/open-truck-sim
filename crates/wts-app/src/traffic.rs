@@ -53,8 +53,6 @@ const SIGNAL_MARGIN: f64 = 1000.0;
 /// The moving set's origin snaps to this grid, meters.
 const ORIGIN_GRID: f64 = 256.0;
 /// Full-throttle acceleration of AI cars and trucks, m/s2 (ours; no stock measurement).
-const CAR_ACCEL: f32 = 1.5;
-const TRUCK_ACCEL: f32 = 0.8;
 /// Half the width of the player's truck and trailer as traffic sees them, meters (8.5 ft bodies).
 const PLAYER_HALF_WIDTH: f32 = 1.3;
 /// The trailer's nose ahead of the tractor's last axle, meters.
@@ -302,7 +300,8 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
         slots.push(parts);
         let body = &models[c.chassis].mesh;
         // Models look along -Z: the front bumper is the smallest z.
-        kinds.push(Kind { front: (-body.min[2]).max(1.0), back: body.max[2].max(1.0), half_width: body.max[0].max(-body.min[0]).clamp(0.7, 1.4), truck: c.def.truck, max_speed: (c.def.max_speed_kph / 3.6).max(8.0), accel: if c.def.truck { TRUCK_ACCEL } else { CAR_ACCEL } });
+        let k = Kind::sized((-body.min[2]).max(1.0), body.max[2].max(1.0), body.max[0].max(-body.min[0]).clamp(0.7, 1.4), c.def.truck).with_def(&c.def);
+        kinds.push(Kind { max_speed: k.max_speed.max(8.0), ..k });
     }
     drop(material);
 
@@ -372,7 +371,8 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
     // The player's truck as traffic sees it: bumper to the end of the frame (no trailer yet).
     let (first, last) = spec.axles.iter().fold((0.0f32, 0.0f32), |(a, b), x| (a.min(x.z), b.max(x.z)));
     let boxes = kinds.iter().map(|k| [k.front, k.back, k.half_width]).collect(); // spawn_sweep.rs: the bodies a job trailer may not be made in
-    let sim = Sim::new(graph, signals.clone(), kinds, TARGET, vehicles::stop_rule_params(vfs));
+    let mut sim = Sim::new(graph, signals.clone(), kinds, TARGET, vehicles::stop_rule_params(vfs));
+    sim.set_limits(wts_traffic::limits::Limits::load(vfs, true)); // ATS: mph tables
     Ok(TrafficDraw {
         traffic: Traffic::new(sim),
         boxes,
