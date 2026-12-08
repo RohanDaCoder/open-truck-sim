@@ -13670,6 +13670,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wts-stock"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "wts-nav",
+ "wts-save",
+]
+
+[[package]]
 name = "wts-stream"
 version = "0.0.1"
 dependencies = [

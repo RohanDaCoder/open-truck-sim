@@ -54,7 +54,8 @@ spec states it, stop and send the question to the coordinator.
 - Real game: only through Roadwright's `rw-runner` (muted, own home under `run/`, never the owner's
   Documents profiles); to drive it use `run/ots-control/bin/rw-run.exe game ...` or the `rw-game` MCP
   with ROADWRIGHT_REPO=A:/dev/roadwright and RW_GAME_HOME under `run/` (usage: Roadwright's
-  rw-runner README on branch `ots-control`).
+  rw-runner README on branch `ots-control`). Stock-game runs start from their run home, never
+  through spira, and use the kit `ots-stock` (crates/wts-stock: import, up, teleport, save, export).
 - Heavy runs at BelowNormal, 10 minutes max; kill only your own PIDs. Do not overwrite the shared
   cook caches under `A:/dev/cache`. Clean up test output, target dirs and worktrees when done.
 - Find files by name with `ds search <words> --agent` (dirscape index, every drive, under 0.1 s); never `find /`.
