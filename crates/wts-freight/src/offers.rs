@@ -239,7 +239,7 @@ mod tests {
 
     fn site(flags: &[u32]) -> Site {
         let spots = flags.iter().map(|&flags| Spot { position: [0.0; 3], heading: [0.0, 1.0], flags }).collect();
-        Site { company: String::new(), city: String::new(), position: [0.0; 3], spots, gates: Vec::new() }
+        Site { company: String::new(), city: String::new(), position: [0.0; 3], spots, gates: Vec::new(), prefab: 0 }
     }
 
     #[test]

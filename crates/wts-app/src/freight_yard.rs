@@ -1158,6 +1158,15 @@ fn km_pairs_env() -> anyhow::Result<()> {
         }
         println!("snapped yards with no open lane out {none}, with a MAIN lane out {main}");
     }
+    let with_exit = fsites.iter().filter(|s| s.prefab != 0 && graph.exits.binary_search_by_key(&s.prefab, |x| x.prefab).is_ok()).count();
+    println!("exit points {}; yards whose prefab has one {with_exit} of {}", graph.exits.len(), fsites.len());
+    let item_uids: std::collections::HashSet<u64> = graph.items.iter().map(|i| i.uid).collect();
+    let no_prefab = fsites.iter().filter(|s| s.prefab == 0).count();
+    let not_item = fsites.iter().filter(|s| s.prefab != 0 && !item_uids.contains(&s.prefab)).count();
+    println!("  yards with no prefab uid {no_prefab}, prefab not a graph item {not_item}");
+    for s in fsites.iter().filter(|s| graph.exits.binary_search_by_key(&s.prefab, |x| x.prefab).is_err()).take(4) {
+        println!("  no exit: {}@{} prefab {:#x}", s.company, s.city, s.prefab);
+    }
     let mut sorted = snapped.clone();
     sorted.sort_by(f64::total_cmp);
     println!("snap nodes {}; yards snapped {} of {}, distance median {:.1} m, 90% {:.1} m", graph.snap_nodes.len(), sorted.len(), fsites.len(), sorted.get(sorted.len() / 2).copied().unwrap_or(0.0), sorted.get(sorted.len() * 9 / 10).copied().unwrap_or(0.0));

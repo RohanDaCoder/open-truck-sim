@@ -23,7 +23,7 @@ pub const NONE: u32 = u32::MAX;
 /// The trailer length the start lane is picked for (a 53 ft box; the place only moves the start a few metres).
 const START_TRAILER_M: f32 = 16.2;
 /// Bump the last byte when the search changes.
-const MAGIC: &[u8; 8] = b"OTSKM\0\0\x08";
+const MAGIC: &[u8; 8] = b"OTSKM\0\0\x0a";
 
 /// km from every yard to every yard, a row a source.
 pub struct KmTable {
@@ -112,15 +112,26 @@ fn start(graph: &Graph, site: &Site) -> Option<Hit> {
     gate.and_then(|g| graph.nearest_with(*g, 1.0, eflag::TO_MAIN).filter(|h| h.distance < 8.0)).or_else(|| leave(graph, site, START_TRAILER_M, 0).map(|l| l.0))
 }
 
+/// P of 11.7 (3) steps 1-2 and 11.9: the company item's node, moved to the company prefab's nearest
+/// exit map point by 3D distance (the first in file order on a tie); a prefab with no exit point uses
+/// its nearest map node with an item on both sides (the site's gates); with neither, P stays.
+pub fn start_point(graph: &Graph, site: &Site) -> [f64; 3] {
+    let p = site.position;
+    let d2 = |q: &[f64; 3]| (0..3).map(|i| (q[i] - p[i]).powi(2)).sum::<f64>();
+    let from = graph.exits.partition_point(|x| x.prefab < site.prefab);
+    let exits = graph.exits[from..].iter().take_while(|x| x.prefab == site.prefab && site.prefab != 0).map(|x| &x.pos);
+    // min_by keeps the first of equal elements.
+    let nearest = |it: &mut dyn Iterator<Item = &[f64; 3]>| it.min_by(|a, b| d2(a).total_cmp(&d2(b))).copied();
+    nearest(&mut exits.into_iter()).or_else(|| nearest(&mut site.gates.iter())).unwrap_or(p)
+}
+
 /// Half the side of the box a company record snaps in (job-offers-answers.md 11.7 (3) step 3).
 const SNAP_BOX_M: f64 = 200.125;
 
 /// The snap node of a company record (11.7 (3)): the nearest [`Graph::snap_nodes`] entry by 3D
-/// distance in a box of 200 m (+0.125) around P. P is the company item's own node (step 1). Not done:
-/// step 2, moving P to the company prefab's nearest "prefab exit" map point (the map point record
-/// layout is not in the specs yet).
+/// distance in a box of 200 m (+0.125) around P (see [`start_point`]).
 pub fn snap(graph: &Graph, site: &Site) -> Option<u32> {
-    let p = site.position;
+    let p = start_point(graph, site);
     let inside = |q: &[f64; 3]| (0..3).all(|i| (q[i] - p[i]).abs() <= SNAP_BOX_M);
     let d2 = |q: &[f64; 3]| (0..3).map(|i| (q[i] - p[i]).powi(2)).sum::<f64>();
     graph.snap_nodes.iter().enumerate().filter(|(_, q)| inside(q)).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1))).map(|(i, _)| i as u32)
