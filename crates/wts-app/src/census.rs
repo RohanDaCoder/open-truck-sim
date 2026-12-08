@@ -180,15 +180,25 @@ impl Tables {
         if let Some(m) = self.mat_info.read().unwrap().get(&gid) {
             return m.clone();
         }
-        let (path, hex) = key.rsplit_once('#').filter(|(_, h)| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit())).map_or((key, None), |(p, h)| (p, Some(h)));
-        // Sign-board materials are made at run time and are not in the store: read them from the game files.
-        let parsed = match self.store.material(path, dec).and_then(MaterialView::new) {
-            Some(v) => Some(v.to_material(path)),
-            None => wts_formats::material::Material::load(&self.vfs, path.trim_start_matches('/')).ok(),
+        let mut info_of = |key: &str| {
+            let (path, hex) = key.rsplit_once('#').filter(|(_, h)| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit())).map_or((key, None), |(p, h)| (p, Some(h)));
+            // Sign-board materials are made at run time and are not in the store: read them from the game files.
+            let parsed = match self.store.material(path, dec).and_then(MaterialView::new) {
+                Some(v) => Some(v.to_material(path)),
+                None => wts_formats::material::Material::load(&self.vfs, path.trim_start_matches('/')).ok(),
+            };
+            parsed.map(|m| wts_render::scene::material_info_of(&m, hex))
         };
-        let info = match parsed {
-            Some(m) => {
-                let i = wts_render::scene::material_info_of(&m, hex);
+        // A two-layer ground pair (`wts_render::scene::ground_pair`): A with B as its over layer.
+        let info = match wts_render::scene::ground_pair(key) {
+            Some((a, b)) => info_of(a).map(|a| match info_of(b) {
+                Some(b) => wts_render::scene::ground_pair_info(a, &b),
+                None => a,
+            }),
+            None => info_of(key),
+        };
+        let info = match info {
+            Some(i) => {
                 let mut tex = Vec::new();
                 if !i.hidden {
                     for t in i.texture.iter().chain(i.layers.iter().flatten()) {

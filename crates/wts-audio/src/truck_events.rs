@@ -1,7 +1,7 @@
 //! Plays the game's authored FMOD Studio events (`engine`, `exhaust`, `turbo`,
 //! `tires`, and `aero_noise`) scaled by the `master.bank` mixer bus hierarchy
-//! and `def/game_data.sii` cab attenuation (`interior_sound_volume`,
-//! `interior_sound_pitch`).
+//! and, in the cab view, the truck's window filters ([`crate::cab_eq`]; stock applies no `interior_sound_volume`
+//! or `interior_sound_pitch` to them, `sound-rules` 7).
 //!
 //! Public sources:
 //! - FMOD Studio User Manual 2.03 (events, parameters, buses, auto-pitch).
@@ -14,13 +14,18 @@ use crate::decode;
 use crate::fev::{Bank, db_to_gain};
 use crate::fev_play::EventInstance;
 use crate::fsb5::{Fsb5, bank_fsb5};
-use crate::mixer::{Handle, Sound, VoiceParams};
-use crate::truck_buses::{Bus, bus_gain, event_rolloff, window_gain};
+use crate::cab_eq::{CabUnits, cab_paths, cabin_out};
+use crate::mixer::{Filter, Handle, Sound, VoiceParams};
+use crate::truck_buses::event_rolloff;
+use crate::truck_slots::{SlotEvents, SlotProto};
 use crate::truck_sound::{Surface, TruckSound, TruckSoundState};
 use crate::truck_synth::{OneShots, RealSamples, SynthBank, SynthTruck};
 
 /// Speed conversion: `speed` in `tires.bank` and `noise.bank` is km/h (`0..200`).
 const KMH: f32 = 3.6;
+/// Speed (km/h) above which the truck counts as rolling for the aero and cab noise (ours: `sound-rules` 3.3 says "a
+/// few km/h", not measured).
+pub const ROLLING_KMH: f32 = 0.5;
 
 /// Selectable layers for offline measurement (`level_compare`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,28 +42,46 @@ pub struct BusGains {
     pub exhaust: f32,
     pub turbo: f32,
     pub noise: f32,
-    pub interior_vol: f32,
-    pub interior_pitch: f32,
 }
 
 impl Default for BusGains {
     fn default() -> Self {
-        Self { engine: 1.0, exhaust: 1.0, turbo: 1.0, noise: 1.0, interior_vol: 0.25, interior_pitch: 0.8 }
+        Self { engine: 1.0, exhaust: 1.0, turbo: 1.0, noise: 1.0 }
     }
 }
 
-/// Pre-decoded events and bus gains ready to instantiate an [`EventTruck`].
+/// Events laid out with their samples decoded (on the loader thread), and bus gains: an [`EventTruck`] clones them,
+/// so nothing is parsed or decoded on the game thread.
 pub struct LoadedEvents {
-    pub bank_bytes: Vec<u8>,
-    pub bank_guids: String,
-    pub tire_bytes: Vec<u8>,
-    pub tire_guids: String,
-    pub noise_bytes: Vec<u8>,
-    pub noise_guids: String,
+    /// `engine/engine`, `engine/exhaust`, `engine/turbo` of the truck's bank.
+    pub engine: [Option<EventInstance>; 3],
+    /// `asphalt`, `gravel`, `grass`, `rumble` of `tires.bank`.
+    pub tires: [Option<EventInstance>; 4],
+    /// `noise/aero_noise` of `noise.bank`.
+    pub wind: Option<EventInstance>,
+    /// The truck's own sound slots ([`crate::truck_slots`]); empty until [`LoadedEvents::with_slots`].
+    pub slots: Vec<SlotProto>,
     pub buses: BusGains,
+    /// The truck's cab window filters ([`crate::cab_eq`]); flat until [`LoadedEvents::with_slots`].
+    pub cab: CabUnits,
 }
 
-/// Loads event bank bytes + `master.bank` bus gains + `def/game_data.sii` settings off-thread.
+impl LoadedEvents {
+    /// Adds the truck's sound slots (`truck` as the game spells it, `kenworth.w900`) that the one-shot player drives.
+    pub fn with_slots(mut self, read: &dyn Fn(&str) -> Option<Vec<u8>>, truck: &str) -> LoadedEvents {
+        let refs = crate::truck_slots::resolve(read, truck);
+        self.slots = crate::truck_slots::load_slots(read, &refs, crate::truck_slots::ONE_SHOT_SLOTS);
+        self.cab = CabUnits::load(read, truck);
+        self
+    }
+}
+
+fn three<const N: usize>(v: Option<Vec<Option<EventInstance>>>) -> [Option<EventInstance>; N] {
+    let mut v = v.unwrap_or_default();
+    std::array::from_fn(|i| v.get_mut(i).and_then(Option::take))
+}
+
+/// Loads event bank bytes and `master.bank` bus gains off-thread.
 pub fn load_event_data(read: &dyn Fn(&str) -> Option<Vec<u8>>, truck_bank: &str) -> Option<LoadedEvents> {
     let bank_bytes = read(truck_bank)?;
     let bank_guids = String::from_utf8_lossy(&read(&format!("{truck_bank}.guids"))?).into_owned();
@@ -66,6 +89,9 @@ pub fn load_event_data(read: &dyn Fn(&str) -> Option<Vec<u8>>, truck_bank: &str)
     let tire_guids = String::from_utf8_lossy(&read("sound/tires/tires.bank.guids")?).into_owned();
     let noise_bytes = read("sound/truck/noise.bank")?;
     let noise_guids = String::from_utf8_lossy(&read("sound/truck/noise.bank.guids")?).into_owned();
+    let engine = three(Some(parse_bank_with_cache(&bank_bytes, &bank_guids, &["event:/engine/engine", "event:/engine/exhaust", "event:/engine/turbo"])?));
+    let tires = three(parse_bank_with_cache(&tire_bytes, &tire_guids, &["event:/asphalt", "event:/gravel", "event:/grass", "event:/rumble"]));
+    let [wind] = three(parse_bank_with_cache(&noise_bytes, &noise_guids, &["event:/noise/aero_noise"]));
 
     let mut buses = BusGains::default();
     if let (Some(mb), Some(mg)) = (read("sound/master/master.bank"), read("sound/master/master.bank.guids"))
@@ -85,28 +111,7 @@ pub fn load_event_data(read: &dyn Fn(&str) -> Option<Vec<u8>>, truck_bank: &str)
             buses.noise = db_to_gain(db);
         }
     }
-    if let Some(gd) = read("def/game_data.sii") {
-        let text = String::from_utf8_lossy(&gd);
-        if let Some(v) = parse_sii_float(&text, "interior_sound_volume") {
-            buses.interior_vol = v.clamp(0.05, 1.0);
-        }
-        if let Some(v) = parse_sii_float(&text, "interior_sound_pitch") {
-            buses.interior_pitch = v.clamp(0.5, 1.2);
-        }
-    }
-    Some(LoadedEvents { bank_bytes, bank_guids, tire_bytes, tire_guids, noise_bytes, noise_guids, buses })
-}
-
-fn parse_sii_float(text: &str, key: &str) -> Option<f32> {
-    for line in text.lines() {
-        let l = line.split("//").next().unwrap_or("").trim();
-        if let Some(rest) = l.strip_prefix(key)
-            && let Some(val) = rest.trim_start().strip_prefix(':')
-        {
-            return val.trim().parse().ok();
-        }
-    }
-    None
+    Some(LoadedEvents { engine, tires, wind, slots: Vec::new(), buses, cab: CabUnits::default() })
 }
 
 fn parse_bank_with_cache(bytes: &[u8], guids: &str, paths: &[&str]) -> Option<Vec<Option<EventInstance>>> {
@@ -132,6 +137,53 @@ fn parse_bank_with_cache(bytes: &[u8], guids: &str, paths: &[&str]) -> Option<Ve
     Some(out)
 }
 
+/// The engine events' `play` (`sound-rules` section 7, `[code]`): the engine sound is on in the states starting and
+/// running, and stops by `play` falling. 1 while the starter turns or the engine runs, else 0.
+/// The turbo event's `turbo` target at `rpm` and `load`, and the time constant (s) to approach it from `now`
+/// (`sound-rules` 1.3, a fit within about 0.02 of the measured traces, `[inferred]`): 0.075 x sqrt(rpm / 600) + 0.586 x L
+/// with L = max(0, (load - 0.05) / 0.95); 0.7 s rising, 0.6 s falling.
+pub fn turbo_target(rpm: f32, load: f32, now: f32) -> (f32, f32) {
+    let l = ((load.clamp(0.0, 1.0) - 0.05) / 0.95).max(0.0);
+    let target = 0.075 * (rpm.max(0.0) / 600.0).sqrt() + 0.586 * l;
+    (target, if target > now { 0.7 } else { 0.6 })
+}
+
+pub fn engine_play(engine_on: bool, cranking: bool) -> f32 {
+    if engine_on || cranking { 1.0 } else { 0.0 }
+}
+
+/// Whether an engine event instance is running, and the `play` it last had. The bank's engine, exhaust and turbo
+/// events hold their loop region while `play` is above 0.1, then play their run-down; the engine and turbo end
+/// themselves with a stop command, the exhaust just falls silent past its loop. Each start of the engine (`play`
+/// rising from 0) starts the instance again from the top, as a new FMOD start does.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Life {
+    pub playing: bool,
+    pub last_play: f32,
+}
+
+/// One update of [`Life`]: the new state, and whether the instance must restart from the top now.
+pub fn life_step(life: Life, play: f32, finished: bool) -> (Life, bool) {
+    let rising = play > 0.0 && life.last_play <= 0.0;
+    let playing = rising || (life.playing && !finished);
+    (Life { playing, last_play: play }, rising)
+}
+
+/// Drives one engine event for a frame: lifecycle, then advance. False while it is idle (nothing to apply).
+fn drive_life(ev: &mut EventInstance, life: &mut Life, play: f32, dt: f32) -> bool {
+    let (next, restart) = life_step(*life, play, ev.finished());
+    *life = next;
+    if restart {
+        ev.restart();
+    }
+    if !life.playing {
+        return false;
+    }
+    ev.set_parameter("play", play);
+    ev.advance(dt);
+    true
+}
+
 /// Real-event truck sound player implementing [`TruckSound`]. Zero heap allocation in `update`.
 pub struct EventTruck {
     engine: Option<EventInstance>,
@@ -154,15 +206,33 @@ pub struct EventTruck {
     spool: f32,
     started: bool,
     solo: Option<EventLayer>,
+    /// Lifecycle of the engine, exhaust and turbo instances.
+    life: [Life; 3],
+    /// rpm, load, brake, turbo, play, cab as last sent (`TruckSound::params`).
+    sent: [f32; 6],
+    cab_units: CabUnits,
+    /// The cab path last sent to the mixer.
+    paths: Option<[Filter; 3]>,
 }
 
 impl EventTruck {
-    /// Decodes only the required event samples once; caller may invoke on a worker thread.
+    /// Clones the loaded instances (no parsing or decoding here: `load_event_data` did that on the loader thread).
     pub fn from_loaded(data: &LoadedEvents, synth: Arc<SynthBank>, real: Arc<OnceLock<RealSamples>>) -> Option<Self> {
-        let mut eng = parse_bank_with_cache(&data.bank_bytes, &data.bank_guids, &["event:/engine/engine", "event:/engine/exhaust", "event:/engine/turbo"])?;
-        let mut tires = parse_bank_with_cache(&data.tire_bytes, &data.tire_guids, &["event:/asphalt", "event:/gravel", "event:/grass", "event:/rumble"])?;
-        let mut wind = parse_bank_with_cache(&data.noise_bytes, &data.noise_guids, &["event:/noise/aero_noise"])?;
+        let mut eng = data.engine.clone();
+        let mut tires = data.tires.clone();
+        let mut wind = [data.wind.clone()];
+        let mut oneshots = OneShots::new(synth, real);
+        // The engine event plays its own start and stop parts (E2, E4 in the sound audit): no one-shot copies.
+        oneshots.engine_shots = eng[0].is_none();
+        // The truck's own slots play the effects their bank events define (audit F1 to F5).
+        if !data.slots.is_empty() {
+            oneshots.slots = Some(SlotEvents::new(&data.slots));
+        }
         Some(Self {
+            life: [Life::default(); 3],
+            cab_units: data.cab,
+            paths: None,
+            sent: [0.0; 6],
             engine: eng[0].take(),
             exhaust: eng[1].take(),
             turbo: eng[2].take(),
@@ -172,7 +242,7 @@ impl EventTruck {
             tire_rumble: tires[3].take(),
             wind: wind[0].take(),
             buses: data.buses,
-            oneshots: OneShots::new(synth, real),
+            oneshots,
             load: 0.0,
             torque_smooth: 0.0,
             load_step_carry: 0.0,
@@ -194,12 +264,18 @@ impl EventTruck {
 
     /// Advances timeline past the initial engine start-up clip for steady-state benching.
     pub fn settle_steady(&mut self, rpm: f32, load: f32, kmh: f32) {
+        self.life = [Life { playing: true, last_play: 1.0 }; 3];
         for ev in [&mut self.engine, &mut self.exhaust, &mut self.turbo].into_iter().flatten() {
             ev.set_parameter("play", 1.0);
             ev.set_parameter("rpm", rpm);
             ev.set_parameter("load", load);
             ev.set_parameter("brake", 0.0);
-            ev.set_parameter("turbo", load);
+        }
+        self.spool = turbo_target(rpm, load, 0.0).0;
+        if let Some(t) = &mut self.turbo {
+            t.set_parameter("turbo", self.spool);
+        }
+        for ev in [&mut self.engine, &mut self.exhaust, &mut self.turbo].into_iter().flatten() {
             ev.advance(1.5);
         }
         if let Some(t) = &mut self.tire_asphalt {
@@ -253,50 +329,60 @@ impl TruckSound for EventTruck {
         let thr_change = if dt > 1e-4 { ((s.throttle - self.last_throttle) / dt).clamp(-1.0, 1.0) } else { 0.0 };
         self.last_throttle = s.throttle;
         self.cab += (cab_now - self.cab) * toward(0.12);
-        let boost = if s.turbo >= 0.0 { s.turbo.min(1.0) } else { self.load * ((rpm - 900.0) / 800.0).clamp(0.0, 1.0) };
-        self.spool += (boost - self.spool) * toward(if boost > self.spool { 0.7 } else { 0.35 });
+        // The turbo event's `turbo` (`sound-rules` 1.3 fit, see `turbo_target`).
+        let (target, tau) = turbo_target(rpm, self.load, self.spool);
+        self.spool += (target - self.spool) * toward(tau);
 
-        // Buses (`truck_buses`, spec section 2): the outside buses reach the cab through the window returns at
-        // `interior_sound_volume` (0.25, kept) times their gain; per-event distance roll-off is a placeholder (0 m: none).
-        let window = window_gain(s.cabin_out, s.wnd_left, s.wnd_right);
-        let cab_gain = bus_gain(Bus::Engine, self.cab, self.buses.interior_vol, window);
+        // Cab view (`sound-rules` 2.3, 2.4): the outside buses reach the listener only through the mixer's cab path (the
+        // window returns with the truck's own EQ), so their voices go there at bus level; outside the cab the path
+        // passes them unchanged. The camera change is immediate. Per-event distance roll-off is a placeholder (0 m: none).
+        let co = cabin_out(s.in_cab, s.cabin_rot, s.wnd_left);
+        let paths = cab_paths(&self.cab_units, s.in_cab, co, s.wnd_left, s.wnd_right, audio.rate());
+        if self.paths != Some(paths) && audio.cab_paths(paths).is_ok() {
+            self.paths = Some(paths);
+        }
+        let dry = if s.in_cab { self.cab_units.dry((s.wnd_left + s.wnd_right).clamp(0.0, 2.0) * 0.5) } else { 1.0 };
+        self.oneshots.cab_route = Some(dry);
+        let cab_gain = 1.0;
         let far = |event: &str| event_rolloff(event, s.source_distance);
-        // Apply a mild pitch-down (`interior_sound_pitch`) only slightly on exterior noise in cab.
-        let cab_pitch = 1.0 + (self.buses.interior_pitch - 1.0) * 0.25 * self.cab;
+        // No pitch change in the cab: stock applies no `interior_sound_pitch` to the truck (`sound-rules` 7; audit E6).
         let kmh = (s.speed.abs() * KMH).min(200.0);
-        let play = if s.engine_on { 1.0 } else { 0.0 };
+        let play = engine_play(s.engine_on, s.cranking);
 
         let en_on = matches!(self.solo, None | Some(EventLayer::Engine));
         let ti_on = matches!(self.solo, None | Some(EventLayer::Tire));
         let wi_on = matches!(self.solo, None | Some(EventLayer::Wind));
+        let en_gain = f32::from(u8::from(en_on));
+        self.sent = [rpm, self.load, brake, self.spool, play, self.cab];
 
+        // The events play their own start when `play` rises and their own run-down when it falls (audit E1 to E4), so
+        // the bus gain does not follow `play`.
         if let Some(ev) = &mut self.engine {
             ev.set_parameter("rpm", rpm);
             ev.set_parameter("load", self.load);
             ev.set_parameter("brake", brake);
             ev.set_parameter("thr_change", thr_change);
-            ev.set_parameter("turbo", self.spool); // this truck's engine event reads `turbo` as well (the idle layers' turbo whine)
-            ev.set_parameter("play", play);
-            ev.advance(dt);
-            let bus = self.buses.engine * cab_gain * far("engine/engine") * f32::from(u8::from(en_on)) * play;
-            ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch: pitch * cab_pitch, ..VoiceParams::default() });
+            if drive_life(ev, &mut self.life[0], play, dt) {
+                let bus = self.buses.engine * cab_gain * far("engine/engine") * en_gain;
+                ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
+            }
         }
         if let Some(ev) = &mut self.exhaust {
             ev.set_parameter("rpm", rpm);
             ev.set_parameter("load", self.load);
             ev.set_parameter("thr_change", thr_change);
-            ev.set_parameter("play", play);
-            ev.advance(dt);
-            let bus = self.buses.exhaust * cab_gain * far("engine/exhaust") * f32::from(u8::from(en_on)) * play;
-            ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch: pitch * cab_pitch, ..VoiceParams::default() });
+            if drive_life(ev, &mut self.life[1], play, dt) {
+                let bus = self.buses.exhaust * cab_gain * far("engine/exhaust") * en_gain;
+                ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
+            }
         }
         if let Some(ev) = &mut self.turbo {
             ev.set_parameter("turbo", self.spool);
             ev.set_parameter("load", self.load);
-            ev.set_parameter("play", play);
-            ev.advance(dt);
-            let bus = self.buses.turbo * cab_gain * far("engine/turbo") * f32::from(u8::from(en_on)) * play;
-            ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch: pitch * cab_pitch, ..VoiceParams::default() });
+            if drive_life(ev, &mut self.life[2], play, dt) {
+                let bus = self.buses.turbo * cab_gain * far("engine/turbo") * en_gain;
+                ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
+            }
         }
 
         let tires = [
@@ -313,8 +399,8 @@ impl TruckSound for EventTruck {
                 ev.set_parameter("note", 1.0);
                 ev.advance(dt);
                 let active = f32::from(u8::from(ti_on && s.surface == surf && kmh > 0.2));
-                let bus = self.buses.noise * cab_gain * far("noise/aero_noise") * active;
-                ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch: pitch * cab_pitch, ..VoiceParams::default() });
+                let bus = self.buses.noise * cab_gain * active;
+                ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
             }
         }
 
@@ -322,14 +408,18 @@ impl TruckSound for EventTruck {
             ev.set_parameter("aero_speed", kmh);
             ev.set_parameter("aero_wnd", 0.0);
             ev.advance(dt);
-            let active = f32::from(u8::from(wi_on && kmh > 0.5));
+            let active = f32::from(u8::from(wi_on && kmh > ROLLING_KMH));
             let bus = self.buses.noise * cab_gain * far("noise/aero_noise") * active;
-            ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch: pitch * cab_pitch, ..VoiceParams::default() });
+            ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
         }
 
         if self.solo.is_none() {
             self.oneshots.update(audio, s, dt, self.cab);
         }
+    }
+
+    fn params(&self) -> Option<[f32; 6]> {
+        Some(self.sent)
     }
 
     fn report(&self) -> String {
@@ -388,6 +478,10 @@ impl TruckSound for SwitchTruck {
         }
     }
 
+    fn params(&self) -> Option<[f32; 6]> {
+        self.events.as_ref().and_then(TruckSound::params)
+    }
+
     fn report(&self) -> String {
         if let Some(ev) = &self.events {
             ev.report()
@@ -430,6 +524,48 @@ fn load_steps(carry: &mut f32, dt: f32) -> usize {
 mod tests {
     use super::*;
     use crate::fev::{Bus, BusKind, Guid, Routing};
+
+    #[test]
+    fn turbo_follows_the_measured_steady_values_and_time_constants() {
+        // `sound-rules` 1.3 measured points: 0.075 at idle (600 rpm, load 0.05), 0.667 held at load 1 and 700 rpm,
+        // 0.11 at closed throttle and 1200 rpm (the fit is within about 0.02).
+        assert!((turbo_target(600.0, 0.05, 0.0).0 - 0.075).abs() < 1e-4);
+        assert!((turbo_target(700.0, 1.0, 0.0).0 - 0.667).abs() < 0.002);
+        assert!((turbo_target(1200.0, 0.0, 0.0).0 - 0.11).abs() < 0.02);
+        assert_eq!(turbo_target(700.0, 1.0, 0.0).1, 0.7);
+        assert_eq!(turbo_target(600.0, 0.05, 0.6).1, 0.6);
+        let mut spool = 0.075;
+        for _ in 0..(60 * 14) {
+            let (t, tau) = turbo_target(700.0, 1.0, spool);
+            spool += (t - spool) * (1.0 - (-1.0f32 / 60.0 / tau).exp());
+        }
+        assert!((spool - 0.667).abs() < 0.003);
+    }
+
+    #[test]
+    fn play_is_on_while_starting_and_running() {
+        // `sound-rules` section 7 `[code]`: on in the states starting and running.
+        assert_eq!(engine_play(false, true), 1.0);
+        assert_eq!(engine_play(true, false), 1.0);
+        assert_eq!(engine_play(false, false), 0.0);
+    }
+
+    #[test]
+    fn an_ended_engine_event_starts_again_on_the_next_start() {
+        let idle = Life::default();
+        let on = |p: f32| Life { playing: true, last_play: p };
+        // Off at spawn: nothing runs.
+        assert_eq!(life_step(idle, 0.0, false), (idle, false));
+        // The starter turns: the instance starts from the top (the start part plays).
+        assert_eq!(life_step(idle, 1.0, false), (on(1.0), true));
+        // Running, then switched off: it keeps playing its run-down until its stop command ends it.
+        assert_eq!(life_step(on(1.0), 1.0, false), (on(1.0), false));
+        assert_eq!(life_step(on(1.0), 0.0, false), (on(0.0), false));
+        assert_eq!(life_step(on(0.0), 0.0, true), (Life { playing: false, last_play: 0.0 }, false));
+        // Started again, after the end or during a run-down that never ends (the exhaust): a fresh start (audit E3).
+        assert_eq!(life_step(Life { playing: false, last_play: 0.0 }, 1.0, false), (on(1.0), true));
+        assert_eq!(life_step(on(0.0), 1.0, false), (on(1.0), true));
+    }
 
     #[test]
     fn load_smoother_steps_at_60_hz_at_any_frame_rate() {

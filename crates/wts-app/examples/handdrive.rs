@@ -126,7 +126,7 @@ fn main() {
                     let t0 = g.s.t;
                     g.step((a * 1.6).clamp(-1.0, 1.0), 1.0, slow);
                     stuck = if g.s.v.abs() < 0.15 { stuck + g.s.t - t0 } else { 0.0 };
-                    if stuck > 6.0 { g.print("STUCK on route"); let l = g.line("k F12"); g.take(&l); g.d(30, 0.0, 0.0, 0.0); ok = false; break }
+                    if stuck > 6.0 { g.print("STUCK on route"); let l = g.line("k F12"); g.take(&l); g.d(150, 0.0, 0.0, 0.0); ok = false; break }
                     if g.s.t > 520.0 { g.print("TIMEOUT"); ok = false; break }
                 }
                 ok

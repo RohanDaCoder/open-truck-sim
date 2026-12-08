@@ -111,6 +111,8 @@ pub(crate) mod freight; // freight hook 1 of 8 (freight.rs, docs/jobs.md): the c
 #[cfg(test)]
 #[path = "freight_yard.rs"]
 mod freight_yard;
+#[path = "stock_job.rs"]
+mod stock_job; // save hook (stock_job.rs): a stock save's job as a freight job
 mod stock_jobs; // job-offers hook (stock_jobs.rs): the stock generator's job list behind OTS_STOCK_OFFERS=1
 mod yard_way; // the scripted job menu run's way through a yard
 mod spawn_sweep; // the vehicle-body test before a job trailer is made (spawn_sweep.rs, trailer-parking spec L5)
@@ -1199,6 +1201,16 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
     }
     if econ_on && !job_from_save && job.is_some() && save_hook.stock.is_some() { save_hook.loaded = None; } // econ hook: --job with --profile starts at the job's yard with its trailer; the save gives the money
+    if job.is_none() && let Some(s) = save_hook.loaded.as_ref().filter(|s| s.stock_job.is_some()) { // save hook: a stock save's job (stock_job.rs)
+        match stock_job::job(s, c, &vfs, &jobs, &graph, &spec, script) {
+            Ok(Some(mut j)) => {
+                j.restore_from_save(&jobs, lane, &crate::save::JobSave { city: String::new(), seed: 0, offer: 1, stage: "driving".into(), driven_m: 0.0 });
+                job = Some(j);
+            }
+            Ok(None) => {}
+            Err(e) => println!("save job: {e:#}; driving without it"),
+        }
+    }
     let mut pause_menu: Option<crate::ui::menu_pause::Pause> = None; // stock pause menu hook (ui/menu_pause.rs)
     let mut menu = job_menu::Menu::new(menu_args, job.is_none() && !with_trailer && c.map == "usa" && !route_follow && save_hook.loaded.is_none(), script, &c.map); // job menu hook 5 of 9
     // The long drive's route: to the asked city, else to the nearest city with at least 12 km of road to it.
@@ -1760,6 +1772,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
         if std::mem::take(&mut app.quick_save) {
             let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
             save_hook.spawn_quick_save(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())));
+        } else if save_hook.drive_timer(dt) { // save hook: stock's 300 s autosave_drive
+            let tr = trailer.as_ref().map(|_| (cargo_kg, &last_tcur, last_coupled));
+            save_hook.spawn_drive_autosave(crate::save::snapshot(&c.map, &truck_name, &last, &last_resume, saved_odometer + odometer, tr, day.hours(), day.rate(), app.lights, view_mode == View::Interior, weather.mode_name(), job.as_ref().map(|j| j.save_info())));
         }
         if cur.flags & 4 != 0 && !touched {
             touched_at = time_s;

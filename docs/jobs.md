@@ -768,3 +768,16 @@ job-offers-answers.md 11.4 (the offer distance search gives secret and not-on-UI
   stock routes through. Asked the specs lane which flags those are.
 - Job 35:3 (ed_mkt Barstow to Page & Price Paper, Oxnard): its way out of the ed_mkt yard needs a hidden item, so the
   drive does not route on main though the offer exists.
+- Job 45:34 (`sg_whs@barstow/truss/bit_rd_svc@barstow`) ends at t=0 with "no route over the road graph to Bitumen" since
+  fa74eefd; like 35:3, its way out of the sg_whs yard needs a hidden item. Before that it ended `Ok(Driving)` at the
+  PAVEMENT ENDS sign pole (-96615.8, 11822.8), a dynamic Sign in stock (world-content-2 22.3). The gate jobs are 17:34
+  and 3:1, named in the justfile.
+- job-offers-answers 11.5 (3) now says how stock gets out of the yard: each company end snaps to the nearest map node
+  within 200 m of the company prefab's exit map point whose items are all visible and open to trucks. Not built yet.
+
+### Bakersfield offer 9 through `ots play --job 9 --seed 1 --city bakersfield --script` (2026-12-08, first-job drive)
+American Lines (aml_rail_str) to HMS Machinery (hms_con_svc), 2.46 km, forklifts on a dropdeck, pay 1506 (offer table, not the stock first-job pick).
+- Fixed: the way out was planned before the trailer was read (its tail is 0, 0 until the first frame that has it), so "no way out with the trailer" at the start (-105119.1, 7619.6). The leave leg now stands until the tail is read (`tail_wait`, 300 frames at most). With it the run leaves the yard and drives the whole route (2587 m).
+- Open: the Back leg at the unloading place (-104547.7, 6023.4): the rig stands at -104574.3, 10.1, 6016.3, trailer 3.67 m beside the axis, 14.7 m along, 59.8 degrees off; the yard driver reverses away four times and no way with the trailer is found (search ran out after 10 places). Needs the back-in way (yards' lane).
+- Open: one run of the same command ended with "memory allocation of 5888000 bytes failed" after the minimap picture (the PC was busy with other builds; not repeated in two later runs).
+- The hand driver (`handdrive follow`) stops at -105134.7, 7645.7 against the `wy_rail_supply_depot` prefab (a 2 m high block at -105141.4..-105136.5, 7633.1..7644.0): its pure pursuit cuts the first left turn. A driver limit, not a world fault.

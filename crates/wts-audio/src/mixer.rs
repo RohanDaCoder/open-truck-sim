@@ -95,12 +95,51 @@ pub struct VoiceParams {
     /// -1 left, 0 centre, +1 right. Ignored when `spatial` is set and for stereo sounds.
     pub pan: f32,
     pub spatial: Option<Spatial>,
+    /// Mixed into the cab path ([`Handle::cab_paths`]) instead of straight to the output: the truck's outside-bus
+    /// sounds, which the cab view hears only through the window return buses.
+    pub cab: bool,
 }
 
 impl Default for VoiceParams {
     fn default() -> Self {
-        VoiceParams { gain: 1.0, pitch: 1.0, pan: 0.0, spatial: None }
+        VoiceParams { gain: 1.0, pitch: 1.0, pan: 0.0, spatial: None, cab: false }
     }
+}
+
+/// Second-order sections a [`Filter`] holds at most.
+pub const FILTER_SECTIONS: usize = 8;
+
+/// A cascade of second-order sections, each `[b0, b1, b2, a1, a2]` (a0 = 1), then a gain.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Filter {
+    pub sections: [[f32; 5]; FILTER_SECTIONS],
+    pub count: u8,
+    pub gain: f32,
+}
+
+impl Filter {
+    /// Passes the sound unchanged.
+    pub const PASS: Filter = Filter { sections: [[1.0, 0.0, 0.0, 0.0, 0.0]; FILTER_SECTIONS], count: 0, gain: 1.0 };
+    /// Silent.
+    pub const OFF: Filter = Filter { gain: 0.0, ..Filter::PASS };
+}
+
+/// Filter memory for one [`Filter`]: per section, (z1, z2) of the left and the right channel.
+type FilterState = [[f32; 4]; FILTER_SECTIONS];
+
+/// Runs `f` over one stereo frame `(l, r)` (transposed direct form II).
+#[inline]
+fn run_filter(f: &Filter, z: &mut FilterState, mut l: f32, mut r: f32) -> (f32, f32) {
+    for (c, s) in f.sections.iter().zip(z.iter_mut()).take(usize::from(f.count)) {
+        let yl = c[0] * l + s[0];
+        s[0] = c[1] * l - c[3] * yl + s[1];
+        s[1] = c[2] * l - c[4] * yl;
+        let yr = c[0] * r + s[2];
+        s[2] = c[1] * r - c[3] * yr + s[3];
+        s[3] = c[2] * r - c[4] * yr;
+        (l, r) = (yl, yr);
+    }
+    (l * f.gain, r * f.gain)
 }
 
 /// The ears.
@@ -134,6 +173,8 @@ pub enum Command {
     Stop { voice: VoiceId, fade: f32 },
     Listener(Listener),
     MasterGain(f32),
+    /// The cab path's three parallel filters (central return, left window, right window).
+    CabPaths([Filter; 3]),
 }
 
 /// What the mixer sends back.
@@ -273,6 +314,12 @@ impl Handle {
         self.send(Command::MasterGain(gain))
     }
 
+    /// Sets the cab path: voices with [`VoiceParams::cab`] are summed, the sum runs through each of the three
+    /// filters, and the three results are added to the output. Starts as `[PASS, OFF, OFF]` (no change).
+    pub fn cab_paths(&mut self, paths: [Filter; 3]) -> Result<(), QueueFull> {
+        self.send(Command::CabPaths(paths))
+    }
+
     fn send(&mut self, c: Command) -> Result<(), QueueFull> {
         self.commands.push(c).map_err(|_| QueueFull)
     }
@@ -351,6 +398,10 @@ pub struct Mixer {
     limiter: Limiter,
     stats: Arc<Stats>,
     rate: u32,
+    /// The cab path (`Handle::cab_paths`), its filter memory and the block its voices are summed into.
+    cab_paths: [Filter; 3],
+    cab_state: [FilterState; 3],
+    cab_block: Box<[f32]>,
 }
 
 /// The Tracy zone of [`Mixer::render`]. Its record is made on first use, which
@@ -386,6 +437,9 @@ pub fn new(config: Config) -> (Handle, Mixer) {
         limiter: Limiter::new(config.rate, config.ceiling),
         stats,
         rate: config.rate,
+        cab_paths: [Filter::PASS, Filter::OFF, Filter::OFF],
+        cab_state: [[[0.0; 4]; FILTER_SECTIONS]; 3],
+        cab_block: vec![0.0; BLOCK * 2].into_boxed_slice(),
     };
     (handle, mixer)
 }
@@ -472,6 +526,7 @@ impl Mixer {
             }
             Command::Listener(l) => self.listener = l,
             Command::MasterGain(g) => self.master = if g.is_finite() { g.max(0.0) } else { 0.0 },
+            Command::CabPaths(p) => self.cab_paths = p,
         }
     }
 
@@ -493,10 +548,28 @@ impl Mixer {
             let n = BLOCK.min(frames - done_at);
             let block = &mut out[done_at * 2..(done_at + n) * 2];
             active = 0;
+            let cab = &mut self.cab_block[..n * 2];
+            cab.fill(0.0);
             for v in self.voices.iter_mut() {
                 if v.sound.is_some() && !v.done {
                     active += 1;
-                    mix_voice(v, &self.listener, self.rate, block);
+                    if v.params.cab {
+                        mix_voice(v, &self.listener, self.rate, cab);
+                    } else {
+                        mix_voice(v, &self.listener, self.rate, block);
+                    }
+                }
+            }
+            // The cab path: each filter runs on the summed cab voices, also on silence, so its memory decays the
+            // same way whether or not a cab voice plays.
+            for (f, z) in self.cab_paths.iter().zip(self.cab_state.iter_mut()) {
+                if f.gain == 0.0 {
+                    continue;
+                }
+                for (o, i) in block.chunks_exact_mut(2).zip(cab.chunks_exact(2)) {
+                    let (l, r) = run_filter(f, z, i[0], i[1]);
+                    o[0] += l;
+                    o[1] += r;
                 }
             }
             // Master gain, ramped the same way.

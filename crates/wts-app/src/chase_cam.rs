@@ -18,9 +18,9 @@
 //! 13.3 m for a 13.7 m trailer; here A + B is the trailer's length from the kingpin to its tail
 //! (`TrailerDraw::length`).
 //!
-//! Mouse and wheel (sections 5 and 6.8): 0.12 degrees a mouse count, pitch 0 to 50 degrees down, one
-//! 0.6 m zoom step a wheel notch. Not in the spec: the mouse's up and down sense (here as in the cab,
-//! forward looks up) and the wheel as the zoom input.
+//! Mouse and wheel (spec sections 5, 6.8 and the RE answers on mouse and zoom): 0.0396 degrees a mouse
+//! count (c_msens 0.33 x 0.12), mouse forward looks up, pitch 0 to 50 degrees down, one 0.6 m zoom
+//! step a wheel notch (up zooms in). The recenter button is ours, unmeasured.
 //!
 //! The pull-in (section 6): from the truck's `cam_cabin` point (the driver's head without one) to the
 //! wanted place, against the obstacles of `collide_view`. The camera moves in at 0.9 of that length per
@@ -58,7 +58,7 @@ const ZOOM_STEP: f64 = 0.6;
 const ELEVATION_DEFAULT: (f64, f64) = (18.0, 12.5);
 const ELEVATION: (f64, f64) = (0.0, 50.0);
 /// Degrees per mouse unit.
-const MOUSE_DEG: f64 = 0.12;
+const MOUSE_DEG: f64 = 0.33 * 0.12;
 /// Smoothing rates per second: distance, follow heading, speed pull-back.
 const RATE_DISTANCE: f64 = 3.0;
 const RATE_AZIMUTH: f64 = 1.0;
@@ -379,23 +379,61 @@ fn pull(fraction: f64, free: f64, dt: f64) -> f64 {
     if free < fraction { (fraction - IN_SPEED * dt).max(free) } else { (fraction + OUT_SPEED * dt).min(free) }
 }
 
-/// How far the 0.3 m sphere's centre gets from `from` along `dir` (unit) before it touches an obstacle, if it does within `len`.
+/// The farthest of the nearest hits per placed copy: the stock walk goes through the hits of the sweep, one per shape,
+/// from the farthest, and a group-1 hit passes at once (chase-camera.md 6.3). All triangles of a copy come in one run.
+#[derive(Default)]
+struct Farthest {
+    copy: Option<u32>,
+    near: Option<f32>,
+    far: Option<f32>,
+}
+
+impl Farthest {
+    /// How far a triangle of `copy` still needs to be looked for: not past this copy's nearest hit so far.
+    fn bound(&self, copy: u32, len: f32) -> f32 {
+        if self.copy == Some(copy) { self.near.unwrap_or(len) } else { len }
+    }
+
+    fn add(&mut self, copy: u32, hit: Option<f32>) {
+        if self.copy != Some(copy) {
+            self.close();
+            self.copy = Some(copy);
+        }
+        if let Some(t) = hit {
+            self.near = Some(self.near.map_or(t, |n| n.min(t)));
+        }
+    }
+
+    /// The copies of one sector are done (copy numbers are per sector).
+    fn close(&mut self) {
+        if let Some(n) = self.near.take() {
+            self.far = Some(self.far.map_or(n, |f| f.max(n)));
+        }
+        self.copy = None;
+    }
+}
+
+/// How far the 0.3 m sphere's centre gets from `from` along `dir` (unit) when stock's walk stops it: the farthest of the
+/// nearest hits of each shape, within `len`. The `invis` group is not seen.
 fn sweep_length(from: DVec3, dir: DVec3, len: f64) -> Option<f64> {
     let to = from + dir * len;
     let obs = super::collide_view::obstacles(from.to_array())?;
-    let mut best: Option<f32> = None;
+    let mut walk = Farthest::default();
     for sec in obs.sectors() {
         let o = DVec3::from(sec.origin);
         let (a, b) = ((from - o).as_vec3(), (to - o).as_vec3());
         let pad = Vec3::splat(RADIUS as f32);
         let d = dir.as_vec3();
-        sec.query(a.min(b) - pad, a.max(b) + pad, &mut |_, tri| {
-            if let Some(t) = sweep::sphere_triangle(a, d, best.unwrap_or(len as f32), RADIUS as f32, tri) {
-                best = Some(t);
+        sec.query_copies(a.min(b) - pad, a.max(b) + pad, &mut |copy, kind, tri| {
+            if kind == wts_world::collide::Kind::CollInvis {
+                return; // the camera ignores the `invis` group (spec 6.2)
             }
+            let hit = sweep::sphere_triangle(a, d, walk.bound(copy, len as f32), RADIUS as f32, tri);
+            walk.add(copy, hit);
         });
+        walk.close();
     }
-    best.map(f64::from)
+    walk.far.map(f64::from)
 }
 
 /// How far the segment from `from` along `dir` (unit) goes before the first obstacle triangle, if one is in `len`.
@@ -408,7 +446,10 @@ pub fn clear_length(from: DVec3, dir: DVec3, len: f64) -> Option<f64> {
         let (a, b) = ((from - o).as_vec3(), (to - o).as_vec3());
         let pad = Vec3::splat(RADIUS as f32);
         let d = dir.as_vec3();
-        sec.query(a.min(b) - pad, a.max(b) + pad, &mut |_, tri| {
+        sec.query(a.min(b) - pad, a.max(b) + pad, &mut |kind, tri| {
+            if kind == wts_world::collide::Kind::CollInvis {
+                return; // the camera ignores the `invis` group (spec 6.3)
+            }
             if let Some(t) = segment_triangle(a, d, len as f32, tri) {
                 let t = f64::from(t);
                 if best.is_none_or(|b| t < b) {
@@ -536,6 +577,29 @@ mod tests {
     }
 
     #[test]
+    fn the_walk_keeps_the_farthest_of_each_shapes_nearest_hit() {
+        let mut w = Farthest::default();
+        // Copy 0: hit at 5 then nearer at 3 (a wall's two faces); copy 1: hit at 4; copy 2: no hit.
+        assert_eq!(w.bound(0, 10.0), 10.0);
+        w.add(0, Some(5.0));
+        assert_eq!(w.bound(0, 10.0), 5.0);
+        w.add(0, Some(3.0));
+        w.add(1, Some(4.0));
+        assert_eq!(w.bound(1, 10.0), 4.0);
+        w.add(2, None);
+        w.close();
+        assert_eq!(w.far, Some(4.0));
+        // The next sector starts over its copy numbers but keeps the farthest.
+        w.add(0, Some(2.0));
+        w.close();
+        assert_eq!(w.far, Some(4.0));
+        w.add(0, Some(7.5));
+        w.close();
+        assert_eq!(w.far, Some(7.5));
+        assert_eq!(Farthest::default().far, None);
+    }
+
+    #[test]
     fn pull_in_rates_and_least_fraction() {
         // In at 0.9 of the length a second, out at 0.3, neither past the target.
         assert!((pull(1.0, 0.2, 0.1) - 0.91).abs() < 1e-12);
@@ -563,13 +627,13 @@ mod tests {
         assert_eq!((p.mouse, p.wheel), ((100.0, -50.0), 2.0));
         let mut c = Chase::default();
         c.place(&truck(None, 0.0));
-        // 100 counts right and 50 forward: 12 degrees right, 6 degrees less down.
+        // 100 counts right and 50 forward: 3.96 degrees right, 1.98 degrees less down (0.33 x 0.12 a count).
         c.turn(100.0, -50.0);
         let (_, yaw, down, _) = c.place(&truck(None, 0.0));
-        assert!((yaw - 12.0).abs() < 1e-9 && (down - 12.0).abs() < 1e-9, "{yaw} {down}");
+        assert!((yaw - 3.96).abs() < 1e-9 && (down - 16.02).abs() < 1e-9, "{yaw} {down}");
         // The turn stays, and goes all the way round.
-        c.turn(3000.0, 0.0);
-        assert!((c.manual - 12.0).abs() < 1e-9);
+        c.turn(360.0 / MOUSE_DEG, 0.0);
+        assert!((c.manual - 3.96).abs() < 1e-9);
         c.zoom_by(1.0);
         c.place(&truck(None, 0.0));
         assert!((c.zoom - 9.6).abs() < 1e-9);
@@ -595,9 +659,9 @@ mod tests {
         assert!(((before - 6.5) * (1.0 - 0.016 * 3.0) - (c.dist - 6.5)).abs() < 1e-9);
         assert!((Chase::dynamic_target(40.0 / 3.6) - 1.0).abs() < 1e-9 && Chase::dynamic_target(10.0 / 3.6) == 0.0);
         assert!((Chase::dynamic_target(27.5 / 3.6) - 0.5).abs() < 1e-9);
-        c.turn(0.0, 1000.0);
+        c.turn(0.0, 10000.0);
         assert_eq!(c.elevation, 50.0);
-        c.turn(0.0, -1000.0);
+        c.turn(0.0, -10000.0);
         assert_eq!(c.elevation, 0.0);
     }
 }
