@@ -697,6 +697,165 @@ impl GameSave {
         self.set(unit, field, v)
     }
 
+    /// Tears down a delivered truck job (save-delivery.md 1.3, save-format.md 8.3 step 3 and 9.4):
+    /// - trailer left uncoupled: it becomes the target company's `delivered_trailer` (with
+    ///   `delivered_pos` empty, as every measured save has it), the target city joins
+    ///   `economy.visited_cities`, and the player's record drops it;
+    /// - quick job (`company_truck`): `assigned_vehicles_mode` none, the record loses truck and
+    ///   trailer, the company truck unit and its accessories leave the save, and the stored cab and
+    ///   camera state is reset;
+    /// - `player.flags` bit 3 (first delivery done) set, bit 23 cleared; `current_job` null and the
+    ///   `player_job` unit removed.
+    ///
+    /// Not done here: pay, XP, the delivery log entry and its count, profit logs, cargo stats (they
+    /// need the economy's numbers), and taking the cargo off a trailer that stays coupled.
+    /// Returns false when the save has no current job.
+    pub fn finish_delivered_job(&mut self, trailer_coupled: bool) -> Result<bool, Error> {
+        let player = self.first("player")?;
+        let Some(job_id) = self.id(player, "current_job")? else { return Ok(false) };
+        let job = self.block_of(&job_id)?;
+        let opt_id = |s: &Self, f: &'static str| if s.has(job, f) { s.id(job, f) } else { Ok(None) };
+        let trailer = opt_id(self, "company_trailer")?;
+        let truck = opt_id(self, "company_truck")?;
+        let target = opt_id(self, "target_company")?;
+        // A special-transport job keeps its own branch (save-delivery.md 1.3 step 1): no handover.
+        let special = self.has(job, "special") && self.text(job, "special").map(|t| !t.is_empty() && t != "null").unwrap_or(false);
+        let null = || Value::Id(Id::Named(vec![]));
+        let poses = self.poses()?;
+
+        if !trailer_coupled && !special {
+            if let (Some(t), Some(c)) = (&trailer, target.as_ref().and_then(|c| self.block_of(c).ok())) {
+                self.set_if(c, "delivered_trailer", Value::Id(t.clone()))?;
+                if self.has(c, "delivered_pos") {
+                    self.clear_array(c, "delivered_pos")?;
+                }
+            }
+            if let Some(city) = target.as_ref().and_then(|c| c.to_string().rsplit('.').next().map(str::to_string)) {
+                self.add_visited_city(&city)?;
+            }
+        }
+        // The record drops the trailer when it stays behind, and both vehicles on a quick job.
+        if !trailer_coupled || truck.is_some() {
+            match poses {
+                Some(Poses::Stored(pv)) => {
+                    self.set_if(pv, "trailer", null())?;
+                    if self.has(pv, "stored_trailer_placements") {
+                        self.clear_array(pv, "stored_trailer_placements")?;
+                    }
+                    self.set_if(pv, "stored_trailer_attached", Value::Bool(0))?;
+                }
+                Some(Poses::Player(p)) => {
+                    self.set_if(p, "assigned_trailer", null())?;
+                    self.set_if(p, "assigned_trailer_connected", Value::Bool(0))?;
+                }
+                None => {}
+            }
+        }
+        if let Some(tr) = &truck {
+            match poses {
+                Some(Poses::Stored(pv)) => self.set_if(pv, "vehicle", null())?,
+                Some(Poses::Player(p)) => self.set_if(p, "assigned_truck", null())?,
+                None => {}
+            }
+            self.set_ordinal(player, "assigned_vehicles_mode", "none")?;
+            let econ = self.first("economy")?;
+            for (f, v) in [("stored_camera_mode", 2), ("stored_actor_state", 0), ("stored_high_beam_style", 0), ("stored_actor_wiper_mode", 0), ("stored_actor_retarder", 0), ("stored_display_mode_on_dashboard", 0), ("stored_display_mode_on_gps", 0), ("stored_dashboard_map_mode", 1)] {
+                if self.has(econ, f) {
+                    if let Some(nv) = like(self.get(econ, f)?, v) {
+                        self.set(econ, f, nv)?;
+                    }
+                }
+            }
+            if self.has(econ, "stored_actor_windows_state") {
+                let zero = match self.get(econ, "stored_actor_windows_state")? {
+                    Value::V2(_) => Some(Value::V2([0, 0])),
+                    Value::V3i(_) => Some(Value::V3i([0, 0, 0])),
+                    _ => None,
+                };
+                if let Some(z) = zero {
+                    self.set(econ, "stored_actor_windows_state", z)?;
+                }
+            }
+            let mut gone = vec![tr.clone()];
+            if let Ok(b) = self.block_of(tr) {
+                if self.has(b, "accessories") {
+                    gone.extend(self.ids(b, "accessories")?);
+                }
+            }
+            self.remove_units(&gone);
+        }
+        let player = self.first("player")?;
+        if self.has(player, "flags") {
+            let f = (self.int(player, "flags")? | 8) & !(1 << 23);
+            let nv = like(self.get(player, "flags")?, f).ok_or(Error::Type("player".into(), "flags"))?;
+            self.set(player, "flags", nv)?;
+        }
+        self.set(player, "current_job", null())?;
+        self.remove_units(&[job_id]);
+        Ok(true)
+    }
+
+    /// Empties an array field, keeping its type.
+    fn clear_array(&mut self, block: usize, field: &'static str) -> Result<(), Error> {
+        let empty = match self.get(block, field)? {
+            Value::PlaceArr(_) => Value::PlaceArr(vec![]),
+            Value::V3Arr(_) => Value::V3Arr(vec![]),
+            Value::V4Arr(_) => Value::V4Arr(vec![]),
+            Value::IdArr(_) => Value::IdArr(vec![]),
+            Value::F32Arr(_) => Value::F32Arr(vec![]),
+            _ => return Err(Error::Type(String::new(), field)),
+        };
+        self.set(block, field, empty)
+    }
+
+    /// Sets a field when the unit has it.
+    fn set_if(&mut self, block: usize, field: &'static str, v: Value) -> Result<(), Error> {
+        if self.has(block, field) { self.set(block, field, v) } else { Ok(()) }
+    }
+
+    /// Sets an ordinal field by its text (`none`, `truck`); left as is when the save has no such field
+    /// or no such text.
+    fn set_ordinal(&mut self, block: usize, field: &'static str, text: &str) -> Result<(), Error> {
+        if !self.has(block, field) {
+            return Ok(());
+        }
+        let Block::Unit(u) = &self.doc.blocks[block] else { unreachable!() };
+        let sid = u.struct_id;
+        let ord = self.doc.structs().find(|s| s.id == sid).and_then(|s| s.fields.iter().find(|f| f.name == field)).and_then(|f| f.ordinals.iter().find(|o| o.1 == text)).map(|o| o.0);
+        match ord {
+            Some(o) => self.set(block, field, Value::Ordinal(o)),
+            None => Ok(()),
+        }
+    }
+
+    /// Adds a city token to `economy.visited_cities` (and `visited_cities_count`) when missing.
+    fn add_visited_city(&mut self, city: &str) -> Result<(), Error> {
+        let econ = self.first("economy")?;
+        if !self.has(econ, "visited_cities") {
+            return Ok(());
+        }
+        let Some(tok) = bsii::token_from_str(city) else { return Ok(()) };
+        let Value::TokenArr(mut a) = self.get(econ, "visited_cities")?.clone() else { return Ok(()) };
+        if a.contains(&tok) {
+            return Ok(());
+        }
+        a.push(tok);
+        let n = a.len() as i64;
+        self.set(econ, "visited_cities", Value::TokenArr(a))?;
+        if self.has(econ, "visited_cities_count") {
+            if let Some(nv) = like(self.get(econ, "visited_cities_count")?, n) {
+                self.set(econ, "visited_cities_count", nv)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes units by id and rebuilds the id index. Ids not in the save are ignored.
+    fn remove_units(&mut self, ids: &[Id]) {
+        self.doc.blocks.retain(|b| !matches!(b, Block::Unit(u) if ids.contains(&u.id)));
+        self.by_id = self.doc.blocks.iter().enumerate().filter_map(|(i, b)| if let Block::Unit(u) = b { Some((u.id.clone(), i)) } else { None }).collect();
+    }
+
     /// A placement in this document's layout: 7 absolute floats in BSII v1, 8 with the bias
     /// word in v2 and later (see [`bsii::placement`]).
     fn encode_place(&self, pos: [f64; 3], rot: [f32; 4]) -> Vec<u32> {
