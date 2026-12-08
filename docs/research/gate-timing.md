@@ -79,3 +79,14 @@ together; 444 s for four gate runs.
 Not measured: the gate under the loaded queue of 20 lanes. The saving there is three fewer FIFO waits per
 landing, no cold builds or retries, and no GPU run for non-drawing changes; the GATE QUEUE line
 (`waited N s, build N s, simulations N s`) records it for each landing from now on.
+
+### Where the long "desktop-build" steps went (2026-12-08)
+
+The old recipe printed no mark between the job simulation and the desktop build, so its `desktop-build` line
+held the wait for run/land.lock, the recheck build under the lock and the merge as well. The save lane's 5548 s
+(main 9c1a73df): its under-lock "merge main" commit is 14:55:15 and the landing 14:57:29, so about 90 of the
+92 minutes were the land-lock wait (a lock left by the 12:49 reboot until 14:37, then the waiters ahead).
+This branch's own landing through the old gate (main 199d2fcd): check 91 s, lint 3 s, bvcheck 12 s, job
+simulation 43 s, then `desktop-build` 984 s, again mostly the lock wait behind other landings; 1133 s before
+the main watch. The new gate prints land-lock-wait, recheck, merge and desktop-copy separately, and a lock
+whose holder died or predates the boot is taken over (tools/gate/lib.sh, tests in tools/gate/test.sh).

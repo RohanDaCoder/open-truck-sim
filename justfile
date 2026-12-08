@@ -87,6 +87,10 @@ land-self msg:
 land-gate:
     bash tools/gate/land-self.sh --dry-run
 
+# Tests of the gate's locks and its LANDED/FAILED verdict (fake stale locks, a throwaway repo; about 25 s).
+gate-test:
+    bash tools/gate/test.sh
+
 # Coordinator: land several ready worker branches at once. Merges them onto main in a throwaway worktree, gates
 # the result once, fast-forwards main. A failing set is bisected over the branches: the one that breaks it is
 # named and left out, the rest land. Usage: just land-batch claude/a claude/b="merge message" ...
