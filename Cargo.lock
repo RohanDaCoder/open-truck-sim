@@ -2096,7 +2096,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rw-catalog"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "rw-hashfs",
  "serde",
@@ -2105,7 +2105,7 @@ dependencies = [
 
 [[package]]
 name = "rw-hashfs"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "flate2",
  "thiserror 2.0.21",
@@ -2113,7 +2113,7 @@ dependencies = [
 
 [[package]]
 name = "rw-scsmap"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "rayon",
  "serde",
@@ -3206,7 +3206,7 @@ dependencies = [
 
 [[package]]
 name = "wts-app"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "bcdec_rs",
@@ -3238,7 +3238,7 @@ dependencies = [
 
 [[package]]
 name = "wts-audio"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "cpal",
@@ -3253,7 +3253,7 @@ dependencies = [
 
 [[package]]
 name = "wts-baseline"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "flate2",
@@ -3265,7 +3265,7 @@ dependencies = [
 
 [[package]]
 name = "wts-bench"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "serde",
@@ -3277,14 +3277,14 @@ dependencies = [
 
 [[package]]
 name = "wts-bus"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "wts-trace",
 ]
 
 [[package]]
 name = "wts-cook"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "bcdec_rs",
@@ -3307,7 +3307,7 @@ dependencies = [
 
 [[package]]
 name = "wts-drive"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "flate2",
@@ -3327,7 +3327,7 @@ dependencies = [
 
 [[package]]
 name = "wts-formats"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "flate2",
@@ -3341,7 +3341,7 @@ dependencies = [
 
 [[package]]
 name = "wts-freight"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "wts-formats",
@@ -3352,7 +3352,7 @@ dependencies = [
 
 [[package]]
 name = "wts-input"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "gilrs",
@@ -3364,7 +3364,7 @@ dependencies = [
 
 [[package]]
 name = "wts-jobs"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "windows-sys 0.61.2",
  "wts-trace",
@@ -3372,7 +3372,7 @@ dependencies = [
 
 [[package]]
 name = "wts-lab-ideas"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "glam 0.34.3",
@@ -3388,11 +3388,11 @@ dependencies = [
 
 [[package]]
 name = "wts-lint"
-version = "0.0.1"
+version = "0.0.2"
 
 [[package]]
 name = "wts-nav"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -3404,14 +3404,14 @@ dependencies = [
 
 [[package]]
 name = "wts-parity-score"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
 ]
 
 [[package]]
 name = "wts-publish-filter"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "flate2",
  "regex",
@@ -3420,7 +3420,7 @@ dependencies = [
 
 [[package]]
 name = "wts-render"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "ash",
@@ -3440,14 +3440,14 @@ dependencies = [
 
 [[package]]
 name = "wts-rules"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "wts-formats",
 ]
 
 [[package]]
 name = "wts-save"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "aes",
  "cbc",
@@ -3457,7 +3457,7 @@ dependencies = [
 
 [[package]]
 name = "wts-stream"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "glam 0.34.3",
  "windows-sys 0.61.2",
@@ -3468,7 +3468,7 @@ dependencies = [
 
 [[package]]
 name = "wts-testmap"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "rw-scsmap",
@@ -3479,14 +3479,14 @@ dependencies = [
 
 [[package]]
 name = "wts-trace"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "tracy-client",
 ]
 
 [[package]]
 name = "wts-traffic"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "glam 0.34.3",
@@ -3500,7 +3500,7 @@ dependencies = [
 
 [[package]]
 name = "wts-world"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "bytemuck",

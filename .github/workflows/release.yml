@@ -65,6 +65,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3 # 2201cc584a47
         with:
           prefix-key: release-${{ matrix.name }}
+          # Save the cache even when the job fails, so a re-run or a re-tagged
+          # release does not pay for the same dependency compile again.
+          cache-on-failure: true
+          # cache-workspace-crates stays off on purpose: every release bumps
+          # the workspace version, which changes every crate's cargo metadata
+          # hash, so restored workspace artifacts would never be reused and
+          # would only add cache churn and upload time.
 
       - name: Install system libraries (udev, ALSA)
         if: runner.os == 'Linux'
