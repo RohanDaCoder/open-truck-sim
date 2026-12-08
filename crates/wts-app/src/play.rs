@@ -1793,7 +1793,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 stall.frame(&cur, dt, time_s, autopilot.off, autopilot.edge); // progress hook
             }
         }
-        if let Some(h) = rules_hook.as_mut() { h.frame(&cur, dt as f32, app.lights, day.night(), crate::brakes::engine_running()); } // rules hook
+        if let Some(h) = rules_hook.as_mut() { h.frame(&graph, &cur, dt as f32, app.lights, day.night(), crate::brakes::engine_running()); } // rules hook
         touched |= cur.flags & 4 != 0;
         top_speed = top_speed.max(cur.speed);
 
