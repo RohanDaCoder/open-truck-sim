@@ -333,12 +333,15 @@ left_edge_look. Minimum length = step size / 2; maximum 99,999 m.
   ignore cut planes, 2 no collision, 6 no shadows, 7 no mirror reflection, 16-19 color variant, 20 low
   detail, 21 use linear path, 22 detail vegetation. Maximum curve length 1000 m. (The 907 layout was
   proven on real 1.62 files by R.)
-- **Company 0x06**: token city; u64 prefab_uid; token company (unit in `/def/company/<name>.sui`); u64
-  node_uid (linked to the prefab's company-point spawn); Vec<u64> spawn_node_uids; then **one u32 per
-  spawn node with no count of its own** (R correction of W): bits 0-1 unload difficulty (1 easy, 2
-  medium, 3 hard), bit 2 load point, bits 4-7 trailer length 14 m (0) to 28 m (14), 15 = unlimited, bits
-  16-19 trailer type (0 any, 1 box, 2 tank, 3 dump and bulk, 4 platform/log/container, 5 livestock, 6
-  log). Item flag bit 31 always 1.
+- **Company 0x06**: from 900 on: token city; u64 prefab_uid; token company (unit in
+  `/def/company/<name>.sui`); u64 node_uid (linked to the prefab's company-point spawn); Vec<u64>
+  spawn_node_uids; then **one u32 per spawn node with no count of its own** (R correction of W): bits
+  0-1 unload difficulty (1 easy, 2 medium, 3 hard), bit 2 load point, bits 4-7 trailer length 14 m (0)
+  to 28 m (14), 15 = unlimited, bits 16-19 trailer type (0 any, 1 box, 2 tank, 3 dump and bulk, 4
+  platform/log/container, 5 livestock, 6 log). Item flag bit 31 always 1. **898 (R, ETS2 1.48, verified
+  on the BSN map)**: token company; token city; u64 prefab_uid; u64 node_uid; then six Vec<u64> node
+  lists: unload easy, unload medium, unload hard, trailer spawn, unknown, long-trailer spawn. Version
+  900 replaced the six lists with the single spawn list and flag words above.
 - **Mover 0x09**: Vec<token> tags; token model (unit in `/def/world/mover.sii`); token look; token
   variant; f32 speed; f32 end_delay; f32 width; u32 count; Vec<f32> segment lengths; Vec<u64> node uids
   (path order is node order). Flags: 0 curved path (Catmull-Rom), 1 day, 2 night, 3 bounce, 4 follow
@@ -397,6 +400,11 @@ left_edge_look. Minimum length = step size / 2; maximum 99,999 m.
 
 ## Version history that matters for a reader (W "Map format changelog")
 
+- 898 (ETS2 1.48, the BSN map): Company uses six spawn-node lists and writes the company token before
+  the city; every other layout is the 900 one (R, 2026-12-08, verified on the BSN map). Support the
+  lower floor for community maps built before 1.51.
+- 900: Company collapses its six spawn lists into one list plus a flag word per node (R, 2026-12-08,
+  TruckLib `898-last` vs `900-last`).
 - 901 (1.51): curve flag renamed low detail; Environment Area gains climate and reflection cube; Far
   Model far-shadows flag; Prefab merge-roads flag; terrain adaptive tessellation flag; Sign no-collision.
 - 903 (1.55): Bus Stop and Company start with the economy link struct; Road data and Terrain gain
@@ -404,8 +412,6 @@ left_edge_look. Minimum length = step size / 2; maximum 99,999 m.
 - 905 (1.57): road look and edge-look tokens, edge override look, "center blocked", node vehicle flags.
 - 906 (1.58): sign board overrides; vegetation scale 8.
 - 907 (1.59): curve with up to four schemes. 1.61: desc version 3. 1.62: new DLC guard values (Iceland).
-- 898 (the BSN map): sectors parse and rewrite byte for byte with the 900 layout; no field above starts
-  before 901 (R, 2026-12-08). Support the lower floor for community maps built before 1.51.
 - Stock 1.62 headers: 907 in 3,701 files, 906 in 21, 903 in 16, 901 in 2 (R). A reader must accept every
   version from 898 to 907 because untouched sectors keep old versions.
 

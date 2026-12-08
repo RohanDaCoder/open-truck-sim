@@ -183,15 +183,16 @@ pub fn read(vfs: &Vfs, jobs: &Jobs, map_name: &str, nav_cache: &Path) -> Result<
         let Some(position) = loaded.node_pos(c.node_uid) else {
             continue;
         };
-        let mut spots = Vec::with_capacity(c.spawn_node_uids.len());
-        for (uid, flags) in c.spawn_node_uids.iter().zip(&c.spawn_node_flags) {
-            let Some(n) = loaded.node(*uid) else { continue };
+        let spawns = c.spawn_points();
+        let mut spots = Vec::with_capacity(spawns.len());
+        for (uid, flags) in spawns {
+            let Some(n) = loaded.node(uid) else { continue };
             let f = node_forward(n);
             let len = f[0].hypot(f[2]).max(1e-9);
             spots.push(Spot {
                 position: node_position(n),
                 heading: [-f[0] / len, -f[2] / len],
-                flags: *flags,
+                flags,
             });
         }
         let mut gates = Vec::new();

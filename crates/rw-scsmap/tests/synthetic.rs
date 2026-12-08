@@ -44,8 +44,9 @@ fn curve_907_round_trips() {
     assert_eq!(again.to_bytes(), bytes);
 }
 
-/// The BSN map writes version 898. No field this crate lays out starts before
-/// 901, so 898 uses the 900 layout (checked byte for byte on the BSN map).
+/// The BSN map writes version 898. Only Company changes between 898 and 900;
+/// every other layout starts at 900 or later (checked byte for byte on the
+/// BSN map).
 #[test]
 fn version_898_round_trips() {
     use rw_scsmap::items::Sign;
@@ -54,6 +55,34 @@ fn version_898_round_trips() {
     let again = Sector::parse(&bytes).unwrap();
     assert_eq!(again, s);
     assert_eq!(again.to_bytes(), bytes);
+}
+
+#[test]
+fn company_898_uses_six_spawn_lists() {
+    use rw_scsmap::items::{Company, LegacyCompanySpawns};
+    let company = Company {
+        city: "berlin".parse().unwrap(),
+        prefab_uid: 0x1122_3344_5566_7788,
+        company: "tradeaux".parse().unwrap(),
+        node_uid: 0x99aa_bbcc_ddee_ff00,
+        legacy_spawns: LegacyCompanySpawns {
+            unload_easy: vec![1, 2],
+            unload_medium: vec![3],
+            unload_hard: vec![4],
+            trailer: vec![5, 6],
+            unknown: vec![7],
+            long_trailer: vec![8],
+        },
+        ..Default::default()
+    };
+    let s = sector(898, ItemData::Company(Box::new(company.clone())));
+    let bytes = s.to_bytes();
+    let again = Sector::parse(&bytes).unwrap();
+    assert_eq!(again, s);
+    assert_eq!(again.to_bytes(), bytes);
+    assert_eq!(company.spawn_points().len(), 8);
+    assert_eq!(company.spawn_points()[0], (1, 1));
+    assert_eq!(company.spawn_points()[7], (8, 15 << 4 | 1 << 2));
 }
 
 #[test]
