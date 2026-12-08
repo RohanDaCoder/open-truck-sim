@@ -1612,7 +1612,7 @@ impl Job {
                             return Some(stand);
                         }
                         RigStep::Done | RigStep::Off if following => {
-                            println!("job: the yard driver backs from {:.1}, {:.1}", me[0], me[1]);
+                            { let fit = self.fit.unwrap_or_default(); println!("job: the yard driver backs from {:.1}, {:.1} (the trailer {:.2} m beside the axis, {:.2} m along it, {:.1} degrees off)", me[0], me[1], fit.side, fit.along, fit.yaw_deg); }
                             self.backing = Some(YardDriver::new(n, ax, me, params, Some(g.clone())));
                         }
                         RigStep::Done | RigStep::Off => {}
