@@ -977,10 +977,17 @@ impl GameSave {
     /// - `player.flags` bit 3 (first delivery done) set, bit 23 cleared; `current_job` null and the
     ///   `player_job` unit removed.
     ///
+    /// - `jobs.quick` leaves `economy.screen_access_list` (the locked screens), as every results
+    ///   screen Continue does (first-job.md 4.3, job-offers-answers.md 10.11 step 3).
+    ///
     /// Not done here: pay, XP, the delivery log entry and its count, profit logs, cargo stats (they
     /// need the economy's numbers), and taking the cargo off a trailer that stays coupled.
     /// Returns false when the save has no current job.
     pub fn finish_delivered_job(&mut self, trailer_coupled: bool) -> Result<bool, Error> {
+        if self.id(self.first("player")?, "current_job")?.is_none() {
+            return Ok(false);
+        }
+        self.unlock_screen("jobs.quick")?;
         if trailer_coupled {
             self.empty_coupled_cargo()?;
         }
@@ -1553,6 +1560,22 @@ impl GameSave {
 
     /// Sets an ordinal field by its text (`none`, `truck`); left as is when the save has no such field
     /// or no such text.
+    /// Removes `screen` from `economy.screen_access_list`, the list of LOCKED screens (economy.md 7,
+    /// first-job.md 1.2). Returns whether it was there.
+    pub fn unlock_screen(&mut self, screen: &str) -> Result<bool, Error> {
+        let econ = self.first("economy")?;
+        if !self.has(econ, "screen_access_list") {
+            return Ok(false);
+        }
+        let Value::StrArr(list) = self.get(econ, "screen_access_list")? else { return Ok(false) };
+        if !list.iter().any(|s| s == screen) {
+            return Ok(false);
+        }
+        let keep: Vec<String> = list.iter().filter(|s| *s != screen).cloned().collect();
+        self.set(econ, "screen_access_list", Value::StrArr(keep))?;
+        Ok(true)
+    }
+
     /// Whether an ordinal field holds the word `text` (by the structure's ordinal table; a text save
     /// holds the word itself).
     fn ordinal_is(&self, block: usize, field: &'static str, text: &str) -> bool {
