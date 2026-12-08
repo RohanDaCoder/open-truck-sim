@@ -1,6 +1,7 @@
 //! Checks on a stock profile copied from a player's install (`OTS_TEST_PROFILE=<profile folder>`;
 //! skipped when unset). Nothing is written to the folder.
-use wts_save::game::{DeliveryResult, GameSave};
+use wts_save::bsii::{Block, Value};
+use wts_save::game::{DeliveryResult, GameSave, ProfitEntry};
 use wts_save::profile::Profile;
 
 /// The job's delivery_log entry carries the job's own fields (save-delivery.md 2) and appends as a
@@ -62,4 +63,49 @@ fn info_sii_comes_from_the_source_and_mirrors_the_save() {
         assert!(out.contains(&format!("info_visited_cities: {v}")), "{out:?}");
     }
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// `stats_data` lengths of every `profit_log`, and the values of the last entry of each.
+fn profit_logs(g: &GameSave) -> Vec<(usize, Option<Vec<Value>>)> {
+    let entry = |id: &wts_save::bsii::Id| {
+        g.doc.blocks.iter().find_map(|b| match b {
+            Block::Unit(u) if &u.id == id => Some(u.values.clone()),
+            _ => None,
+        })
+    };
+    g.all("profit_log")
+        .into_iter()
+        .map(|b| match g.get(b, "stats_data").unwrap() {
+            Value::IdArr(a) => (a.len(), a.last().and_then(entry)),
+            _ => (0, None),
+        })
+        .collect()
+}
+
+/// A delivery's profit entry goes to the HQ garage and its player driver (save-delivery.md 11.1),
+/// survives the BSII round trip, and the driver log drops entries older than its history_age.
+#[test]
+fn profit_entry_goes_to_the_hq_garage_and_driver() {
+    let Ok(dir) = std::env::var("OTS_TEST_PROFILE") else { return };
+    let mut g: GameSave = Profile::open(std::path::Path::new(&dir)).unwrap().load_game("autosave").unwrap();
+    let before = profit_logs(&g);
+    let day = g.game_time().unwrap() / 1440;
+    let e = ProfitEntry { revenue: 877, distance: 345, on_job: true, cargo_count: 12 };
+    assert_eq!(g.add_profit_entry(e).unwrap(), 2, "quick-job truck: driver and HQ garage only");
+    let g = GameSave::new(wts_save::bsii::Document::parse(&g.doc.to_bytes()).unwrap());
+    let after = profit_logs(&g);
+    assert_eq!(before.len(), after.len());
+    let want = vec![Value::I64(877), Value::I64(0), Value::I64(0), Value::I64(0), Value::U32(345), Value::Bool(1), Value::U32(12)];
+    let mut grown = 0;
+    for (b, a) in before.iter().zip(&after) {
+        if a.1 == b.1 {
+            continue;
+        }
+        let v = a.1.as_ref().unwrap();
+        assert_eq!(&v[..7], &want[..], "entry values");
+        assert_eq!(v[12], Value::U32(day));
+        assert!(a.0 <= b.0 + 1);
+        grown += 1;
+    }
+    assert_eq!(grown, 2);
 }

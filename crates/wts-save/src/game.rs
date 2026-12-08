@@ -191,6 +191,25 @@ impl LogEntry {
     }
 }
 
+/// A `profit_log_entry` (save-delivery.md 3, 11.1): wage, maintenance, fuel 0 and the five names "";
+/// `timestamp_day` is the game day when it is added.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProfitEntry {
+    pub revenue: i64,
+    pub distance: u32,
+    pub on_job: bool,
+    pub cargo_count: u32,
+}
+
+impl ProfitEntry {
+    /// The delivery's entry from its `delivery_log` params: revenue #5 (pay), distance #6 (whole km),
+    /// cargo count #23 (units).
+    pub fn delivery(e: &LogEntry) -> Option<Self> {
+        let n = |i: usize| e.0.get(i)?.parse::<f64>().ok();
+        Some(ProfitEntry { revenue: n(5)? as i64, distance: n(6)?.max(0.0) as u32, on_job: true, cargo_count: n(23)?.max(0.0) as u32 })
+    }
+}
+
 /// `v` in the integer type of `like_this`; `None` for a non-integer field or a value it cannot hold.
 fn like(like_this: &Value, v: i64) -> Option<Value> {
     Some(match like_this {
@@ -1100,6 +1119,153 @@ impl GameSave {
             self.set(log, "cached_jobs_count", nv)?;
         }
         Ok(true)
+    }
+
+    /// Appends a `profit_log_entry` to the player's logs (save-delivery.md 3 and 11.1): the HQ
+    /// garage (`garage.<player.hq_city>`), that garage's `driver_player`, and the driven truck's own
+    /// log when the truck is in `player.trucks[]`. Driver and garage logs then drop their oldest
+    /// entries older than `history_age` days. Returns how many logs got the entry; 0 when the save
+    /// has no HQ garage.
+    pub fn add_profit_entry(&mut self, e: ProfitEntry) -> Result<usize, Error> {
+        let player = self.first("player")?;
+        if !self.has(player, "hq_city") {
+            return Ok(0);
+        }
+        let hq = self.text(player, "hq_city")?;
+        let Some(garage) = self.by_id.keys().find(|i| i.to_string() == format!("garage.{hq}")).cloned() else { return Ok(0) };
+        let garage = self.block_of(&garage)?;
+        let mut logs: Vec<(Id, bool)> = vec![];
+        if let Some(l) = self.has(garage, "profit_log").then(|| self.id(garage, "profit_log")).transpose()?.flatten() {
+            logs.push((l, true));
+        }
+        if self.has(garage, "drivers") {
+            for d in self.ids(garage, "drivers")? {
+                let Ok(b) = self.block_of(&d) else { continue };
+                let Block::Unit(u) = &self.doc.blocks[b] else { continue };
+                if self.kind_name(u.struct_id) == "driver_player" {
+                    if let Some(l) = self.has(b, "profit_log").then(|| self.id(b, "profit_log")).transpose()?.flatten() {
+                        logs.push((l, true));
+                    }
+                    break;
+                }
+            }
+        }
+        if let (Some(t), true, true) = (self.driven_truck()?, self.has(player, "trucks"), self.has(player, "truck_profit_logs")) {
+            let Block::Unit(u) = &self.doc.blocks[t] else { unreachable!() };
+            let tid = u.id.clone();
+            if let Some(i) = self.ids(player, "trucks")?.iter().position(|x| *x == tid) {
+                if let Some(l) = self.ids(player, "truck_profit_logs")?.get(i) {
+                    logs.push((l.clone(), false));
+                }
+            }
+        }
+        let today = self.game_time()? / 1440;
+        let mut n = 0;
+        for (log, prunes) in logs {
+            let Ok(b) = self.block_of(&log) else { continue };
+            if !self.has(b, "stats_data") {
+                continue;
+            }
+            self.push_profit_entry(b, &e, today)?;
+            if prunes {
+                self.prune_profit_log(&log, today)?;
+            }
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    /// One `profit_log_entry` unit at the end of `log`'s `stats_data`, placed after the log's last
+    /// entry; the structure is defined first when the save has none.
+    fn push_profit_entry(&mut self, log: usize, e: &ProfitEntry, today: u32) -> Result<(), Error> {
+        let mut entries = self.ids(log, "stats_data")?;
+        let at = entries.last().and_then(|x| self.block_of(x).ok()).unwrap_or(log) + 1;
+        let log_id = match &self.doc.blocks[log] {
+            Block::Unit(u) => u.id.clone(),
+            _ => unreachable!(),
+        };
+        let (sid, at) = match self.struct_ids.get("profit_log_entry").and_then(|v| v.first()) {
+            Some(&s) => (s, at),
+            None => {
+                let s = self.doc.structs().map(|s| s.id).max().unwrap_or(0) + 1;
+                let f = |ty: u32, name: &str| bsii::Field { ty, name: name.into(), ordinals: vec![] };
+                let def = bsii::Struct {
+                    id: s,
+                    name: "profit_log_entry".into(),
+                    fields: vec![
+                        f(0x31, "revenue"),
+                        f(0x31, "wage"),
+                        f(0x31, "maintenance"),
+                        f(0x31, "fuel"),
+                        f(0x27, "distance"),
+                        f(0x35, "distance_on_job"),
+                        f(0x27, "cargo_count"),
+                        f(0x03, "cargo"),
+                        f(0x03, "source_city"),
+                        f(0x03, "source_company"),
+                        f(0x03, "destination_city"),
+                        f(0x03, "destination_company"),
+                        f(0x27, "timestamp_day"),
+                    ],
+                };
+                let first_unit = self.doc.blocks.iter().position(|b| matches!(b, Block::Unit(_))).unwrap_or(self.doc.blocks.len());
+                self.doc.blocks.insert(first_unit, Block::Struct(def));
+                (s, if first_unit < at { at + 1 } else { at })
+            }
+        };
+        let names: Vec<String> = self.doc.structs().find(|s| s.id == sid).map(|s| s.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
+        let values = names
+            .iter()
+            .map(|n| match n.as_str() {
+                "revenue" => Value::I64(e.revenue),
+                "wage" | "maintenance" | "fuel" => Value::I64(0),
+                "distance" => Value::U32(e.distance),
+                "distance_on_job" => Value::Bool(u8::from(e.on_job)),
+                "cargo_count" => Value::U32(e.cargo_count),
+                "timestamp_day" => Value::U32(today),
+                _ => Value::Token(0),
+            })
+            .collect();
+        let fresh = self.by_id.keys().filter_map(|i| if let Id::Nameless(n) = i { Some(*n) } else { None }).max().unwrap_or(0) + 0x10;
+        let id = Id::Nameless(fresh);
+        self.doc.blocks.insert(at, Block::Unit(bsii::Unit { struct_id: sid, id: id.clone(), values }));
+        self.reindex();
+        entries.push(id);
+        let log = self.block_of(&log_id)?;
+        self.set(log, "stats_data", Value::IdArr(entries))
+    }
+
+    /// Drops the leading entries with `timestamp_day <= today - history_age` (save-delivery.md 11.1 c).
+    fn prune_profit_log(&mut self, log_id: &Id, today: u32) -> Result<(), Error> {
+        let log = self.block_of(log_id)?;
+        if !self.has(log, "history_age") {
+            return Ok(());
+        }
+        let h = self.int(log, "history_age")?;
+        if h > i64::from(today) {
+            return Ok(());
+        }
+        let cut = i64::from(today) - h;
+        let entries = self.ids(log, "stats_data")?;
+        let mut drop = 0;
+        for x in &entries {
+            let Ok(b) = self.block_of(x) else { break };
+            if !self.has(b, "timestamp_day") || self.int(b, "timestamp_day")? > cut {
+                break;
+            }
+            drop += 1;
+        }
+        if drop == 0 {
+            return Ok(());
+        }
+        let mut gone: Vec<usize> = entries[..drop].iter().filter_map(|x| self.block_of(x).ok()).collect();
+        self.set(log, "stats_data", Value::IdArr(entries[drop..].to_vec()))?;
+        gone.sort_unstable();
+        for b in gone.into_iter().rev() {
+            self.doc.blocks.remove(b);
+        }
+        self.reindex();
+        Ok(())
     }
 
     /// Rebuilds the id and structure indices after blocks were added or removed.

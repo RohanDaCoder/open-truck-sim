@@ -275,7 +275,10 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: Stock
                 // A job the entry cannot be read from still saves; it only misses its log line.
                 match game.job_log_entry(&r) {
                     Ok(Some(e)) => {
-                        game.add_delivery_log_entry(e.0, true).map_err(err)?;
+                        game.add_delivery_log_entry(e.0.clone(), true).map_err(err)?;
+                        if let Some(p) = wts_save::game::ProfitEntry::delivery(&e) {
+                            game.add_profit_entry(p).map_err(err)?;
+                        }
                     }
                     Ok(None) => {}
                     Err(e) => eprintln!("save: no delivery_log entry for this job: {e}"),
