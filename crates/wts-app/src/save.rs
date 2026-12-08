@@ -685,6 +685,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Writes a copy of `OTS_TEST_PROFILE` into `OTS_CHECK_OUT` with ots saves in it, for loading in
+    /// the real game: `autosave_drive_N` (truck moved 2.5 km, job kept) and `autosave` (job
+    /// delivered, trailer left). `cargo test ... make_check_profile -- --ignored`.
+    #[test]
+    #[ignore]
+    fn make_check_profile() {
+        let (Ok(src), Ok(out)) = (std::env::var("OTS_TEST_PROFILE"), std::env::var("OTS_CHECK_OUT")) else { return };
+        let out = PathBuf::from(out);
+        let _ = std::fs::remove_dir_all(&out);
+        fn rec(a: &Path, b: &Path) {
+            std::fs::create_dir_all(b).unwrap();
+            for e in std::fs::read_dir(a).unwrap() {
+                let e = e.unwrap();
+                if e.file_type().unwrap().is_dir() { rec(&e.path(), &b.join(e.file_name())) } else { std::fs::copy(e.path(), b.join(e.file_name())).unwrap(); }
+            }
+        }
+        rec(Path::new(&src), &out);
+        let state = load_stock(&out, "autosave").unwrap();
+        let mut driven = state.clone();
+        driven.truck.position[0] += 30.0;
+        if let Some(t) = driven.trailer.as_mut() { t.position[0] += 30.0; }
+        (driven.truck.odometer_m, driven.real_s, driven.trailer_m) = (2500.0, 130.0, 2500.0);
+        println!("drive: {}", write_stock(&out, "autosave", &driven, StockSlot::Drive).unwrap().display());
+        if let Some(sj) = state.stock_job.clone() {
+            driven.job = Some(JobSave { city: sj.source.1.clone(), seed: 0, offer: 0, stage: "delivered".into(), driven_m: 2500.0 });
+            if let Some(t) = driven.trailer.as_mut() { t.coupled = false; }
+            println!("delivered: {}", write_stock(&out, "autosave", &driven, StockSlot::Delivery).unwrap().display());
+        }
+    }
+
     #[test]
     fn delivery_autosave_fires_once_on_the_turn() {
         let mut h = SaveHook { save_path: None, loaded: None, stock: Some((PathBuf::from("p"), "autosave".into())), drive_s: 0.0, loaded_at: std::time::Instant::now(), was_delivered: None, trailer_m: 0.0 };
