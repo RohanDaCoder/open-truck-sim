@@ -176,6 +176,11 @@ impl Offences {
             if !(u < p || (i.police_near && u < police_p)) {
                 continue;
             }
+            // The issue step refuses every fine when `g_police` is 0, and wrong way and red light during a
+            // special transport job (enforcement.md 9.6).
+            if i.fines_off || (i.special_transport && matches!(k, OffenceKind::WrongWay | OffenceKind::RedLight)) {
+                continue;
+            }
             let amount = fine_amount(d, k, i.player_level, i.police_near, over);
             let message = d.police.offence_message.get(n).cloned().unwrap_or_default();
             self.police_cooldown_s = d.police.police_nearby_offence_timer;
@@ -309,6 +314,18 @@ mod tests {
             }
         }
         assert!(first.is_some());
+    }
+
+    #[test]
+    fn the_fines_setting_and_special_transport_refuse_fines() {
+        let mut d = spec_defs();
+        sure(&mut d);
+        let red = RulesInput { dt: 0.016, crossed_red: true, ..Default::default() };
+        let (mut a, mut b, mut c) = (Offences::default(), Offences::default(), Offences::default());
+        run(&mut a, &d, RulesInput { fines_off: true, ..red }, 5);
+        run(&mut b, &d, RulesInput { special_transport: true, ..red }, 5);
+        run(&mut c, &d, red, 5);
+        assert!(a.issued.is_empty() && b.issued.is_empty() && !c.issued.is_empty());
     }
 
     #[test]
