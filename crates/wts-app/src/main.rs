@@ -905,7 +905,8 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 }
                 let (fa, fb) = (fwd(a), fwd(b));
                 println!(
-                    "road {:016x} look {:10} template look {} variant {} / {} {} len {:6.1} | a {:.1},{:.1},{:.1} f {:.3},{:.3} | b {:.1},{:.1},{:.1} f {:.3},{:.3}",
+                    "nf {:08x}/{:08x} hf {:08x} road {:016x} look {:10} template look {} variant {} / {} {} len {:6.1} | a {:.1},{:.1},{:.1} f {:.3},{:.3} | b {:.1},{:.1},{:.1} f {:.3},{:.3}",
+                    a.flags, b.flags, item.header.flags,
                     item.header.uid,
                     road.road_look.to_string(),
                     road.right_template_look,
