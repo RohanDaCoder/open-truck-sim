@@ -125,11 +125,18 @@ wire_struct! {
         pub vegetation: [Vegetation; 2],
     }
 
-    /// A vegetation setting followed by 16 bytes whose meaning is unknown; the
-    /// wiki leaves this struct undocumented. They are kept as raw words.
+    /// A named planting part of a prefab (`veg_1`..`veg_4`) with two vegetation
+    /// sets, 32 bytes. The wiki leaves this struct undocumented; the layout is
+    /// from the private behavior spec `format-unknowns.md` ("Prefab item"),
+    /// read from value statistics over the stock map.
     pub struct PrefabVegetationPart {
-        pub vegetation: Vegetation,
-        pub unknown: [u16; 8],
+        pub part_name: Token,
+        pub vegetation1: Token,
+        pub density1: U16Tenths,
+        pub scale1: u16,
+        pub vegetation2: Token,
+        pub density2: U16Tenths,
+        pub scale2: u16,
     }
 
     pub struct PrefabCorner {
