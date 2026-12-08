@@ -315,6 +315,8 @@ mod tests {
 pub struct JobCard {
     /// The cargo's token, which names its icon `/material/ui/cargo_icons/<token>.mat`.
     pub cargo: String,
+    /// The cargo definition's own name; empty shows the token made readable.
+    pub name: String,
     pub mass_kg: f32,
     pub pay: f64,
     pub city: String,
