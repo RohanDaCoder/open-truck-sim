@@ -152,7 +152,7 @@ fn lines(pos: [f64; 3], serial: u32) -> Lines {
     let Some(obstacles) = OBSTACLES.get() else { return (0, None) };
     let view = obstacles.view(pos);
     // Triangles by kind, relative to the truck; a smaller reach when there are too many.
-    let mut tris: [Vec<[Vec3; 3]>; 4] = Default::default();
+    let mut tris: [Vec<[Vec3; 3]>; 5] = Default::default();
     for reach in [REACH, 50.0, 30.0, 18.0] {
         tris.iter_mut().for_each(Vec::clear);
         for s in view.sectors() {
@@ -165,7 +165,7 @@ fn lines(pos: [f64; 3], serial: u32) -> Lines {
         }
     }
     let edges: usize = tris.iter().map(|t| 3 * t.len()).sum();
-    let tints = [[0.1, 1.0, 0.2], [1.0, 0.5, 0.05], [0.1, 0.6, 1.0], [1.0, 0.2, 0.8]];
+    let tints = [[0.1, 1.0, 0.2], [1.0, 0.5, 0.05], [0.1, 0.6, 1.0], [1.0, 0.2, 0.8], [0.6, 0.6, 0.6]];
     let (mut meshes, mut materials) = (Vec::new(), Vec::new());
     for (kind, list) in tris.iter().enumerate() {
         if list.is_empty() {
@@ -193,7 +193,7 @@ fn lines(pos: [f64; 3], serial: u32) -> Lines {
                 }
             }
         }
-        let name = ["real", "visible", "bent", "coll"][kind];
+        let name = ["real", "visible", "bent", "coll", "coll-invis"][kind];
         materials.push(SharedMaterial { key: path_hash(&format!("/play/collide/{name}")), flags: 0, tint: tints[kind], texture: None, hidden: false, shading: Default::default() });
         meshes.push(SharedMesh { key: path_hash(&format!("/play/collide/{serial}/{name}")), data: Arc::new(cook_mesh(&[MeshInput { material: 0, part: 0, positions: &pos, normals: &nrm, uvs: &uvs, indices: &idx }])) });
     }
