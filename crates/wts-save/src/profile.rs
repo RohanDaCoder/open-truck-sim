@@ -132,6 +132,34 @@ impl Profile {
         v
     }
 
+    /// `active_mods` of `profile.sii`, in file order: (package id, display name). Each entry is
+    /// written `"id|Display name"` (SCS modding wiki, "Mod manager").
+    pub fn active_mods(&self) -> Result<Vec<(String, String)>, Error> {
+        let p = self.dir.join("profile.sii");
+        let d = read(&p)?;
+        let t = TextDoc::parse(&String::from_utf8_lossy(&d.bytes));
+        let u = t.unit("user_profile").ok_or(Error::Missing(p, "user_profile"))?;
+        Ok(u.array("active_mods")
+            .into_iter()
+            .map(|v| {
+                let v = unquote(v);
+                match v.split_once('|') {
+                    Some((id, name)) => (id.to_string(), name.to_string()),
+                    None => (v.clone(), v),
+                }
+            })
+            .collect())
+    }
+
+    /// Rewrites `active_mods` (file order as given), leaving every other line as it was. The file
+    /// is written as text, which the game reads.
+    pub fn set_active_mods(&self, mods: &[(String, String)]) -> Result<(), Error> {
+        let p = self.dir.join("profile.sii");
+        let d = read(&p)?;
+        let text = with_active_mods(&String::from_utf8_lossy(&d.bytes), mods).ok_or(Error::Missing(p.clone(), "user_profile"))?;
+        write_atomic(&p, text.as_bytes())
+    }
+
     pub fn load_game(&self, slot: &str) -> Result<GameSave, Error> {
         let p = self.dir.join("save").join(slot).join("game.sii");
         let d = read(&p)?;
@@ -164,6 +192,41 @@ impl Profile {
     }
 }
 
+/// `profile.sii` text with its `active_mods` array replaced. `None` without a `user_profile` unit.
+fn with_active_mods(text: &str, mods: &[(String, String)]) -> Option<String> {
+    let ours = |line: &str| {
+        let key = line.split_once(':').map_or("", |(k, _)| k.trim());
+        key == "active_mods" || key.strip_prefix("active_mods[").is_some_and(|k| k.ends_with(']'))
+    };
+    let mut array = format!(" active_mods: {}\n", mods.len());
+    for (i, (id, name)) in mods.iter().enumerate() {
+        array.push_str(&format!(" active_mods[{i}]: {}\n", crate::text::quote_str(&format!("{id}|{name}"))));
+    }
+    let mut out = String::with_capacity(text.len() + array.len());
+    let (mut inside, mut found, mut written) = (false, false, false);
+    for line in text.split_inclusive('\n') {
+        let t = line.trim();
+        if !inside {
+            inside = t.starts_with("user_profile") && t.ends_with('{');
+            found |= inside;
+        } else if ours(t) {
+            if !written {
+                out.push_str(&array);
+                written = true;
+            }
+            continue;
+        } else if t == "}" {
+            if !written {
+                out.push_str(&array);
+                written = true;
+            }
+            inside = false;
+        }
+        out.push_str(line);
+    }
+    found.then_some(out)
+}
+
 fn write_atomic(p: &Path, bytes: &[u8]) -> Result<(), Error> {
     let tmp = p.with_extension("sii.tmp");
     std::fs::write(&tmp, bytes).map_err(|e| Error::Io(tmp.clone(), e))?;
@@ -173,4 +236,19 @@ fn write_atomic(p: &Path, bytes: &[u8]) -> Result<(), Error> {
 /// Folder name the game uses for a profile name.
 pub fn folder_name(profile_name: &str) -> String {
     profile_name.bytes().map(|b| format!("{b:02X}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_mods_replaced_in_place() {
+        let text = "SiiNunit\n{\nuser_profile : _nameless.1 {\n face: empty\n active_mods: 1\n active_mods[0]: \"old|Old\"\n version: 6\n}\n\n}\n";
+        let new = with_active_mods(text, &[("a".into(), "A one".into()), ("b".into(), "B".into())]).unwrap();
+        assert!(new.contains(" active_mods: 2\n active_mods[0]: \"a|A one\"\n active_mods[1]: \"b|B\"\n version: 6\n"), "{new}");
+        assert!(!new.contains("old"));
+        assert_eq!(with_active_mods(&new, &[]).unwrap(), text.replace(" active_mods: 1\n active_mods[0]: \"old|Old\"\n", " active_mods: 0\n"));
+        assert!(with_active_mods("SiiNunit\n{\n}\n", &[]).is_none());
+    }
 }
