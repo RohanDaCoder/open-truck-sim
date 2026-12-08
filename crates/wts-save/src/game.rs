@@ -322,7 +322,7 @@ impl GameSave {
         Ok(())
     }
 
-    fn id(&self, block: usize, field: &'static str) -> Result<Option<Id>, Error> {
+    pub fn id(&self, block: usize, field: &'static str) -> Result<Option<Id>, Error> {
         match self.get(block, field)? {
             Value::Id(id) if id.is_null() => Ok(None),
             Value::Id(id) => Ok(Some(id.clone())),
@@ -330,7 +330,7 @@ impl GameSave {
         }
     }
 
-    fn ids(&self, block: usize, field: &'static str) -> Result<Vec<Id>, Error> {
+    pub fn ids(&self, block: usize, field: &'static str) -> Result<Vec<Id>, Error> {
         match self.get(block, field)? {
             Value::IdArr(a) => Ok(a.clone()),
             // Text spells an empty array `key: 0`.
@@ -339,7 +339,7 @@ impl GameSave {
         }
     }
 
-    fn int(&self, block: usize, field: &'static str) -> Result<i64, Error> {
+    pub fn int(&self, block: usize, field: &'static str) -> Result<i64, Error> {
         Ok(match self.get(block, field)? {
             Value::I32(x) => *x as i64,
             Value::U32(x) => *x as i64,
@@ -350,7 +350,7 @@ impl GameSave {
         })
     }
 
-    fn text(&self, block: usize, field: &'static str) -> Result<String, Error> {
+    pub fn text(&self, block: usize, field: &'static str) -> Result<String, Error> {
         Ok(match self.get(block, field)? {
             Value::Str(s) => s.clone(),
             Value::Token(t) => bsii::token_to_string(*t),

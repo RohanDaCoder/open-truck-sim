@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use wts_drive::{Range, ResumeState, TrailerState, TruckState};
 
 use crate::take;
+#[path = "save_take.rs"]
+pub mod stock_take; // a stock take from the install (save-job-take.md)
 
 /// On-disk save schema version.
 pub const SAVE_VERSION: u32 = 2;
