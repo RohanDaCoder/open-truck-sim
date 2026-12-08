@@ -12,7 +12,7 @@ use wts_formats::vfs::Vfs;
 use wts_render::Renderer;
 use wts_render::overlay::Overlay;
 
-use super::{Assets, DESIGN_HEIGHT, DESIGN_WIDTH, Markup, Script, header};
+use super::{Assets, DESIGN_HEIGHT, DESIGN_WIDTH, Markup, Script};
 
 /// The game's strings (`key[]` / `val[]`), English (United States).
 pub struct Locale(HashMap<String, String>);
@@ -224,17 +224,31 @@ impl Screen {
                     if e.unit.get("value").is_some_and(|v| v.contains("busy.mat")) {
                         continue; // the loading spinner of an online wait: nothing is loading here
                     }
-                    let args = e.unit.get("value").unwrap_or("").split('|').map(|a| locale.expand(a)).collect();
-                    Kind::Text { markup: assets.compile(vfs, o, r, &locale.expand(&t)), args }
+                    let mut args: Vec<String> = e.unit.get("value").unwrap_or("").split('|').map(|a| locale.expand(a)).collect();
+                    let mut t = locale.expand(&t);
+                    wrap_args(vfs, assets, o, r, &mut t, &mut args, e.coords[1] - e.coords[0]);
+                    Kind::Text { markup: assets.compile(vfs, o, r, &t), args }
                 }
                 "ui::button_common" => {
                     let own = |k: &str| e.unit.get(k).unwrap_or("").to_string();
                     let base = templates.buttons.get(template).cloned().unwrap_or_default();
                     let pick = |own: String, base: &str| if own.is_empty() { base.to_string() } else { own };
                     let (n, s, p, d) = (pick(own("n_pml"), &base.n), pick(own("s_pml"), &base.s), pick(own("p_pml"), &base.p), pick(own("d_pml"), &base.d));
-                    let mut c = |m: &str| assets.compile(vfs, o, r, &locale.expand(m));
+                    // A value that is itself markup (an icon: `<img src=...>`) goes into the look in place of `%0`: arguments are plain text.
+                    let value = locale.expand(&own("value"));
+                    let inline = value.contains('<');
+                    let mut c = |m: &str| if inline { assets.compile(vfs, o, r, &locale.expand(m).replace("%0", &value)) } else { assets.compile(vfs, o, r, &locale.expand(m)) };
+                    if !inline && value.contains('|') {
+                        // A card button: its value is the title, the description and the icon.
+                        let args: Vec<String> = value.split('|').map(str::to_string).collect();
+                        let width = e.coords[1] - e.coords[0];
+                        let mut fill = |m: &str| { let t = fill_args(vfs, assets, o, r, &locale.expand(m), &args, width); assets.compile(vfs, o, r, &t) };
+                        let looks = [fill(&n), fill(&s), fill(&p), fill(&d)];
+                        Kind::Button { looks, values: [String::new(), String::new()] }
+                    } else {
                     let looks = [c(&n), c(&s), c(&p), c(&d)];
-                    Kind::Button { looks, values: [locale.expand(&own("value")), locale.expand(&own("value2"))] }
+                    Kind::Button { looks, values: [if inline { String::new() } else { value }, locale.expand(&own("value2"))] }
+                    }
                 }
                 _ => continue,
             };
@@ -254,9 +268,12 @@ impl Screen {
     #[allow(clippy::too_many_arguments)]
     pub fn add_button(&mut self, vfs: &Vfs, assets: &mut Assets, locale: &Locale, templates: &Templates, o: &mut Overlay, r: &mut Renderer, id: i32, template: &str, value: &str, coords: [f32; 4], layer: i32) {
         let base = templates.buttons.get(template).cloned().unwrap_or_default();
-        let mut c = |m: &str| assets.compile(vfs, o, r, &locale.expand(m));
+        // A value that is itself markup (an icon) goes into the look in place of `%0`.
+        let value = locale.expand(value);
+        let inline = value.contains('<');
+        let mut c = |m: &str| if inline { assets.compile(vfs, o, r, &locale.expand(m).replace("%0", &value)) } else { assets.compile(vfs, o, r, &locale.expand(m)) };
         let looks = [c(&base.n), c(&base.s), c(&base.p), c(&base.d)];
-        self.items.push(Item { id, ancestors: Vec::new(), name: String::new(), layer, coords, visible: true, enabled: true, kind: Kind::Button { looks, values: [locale.expand(value), String::new()] } });
+        self.items.push(Item { id, ancestors: Vec::new(), name: String::new(), layer, coords, visible: true, enabled: true, kind: Kind::Button { looks, values: [if inline { String::new() } else { value }, String::new()] } });
         self.items.sort_by_key(|i| i.layer);
     }
 
@@ -355,7 +372,11 @@ impl Screen {
                         Look::Pressed => &looks[2],
                         Look::Disabled => &looks[3],
                     };
-                    let a = [values[0].as_str(), values[1].as_str()];
+                    // A value with `|` in it is several arguments (title, description, icon of a card button).
+                    let mut a: Vec<&str> = values[0].split('|').collect();
+                    if a.len() == 1 {
+                        a.push(values[1].as_str());
+                    }
                     assets.draw(o, m, &a, rect, fit.u, 1.0);
                 }
             }
@@ -400,5 +421,72 @@ impl Screen {
         if let Some(Kind::Text { args: a, .. }) = self.item_mut(id).map(|i| &mut i.kind) {
             *a = args.iter().map(|s| s.to_string()).collect();
         }
+    }
+}
+
+/// A button look with its `|` values written into it: a value in a text slot breaks into lines of at most `width`
+/// (measured in the font the slot is drawn in), any other (an icon path) goes in as it is.
+fn fill_args(vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer, look: &str, args: &[String], width: f32) -> String {
+    let mut out = look.to_string();
+    for (n, a) in args.iter().enumerate() {
+        let slot = format!("%{n}");
+        while let Some(at) = out.find(&slot) {
+            let face = out[..at].rfind("font face=").and_then(|p| out[p + 10..].split(['>', ' ']).next()).map(str::to_string);
+            // A margin before the slot narrows the line: `left`, then `right` (negative: from the right edge).
+            let room = out[..at].rfind("<margin").map_or(width, |p| {
+                let attr = |k: &str| out[p..].split('>').next().and_then(|t| t.split(k).nth(1)).and_then(|v| v.split([' ', '>']).next()).and_then(|v| v.trim_start_matches('=').parse::<f32>().ok()).unwrap_or(0.0);
+                let (l, r) = (attr("left"), attr("right"));
+                if r < 0.0 { width + r - l } else if r > 0.0 { r - l } else { width - l }
+            });
+            let in_img = out[..at].rfind('<').is_some_and(|p| out[p..].starts_with("<img"));
+            let mut text = a.clone();
+            if !in_img && let Some(font) = face.and_then(|f| assets.load_font(vfs, o, r, &f)) {
+                let f = assets.font(font);
+                let wide = |s: &str| f.width(f.scale, s) > room;
+                let mut lines: Vec<String> = Vec::new();
+                for word in a.split_whitespace() {
+                    match lines.last_mut() {
+                        Some(l) if !wide(&format!("{l} {word}")) => {
+                            l.push(' ');
+                            l.push_str(word);
+                        }
+                        _ => lines.push(word.to_string()),
+                    }
+                }
+                text = lines.join("<br>");
+            }
+            out.replace_range(at..at + slot.len(), &text);
+        }
+    }
+    out
+}
+
+/// Stock's texts break at the edge of their place; the markup engine does not. A text argument that is wider
+/// than `width` (design units) goes into the template with `<br>` between its lines, measured in the template's font.
+fn wrap_args(vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer, template: &mut String, args: &mut [String], width: f32) {
+    let Some(face) = template.split("font face=").nth(1).and_then(|f| f.split(['>', ' ']).next()).map(str::to_string) else { return };
+    let Some(font) = assets.load_font(vfs, o, r, &face) else { return };
+    for (n, a) in args.iter_mut().enumerate() {
+        let slot = format!("%{n}");
+        if a.contains('<') || !template.contains(&slot) {
+            continue;
+        }
+        let f = assets.font(font);
+        let wide = |s: &str| f.width(f.scale, s) > width;
+        if !wide(a) {
+            continue;
+        }
+        let mut lines: Vec<String> = Vec::new();
+        for word in a.split_whitespace() {
+            match lines.last_mut() {
+                Some(l) if !wide(&format!("{l} {word}")) => {
+                    l.push(' ');
+                    l.push_str(word);
+                }
+                _ => lines.push(word.to_string()),
+            }
+        }
+        *template = template.replace(&slot, &lines.join("<br>"));
+        a.clear();
     }
 }

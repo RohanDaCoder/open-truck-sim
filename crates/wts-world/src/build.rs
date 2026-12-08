@@ -621,8 +621,11 @@ pub(crate) fn inner_ground(defs: &WorldDefs, q: &wts_formats::map::common::QuadI
     let (qx, qy) = (usize::from(q.size_x), usize::from(q.size_y));
     let mut counts: BTreeMap<usize, usize> = BTreeMap::new();
     if qx > 0 && qy > 0 && q.quads.len() >= qx * qy {
+        // A grid holds one value per vertex (rows of `qx + 1`) or one per cell (rows of `qx`), as
+        // `terrain::grid_cells` reads it; with the cell stride on a vertex grid row r read column qx + 1 - r of row r - 1.
+        let stride = if q.quads.len() >= (qx + 1) * (qy + 1) { qx + 1 } else { qx };
         for r in 0..qy {
-            *counts.entry(terrain::vertex_key(q.quads[r * qx])).or_default() += 1;
+            *counts.entry(terrain::vertex_key(q.quads[r * stride])).or_default() += 1;
         }
     }
     let key = counts.into_iter().max_by_key(|&(k, n)| (n, std::cmp::Reverse(k))).map_or(0, |(k, _)| k);
@@ -1065,6 +1068,9 @@ pub(crate) struct ModelWant {
     pub(crate) tints: Vec<(String, [u8; 3])>,
     /// Material numbers (in the look) that are not drawn: stand-in pieces built as ground (standin.rs).
     pub(crate) hide: Vec<u32>,
+    /// A free rigid body (its unit sets `dynamic: true` with a `mass`): stock knocks it aside when hit, so the
+    /// truck gets no fixed shape for it (spec world-content-2 sections 12.2 and 22.3).
+    pub(crate) free: bool,
     pub(crate) instance: Instance,
 }
 
@@ -1175,6 +1181,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                             n => defs.model_colors(&token, n as usize - 1),
                         },
                         hide,
+                        free: false,
                         instance: Instance { position: node_position(node), basis: inst },
                     });
                 }
@@ -1281,6 +1288,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 parts: p.head.additional_parts.iter().map(|t| t.0).collect(),
                 tints: Vec::new(),
                 hide,
+                free: false,
                 instance: Instance { position: at.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) },
             });
             stats.prefabs += 1;
@@ -1304,7 +1312,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                         variant: 0,
                         parts: Vec::new(),
                         tints: Vec::new(),
-                        hide: Vec::new(),
+                        hide: Vec::new(), free: false,
                         instance: Instance { position: (at + rot * DVec3::from(Vec3::from(s.position).as_dvec3())).to_array(), basis: basis((rot * dquat(s.rotation)).as_quat(), Vec3::ONE) },
                     });
                     stats.semaphores += 1;
@@ -1328,7 +1336,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 variant: 0,
                 parts: Vec::new(),
                 tints: Vec::new(),
-                hide: Vec::new(),
+                hide: Vec::new(), free: false,
                 instance: Instance { position: v.position, basis: basis(rot, Vec3::splat(v.scale)) },
             });
             stats.vegetation += 1;
@@ -1718,6 +1726,23 @@ pub fn build_with_plant_cap(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldD
 mod tests {
     use super::*;
     use wts_formats::model::Piece;
+
+    /// The inner-edge ground of a grid painted per vertex (rows of `size_x + 1` values) is read from each row's
+    /// first value, not with the per-cell stride, which walks diagonally into the outer columns.
+    #[test]
+    fn inner_ground_reads_the_first_column_of_a_vertex_grid() {
+        use wts_formats::map::common::{QuadInfo, QuadMaterial};
+        let defs = WorldDefs::default();
+        // 2 x 3 cells, 3 x 4 vertices: the road-side column carries colour 1 (red), the rest colour 0 (white).
+        let quads: Vec<u32> = (0..12).map(|i| if i % 3 == 0 { 0x1000 } else { 0 }).collect();
+        let q = QuadInfo { materials: vec![QuadMaterial::default()], colors: vec![0x00ff_ffff, 0x0000_00ff], size_x: 2, size_y: 3, quads, ..Default::default() };
+        let got = inner_ground(&defs, &q).unwrap();
+        assert!(got.ends_with("#ff0000"), "{got}");
+        // One value per cell: rows of `size_x`.
+        let cells: Vec<u32> = (0..6).map(|i| if i % 2 == 0 { 0x1000 } else { 0 }).collect();
+        let q = QuadInfo { quads: cells, ..q };
+        assert!(inner_ground(&defs, &q).unwrap().ends_with("#ff0000"));
+    }
 
     #[test]
     fn a_colour_variant_tints_the_parts_its_patterns_name() {

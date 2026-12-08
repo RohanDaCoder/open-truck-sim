@@ -73,23 +73,6 @@ pub fn speeding_threshold(limit_mps: f32) -> f32 {
 /// How long a crashed-into vehicle stays on the list.
 const CRASH_MEMORY_S: f32 = 9.0;
 
-/// A map trigger's `speed` check (spec 2.4, speed cameras): one number is an exact match, two are an
-/// interval, in m/s. The camera's threshold is its trigger's own numbers.
-/// Red light (spec 2.4, offence 5): a stop-line entry fires when the light state is 2 (red) and
-/// `1 - (a - b)` is greater than the entry margin; `a` and `b` are the truck's two path distances.
-/// `red_light_offense_tolerance` has no effect.
-pub fn red_light_crossed(light_state: u32, a: f32, b: f32, margin: f32) -> bool {
-    light_state == 2 && 1.0 - (a - b) > margin
-}
-
-pub fn trigger_speed_check(values: &[f32], speed_mps: f32) -> bool {
-    match values {
-        [v] => speed_mps == *v,
-        [lo, hi] => speed_mps >= *lo && speed_mps <= *hi,
-        _ => false,
-    }
-}
-
 /// Offence state: a timer per offence, report holds, the police cooldown, the crash list and the draw.
 #[derive(Clone, Debug)]
 pub struct Offences {
@@ -193,6 +176,11 @@ impl Offences {
             if !(u < p || (i.police_near && u < police_p)) {
                 continue;
             }
+            // The issue step refuses every fine when `g_police` is 0, and wrong way and red light during a
+            // special transport job (enforcement.md 9.6).
+            if i.fines_off || (i.special_transport && matches!(k, OffenceKind::WrongWay | OffenceKind::RedLight)) {
+                continue;
+            }
             let amount = fine_amount(d, k, i.player_level, i.police_near, over);
             let message = d.police.offence_message.get(n).cloned().unwrap_or_default();
             self.police_cooldown_s = d.police.police_nearby_offence_timer;
@@ -229,13 +217,6 @@ mod tests {
         for _ in 0..frames {
             o.step(d, &i, &mut ev);
         }
-    }
-
-    #[test]
-    fn red_light_needs_red_and_a_pass_distance() {
-        assert!(red_light_crossed(2, 0.0, 0.0, 0.5));
-        assert!(!red_light_crossed(1, 0.0, 0.0, 0.5));
-        assert!(!red_light_crossed(2, 0.0, 0.0, 1.5));
     }
 
     #[test]
@@ -336,6 +317,18 @@ mod tests {
     }
 
     #[test]
+    fn the_fines_setting_and_special_transport_refuse_fines() {
+        let mut d = spec_defs();
+        sure(&mut d);
+        let red = RulesInput { dt: 0.016, crossed_red: true, ..Default::default() };
+        let (mut a, mut b, mut c) = (Offences::default(), Offences::default(), Offences::default());
+        run(&mut a, &d, RulesInput { fines_off: true, ..red }, 5);
+        run(&mut b, &d, RulesInput { special_transport: true, ..red }, 5);
+        run(&mut c, &d, red, 5);
+        assert!(a.issued.is_empty() && b.issued.is_empty() && !c.issued.is_empty());
+    }
+
+    #[test]
     fn speeding_without_police_is_never_fined() {
         let d = defs();
         let mut o = Offences::default();
@@ -354,11 +347,4 @@ mod tests {
         assert!(!o.crash(c(4, 0.0, 0.5, 0.0), 0.5), "truck under 1 m/s");
     }
 
-    #[test]
-    fn a_camera_triggers_inside_its_own_interval() {
-        assert!(trigger_speed_check(&[30.0, 200.0], 31.0));
-        assert!(!trigger_speed_check(&[30.0, 200.0], 29.0));
-        assert!(trigger_speed_check(&[0.0], 0.0));
-        assert!(!trigger_speed_check(&[], 31.0));
-    }
 }

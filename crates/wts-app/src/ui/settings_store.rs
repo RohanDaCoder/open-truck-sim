@@ -15,11 +15,15 @@ pub struct Settings {
     pub volume: u32,
     /// Metric units for speed and distance. Not applied yet.
     pub metric: bool,
+    /// The Input Wizard choice (1 keyboard, 2 mouse, 3 controller); 0 until it has run.
+    pub input_mode: u32,
+    /// Gearbox type of that choice: 0 simple, 1 sequential, 2 H-shifter, 3 real automatic.
+    pub gearbox: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { view: 2, vsync: false, size: (1920, 1080), mute: false, volume: 100, metric: false }
+        Settings { view: 2, vsync: false, size: (1920, 1080), mute: false, volume: 100, metric: false, input_mode: 0, gearbox: 3 }
     }
 }
 
@@ -44,6 +48,8 @@ impl Settings {
                 "mute" => s.mute = v == "1",
                 "volume" => s.volume = v.parse::<u32>().unwrap_or(s.volume).min(100),
                 "metric" => s.metric = v == "1",
+                "input_mode" => s.input_mode = v.parse::<u32>().unwrap_or(0).min(3),
+                "gearbox" => s.gearbox = v.parse::<u32>().unwrap_or(3).min(3),
                 _ => {}
             }
         }
@@ -51,8 +57,15 @@ impl Settings {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let text = format!("view={}\nvsync={}\nsize={}x{}\nmute={}\nvolume={}\nmetric={}\n", self.view, u8::from(self.vsync), self.size.0, self.size.1, u8::from(self.mute), self.volume, u8::from(self.metric));
+        let text = format!("view={}\nvsync={}\nsize={}x{}\nmute={}\nvolume={}\nmetric={}\ninput_mode={}\ngearbox={}\n", self.view, u8::from(self.vsync), self.size.0, self.size.1, u8::from(self.mute), self.volume, u8::from(self.metric), self.input_mode, self.gearbox);
         std::fs::write(path, text)
+    }
+
+    /// The user's own flags for `ots play` plus the settings' flags, each flag once: a flag the settings supply is dropped from `rest`.
+    pub fn merge_args(rest: Vec<String>, extra: Vec<String>) -> Vec<String> {
+        let mut out: Vec<String> = rest.into_iter().filter(|a| !(matches!(a.as_str(), "--vsync" | "--mute") && extra.contains(a))).collect();
+        out.extend(extra);
+        out
     }
 
     /// The flags `ots play` takes for these settings.
@@ -74,11 +87,21 @@ mod tests {
 
     #[test]
     fn round_trip_and_flags() {
-        let s = Settings { view: 3, vsync: true, size: (1600, 900), mute: true, volume: 40, metric: true };
+        let s = Settings { view: 3, vsync: true, size: (1600, 900), mute: true, volume: 40, metric: true, input_mode: 2, gearbox: 1 };
         let p = std::env::temp_dir().join("ots_settings_test.txt");
         s.save(&p).unwrap();
         assert_eq!(Settings::load(&p), s);
         assert_eq!(s.play_args(), ["--view", "3", "--size", "1600x900", "--vsync", "--mute"]);
         let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn handoff_has_each_flag_once() {
+        let s = Settings { mute: true, vsync: true, ..Settings::default() };
+        let rest = vec!["--hidden".to_string(), "--mute".to_string()];
+        let a = Settings::merge_args(rest, s.play_args());
+        assert_eq!(a.iter().filter(|x| *x == "--mute").count(), 1);
+        assert_eq!(a.iter().filter(|x| *x == "--vsync").count(), 1);
+        assert!(a.contains(&"--hidden".to_string()));
     }
 }

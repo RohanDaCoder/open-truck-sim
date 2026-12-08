@@ -152,7 +152,9 @@ pub fn frame(dt: f32, steer: f32, lights: bool) -> Frame {
     let flashing = s.hazard || s.side != TurnSignal::Off;
     s.phase = if flashing { (s.phase + dt) % PERIOD } else { 0.0 };
     // `OTS_SIGNALS=steady` holds the arrows lit, for a still picture.
-    let steady = std::env::var_os("OTS_SIGNALS").is_some_and(|v| v.to_string_lossy().contains("steady"));
+    // Read once: this runs every frame, and `var_os` and `to_string_lossy` allocate.
+    static STEADY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let steady = *STEADY.get_or_init(|| std::env::var_os("OTS_SIGNALS").is_some_and(|v| v.to_string_lossy().contains("steady")));
     let lit = flashing && (steady || s.phase < PERIOD * 0.5);
     let f = Frame {
         signal: if s.hazard { TurnSignal::Hazard } else { s.side },

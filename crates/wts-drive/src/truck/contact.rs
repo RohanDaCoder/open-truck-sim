@@ -386,7 +386,9 @@ impl Truck {
     /// [`Truck::tick`], then the contact step against `obstacles`. `report`
     /// is added to. With no obstacle touched the result is the plain tick's.
     pub fn tick_with_obstacles(&mut self, input: Controls, view: &CollisionView, obstacles: &ObstacleView, tuning: &ContactTuning, report: &mut ContactReport) -> TruckState {
-        let state = self.tick(input, view);
+        // The wheels stand on the obstacles' `coll` floors as well as on the drawn ground (spec
+        // item-collision-and-curves 10).
+        let state = self.tick(input, &view.with_floors(obstacles.sectors()));
         report.ticks_missing += u64::from(obstacles.missing > 0);
         report.last_contacts = 0;
         report.last_depth = 0.0;

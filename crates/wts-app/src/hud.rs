@@ -385,8 +385,12 @@ impl Inner {
             a.draw(o, (w, h), s, graph, dt, input);
             map_open = a.map_open();
         }
+        crate::fly::play::chase_cam::set_map_open(map_open); // chase camera hook: the map takes the mouse
         self.mirror.draw(o, (w, h));
-        self.notices.update(dt, crate::brakes::engine_running() && std::env::var_os("OTS_NOTICE_TEST").is_none());
+        // Read once: on Windows every `var_os` call allocates the wide name, and this runs every frame.
+        static NOTICE_TEST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let notice_test = *NOTICE_TEST.get_or_init(|| std::env::var_os("OTS_NOTICE_TEST").is_some());
+        self.notices.update(dt, crate::brakes::engine_running() && !notice_test);
         self.notices.draw(o, (w, h), SMALL, MEDIUM);
 
         // ---- the plain dashboard, bottom right, when the game's own did not load

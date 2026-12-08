@@ -19,8 +19,12 @@ pub enum Error {
     Bsii(PathBuf, crate::bsii::Error),
     #[error("{0}: not a binary save (text game.sii is read-only for now)")]
     NotBinary(PathBuf),
+    #[error("{0}: {1}")]
+    Game(PathBuf, crate::game::Error),
     #[error("{0}: no `{1}` in the file")]
     Missing(PathBuf, &'static str),
+    #[error("a profile named {0:?} already exists")]
+    Exists(String),
 }
 
 fn read(p: &Path) -> Result<container::Decoded, Error> {
@@ -38,8 +42,10 @@ pub fn unquote(s: &str) -> String {
     while i < b.len() {
         if b[i] == b'\\' && i + 1 < b.len() {
             if b[i + 1] == b'x' && i + 3 < b.len() {
-                if let Ok(v) = u8::from_str_radix(&s[i + 2..i + 4], 16) {
-                    out.push(v);
+                // Bytes, not a str slice: the window may end inside a multi-byte character.
+                let hex = |c: u8| (c as char).to_digit(16);
+                if let (Some(h), Some(l)) = (hex(b[i + 2]), hex(b[i + 3])) {
+                    out.push((h * 16 + l) as u8);
                     i += 4;
                     continue;
                 }
@@ -65,6 +71,17 @@ pub struct Profile {
     pub brand: String,
     pub experience: u64,
     pub distance_km: u64,
+}
+
+/// What the New Career screens collect (`profile_create.sii`: driver page and settings page).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewProfile {
+    pub name: String,
+    /// File name of the chosen face picture (`/material/ui/driver/<face>.mat`).
+    pub face: u32,
+    pub male: bool,
+    /// `/map/usa.mbd`: the map module chosen on the settings page.
+    pub map_path: String,
 }
 
 /// One save slot for the load screen.
@@ -98,6 +115,20 @@ impl Profile {
         })
     }
 
+    /// Creates the profile folder with the `profile.sii` stock writes on Confirm (new-game spec 2.5): no
+    /// brand, company or logo yet, empty `user_data`, `active_mods` 0, `version` 6. The folder name is the
+    /// hex of the name; a name that is already taken (compared byte for byte) is refused. Written as text,
+    /// which the game reads (`ScsC` needs a key that is not public).
+    pub fn create(profiles: &Path, new: &NewProfile, now_unix: u64) -> Result<Profile, Error> {
+        let dir = profiles.join(folder_name(&new.name));
+        if dir.exists() {
+            return Err(Error::Exists(new.name.clone()));
+        }
+        std::fs::create_dir_all(dir.join("save")).map_err(|e| Error::Io(dir.clone(), e))?;
+        write_atomic(&dir.join("profile.sii"), new_profile_text(new, now_unix).as_bytes())?;
+        Profile::open(&dir)
+    }
+
     /// Every profile folder under `<home>/profiles`.
     pub fn list(profiles: &Path) -> Vec<Profile> {
         let Ok(rd) = std::fs::read_dir(profiles) else { return vec![] };
@@ -128,6 +159,34 @@ impl Profile {
         v
     }
 
+    /// `active_mods` of `profile.sii`, in file order: (package id, display name). Each entry is
+    /// written `"id|Display name"` (SCS modding wiki, "Mod manager").
+    pub fn active_mods(&self) -> Result<Vec<(String, String)>, Error> {
+        let p = self.dir.join("profile.sii");
+        let d = read(&p)?;
+        let t = TextDoc::parse(&String::from_utf8_lossy(&d.bytes));
+        let u = t.unit("user_profile").ok_or(Error::Missing(p, "user_profile"))?;
+        Ok(u.array("active_mods")
+            .into_iter()
+            .map(|v| {
+                let v = unquote(v);
+                match v.split_once('|') {
+                    Some((id, name)) => (id.to_string(), name.to_string()),
+                    None => (v.clone(), v),
+                }
+            })
+            .collect())
+    }
+
+    /// Rewrites `active_mods` (file order as given), leaving every other line as it was. The file
+    /// is written as text, which the game reads.
+    pub fn set_active_mods(&self, mods: &[(String, String)]) -> Result<(), Error> {
+        let p = self.dir.join("profile.sii");
+        let d = read(&p)?;
+        let text = with_active_mods(&String::from_utf8_lossy(&d.bytes), mods).ok_or(Error::Missing(p.clone(), "user_profile"))?;
+        write_atomic(&p, text.as_bytes())
+    }
+
     pub fn load_game(&self, slot: &str) -> Result<GameSave, Error> {
         let p = self.dir.join("save").join(slot).join("game.sii");
         let d = read(&p)?;
@@ -149,7 +208,8 @@ impl Profile {
         let d = read(&src)?;
         let mut info = TextDoc::parse(&String::from_utf8_lossy(&d.bytes));
         let ui = info.units.iter().position(|u| u.kind == "save_container").ok_or(Error::Missing(src.clone(), "save_container"))?;
-        let game_time = game.summary().map(|s| s.game_time_min).unwrap_or(0);
+        // Only the clock: a summary fails on any missing unit or field and would write 0.
+        let game_time = game.game_time().map_err(|e| Error::Game(dir.join("game.sii"), e))?;
         info.set(ui, "name", &crate::text::quote_str(name));
         info.set(ui, "time", &game_time.to_string());
         info.set(ui, "file_time", &now_unix.to_string());
@@ -157,6 +217,92 @@ impl Profile {
         write_atomic(&dir.join("info.sii"), info.to_string().as_bytes())?;
         Ok(())
     }
+}
+
+/// `profile.sii` text with its `active_mods` array replaced. `None` without a `user_profile` unit.
+fn with_active_mods(text: &str, mods: &[(String, String)]) -> Option<String> {
+    let ours = |line: &str| {
+        let key = line.split_once(':').map_or("", |(k, _)| k.trim());
+        key == "active_mods" || key.strip_prefix("active_mods[").is_some_and(|k| k.ends_with(']'))
+    };
+    let mut array = format!(" active_mods: {}\n", mods.len());
+    for (i, (id, name)) in mods.iter().enumerate() {
+        array.push_str(&format!(" active_mods[{i}]: {}\n", crate::text::quote_str(&format!("{id}|{name}"))));
+    }
+    let mut out = String::with_capacity(text.len() + array.len());
+    let (mut inside, mut found, mut written) = (false, false, false);
+    for line in text.split_inclusive('\n') {
+        let t = line.trim();
+        if !inside {
+            inside = t.starts_with("user_profile") && t.ends_with('{');
+            found |= inside;
+        } else if ours(t) {
+            if !written {
+                out.push_str(&array);
+                written = true;
+            }
+            continue;
+        } else if t == "}" {
+            if !written {
+                out.push_str(&array);
+                written = true;
+            }
+            inside = false;
+        }
+        out.push_str(line);
+    }
+    found.then_some(out)
+}
+
+/// The text of a fresh `profile.sii`, in the order the game writes its fields.
+fn new_profile_text(n: &NewProfile, now_unix: u64) -> String {
+    let mut t = String::from("SiiNunit
+{
+");
+    // The unit name is a random 64-bit id in stock; the time and face make ours unique per profile.
+    let id = (now_unix << 16 ^ u64::from(n.face) << 1 ^ u64::from(n.male)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    t.push_str(&format!("user_profile : {} {{
+", crate::bsii::nameless_text(id)));
+    t.push_str(&format!(" face: {}
+ brand: \"\"
+ map_path: {}
+ logo: \"\"
+ company_name: \"\"
+ male: {}
+ cached_experience: 0
+ cached_distance: 0
+", n.face, crate::text::quote_str(&n.map_path), n.male));
+    t.push_str(" user_data: 22
+");
+    for i in 0..22 {
+        t.push_str(&format!(" user_data[{i}]: {}
+", if i == 20 { "0" } else { "\"\"" }));
+    }
+    t.push_str(" active_mods: 0
+ customization: 0
+ cached_stats: 20
+");
+    for i in 0..20 {
+        t.push_str(&format!(" cached_stats[{i}]: 0
+"));
+    }
+    t.push_str(" cached_discovery: 800
+");
+    for i in 0..800 {
+        t.push_str(&format!(" cached_discovery[{i}]: 0
+"));
+    }
+    t.push_str(&format!(" version: 6
+ online_user_name: \"\"
+ online_password: \"\"
+ profile_name: {}
+ creation_time: {now_unix}
+ save_time: {now_unix}
+}}
+
+}}
+", crate::text::quote_str(&n.name)));
+    t
 }
 
 fn write_atomic(p: &Path, bytes: &[u8]) -> Result<(), Error> {
@@ -168,4 +314,33 @@ fn write_atomic(p: &Path, bytes: &[u8]) -> Result<(), Error> {
 /// Folder name the game uses for a profile name.
 pub fn folder_name(profile_name: &str) -> String {
     profile_name.bytes().map(|b| format!("{b:02X}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_profile_reads_back_and_refuses_a_second_one() {
+        let dir = std::env::temp_dir().join(format!("wts-save-create-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let new = NewProfile { name: "Test Driver".into(), face: 10, male: false, map_path: "/map/usa.mbd".into() };
+        let p = Profile::create(&dir, &new, 1_796_659_578).unwrap();
+        assert_eq!((p.name.as_str(), p.map.as_str(), p.experience, p.brand.as_str()), ("Test Driver", "usa", 0, ""));
+        assert!(p.dir.ends_with(folder_name("Test Driver")));
+        assert!(p.saves().is_empty());
+        assert_eq!(p.active_mods().unwrap(), vec![]);
+        assert!(matches!(Profile::create(&dir, &new, 1), Err(Error::Exists(_))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn active_mods_replaced_in_place() {
+        let text = "SiiNunit\n{\nuser_profile : _nameless.1 {\n face: empty\n active_mods: 1\n active_mods[0]: \"old|Old\"\n version: 6\n}\n\n}\n";
+        let new = with_active_mods(text, &[("a".into(), "A one".into()), ("b".into(), "B".into())]).unwrap();
+        assert!(new.contains(" active_mods: 2\n active_mods[0]: \"a|A one\"\n active_mods[1]: \"b|B\"\n version: 6\n"), "{new}");
+        assert!(!new.contains("old"));
+        assert_eq!(with_active_mods(&new, &[]).unwrap(), text.replace(" active_mods: 1\n active_mods[0]: \"old|Old\"\n", " active_mods: 0\n"));
+        assert!(with_active_mods("SiiNunit\n{\n}\n", &[]).is_none());
+    }
 }

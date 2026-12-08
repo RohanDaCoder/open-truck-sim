@@ -57,6 +57,7 @@ use wts_formats::map::kdop::node_position;
 use wts_formats::map::common::{QuadInfo, Vegetation, VegetationSphere};
 use wts_formats::map::{ItemData, Node};
 
+use crate::bent::CurveRec;
 use crate::build::{Area, Region, hermite};
 use crate::map::Loaded;
 use crate::veg_pool::{self, Mt19937};
@@ -127,9 +128,29 @@ impl Rng {
 }
 
 
+/// Item flag bit 21 ("use linear path"): the curve item runs straight between its two nodes
+/// (spec map-item-visibility 3; `items.rs` lays the model curves the same way).
+const CURVE_STRAIGHT: u32 = 1 << 21;
+
+/// The path of a curve item between its nodes `a` and `d`: the Hermite spline, or the straight
+/// line when the item sets [`CURVE_STRAIGHT`].
+fn curve_item_path(a: &Node, d: &Node, item_flags: u32) -> CurveRec {
+    if item_flags & CURVE_STRAIGHT != 0 { CurveRec::line(node_position(a), node_position(d)) } else { CurveRec::from_nodes(a, d) }
+}
+
+/// Where a curve plant's sample lands (spec yard-rows-14-17 9.2 step 5 and 6, 9.3): the path at
+/// spline parameter `t` (not arc length), moved `lateral - off.0` along the path's horizontal right
+/// and `off.1` up.
+fn curve_plant_sample(path: &CurveRec, t: f64, lateral: f64, off: (f64, f64)) -> DVec3 {
+    let (p, tan) = path.at(t.clamp(0.0, 1.0));
+    let right = DVec3::new(-tan.z, 0.0, tan.x).try_normalize().unwrap_or(DVec3::X);
+    p + right * (lateral - off.0) + DVec3::Y * off.1
+}
+
 /// Curve sampled to a polyline with cumulative arc length.
 struct Curve {
     pts: Vec<DVec3>,
+    #[cfg_attr(not(test), allow(dead_code))] // read only by the arc-length reference in tests
     tans: Vec<DVec3>,
     cum: Vec<f64>,
 }
@@ -148,10 +169,25 @@ impl Curve {
         }
         Curve { pts, tans, cum }
     }
+    /// The same polyline for a curve item's path (see [`curve_item_path`]).
+    fn from_rec(c: &CurveRec) -> Curve {
+        let chord = DVec3::from(c.p0).distance(DVec3::from(c.p1));
+        let n = ((chord / STEP).ceil() as usize).clamp(2, 4000);
+        let (mut pts, mut tans, mut cum) = (Vec::with_capacity(n + 1), Vec::with_capacity(n + 1), Vec::with_capacity(n + 1));
+        for i in 0..=n {
+            let (p, d) = c.at(i as f64 / n as f64);
+            let len = pts.last().map_or(0.0, |q: &DVec3| q.distance(p)) + cum.last().copied().unwrap_or(0.0);
+            pts.push(p);
+            tans.push(d);
+            cum.push(len);
+        }
+        Curve { pts, tans, cum }
+    }
     fn length(&self) -> f64 {
         self.cum.last().copied().unwrap_or(0.0)
     }
-    /// Point and unit tangent at arc length `s`.
+    /// Point and unit tangent at arc length `s` (tests compare the spline-parameter rule against it).
+    #[cfg(test)]
     fn at(&self, s: f64) -> (DVec3, DVec3) {
         let i = self.cum.partition_point(|&c| c < s).clamp(1, self.pts.len() - 1);
         let (c0, c1) = (self.cum[i - 1], self.cum[i]);
@@ -535,7 +571,8 @@ fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Pla
         let ItemData::Curve(c) = &item.data else { continue };
         let wts_formats::map::items::Curve::Multi(m) = &**c else { continue };
         let (Some(a), Some(d)) = (map.node(m.node_uids[0]), map.node(m.node_uids[1])) else { continue };
-        let curve = Curve::from_nodes(a, d);
+        let path = curve_item_path(a, d, item.header.flags);
+        let curve = Curve::from_rec(&path);
         let length = curve.length();
         let near = match area.circle() {
             Some(c) => curve.pts.iter().any(|p| (p.x - c.center[0]).hypot(p.z - c.center[2]) <= c.radius + 20.0),
@@ -596,10 +633,7 @@ fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Pla
             };
             let sample = |cum: f64, lat: f64| -> DVec3 {
                 let t = (cum / length).clamp(0.0, 1.0);
-                let (p, tan) = curve.at(t * length);
-                let right = DVec3::new(-tan.z, 0.0, tan.x).try_normalize().unwrap_or(DVec3::X);
-                let (ox, oy) = blend(t);
-                p + right * (lat - ox) + DVec3::Y * oy
+                curve_plant_sample(&path, t, lat, blend(t))
             };
             let mut prev = 0.0;
             for (i, (e, sp)) in seq.iter().enumerate() {
@@ -882,6 +916,43 @@ mod tests {
         let (a, b) = (node(0.0, 0.0), node(0.0, -100.0));
         place_band(&curve, &Band { veg: v, models: &models, unique: &models, dmap, item_flags, side: 1.0, base: 0.0, width: f64::from(qx) * 10.0, seed, quads: &quads, cols: &cols, nodes: (&a, &b), inclusion: false, section: crate::build::Section { profile: None, coef: 0.0, from: None } }, spheres, &big(), &mut out, 100_000);
         out
+    }
+
+    /// A node at (x, 0, z) turned `deg` about Y (0 faces -Z, 90 faces -X).
+    fn turned(x: f64, z: f64, deg: f32) -> Node {
+        let h = deg.to_radians() * 0.5;
+        Node { rotation: [h.cos(), 0.0, h.sin(), 0.0], ..node(x, z) }
+    }
+
+    /// Spec map-item-visibility 3 (item flag bit 21, "use linear path"): a vegetation curve with the bit runs
+    /// straight between its nodes whatever way the nodes face; without it the plants follow the spline.
+    #[test]
+    fn a_linear_path_curve_lays_its_plants_on_the_chord() {
+        let (a, d) = (turned(0.0, 0.0, 90.0), node(0.0, -100.0));
+        let line = curve_plant_sample(&curve_item_path(&a, &d, CURVE_STRAIGHT), 0.5, 0.0, (0.0, 0.0));
+        assert!(line.distance(DVec3::new(0.0, 0.0, -50.0)) < 1e-6, "{line}");
+        let spline = curve_plant_sample(&curve_item_path(&a, &d, 0), 0.5, 0.0, (0.0, 0.0));
+        assert!(spline.distance(line) > 1.0, "{spline}");
+        // The polyline the rest of the pass reads (reach test, length) is the same path.
+        assert!((Curve::from_rec(&curve_item_path(&a, &d, CURVE_STRAIGHT)).length() - 100.0).abs() < 1e-6);
+    }
+
+    /// Spec yard-rows-14-17 9.2 step 5: a plant slot is sampled at the spline parameter `t = c / L`, not at arc
+    /// length `c`. On a spline whose speed changes along it the two land metres apart.
+    #[test]
+    fn curve_plants_sample_the_spline_parameter() {
+        let (a, d) = (turned(0.0, 0.0, 90.0), node(0.0, -100.0));
+        let path = curve_item_path(&a, &d, 0);
+        let poly = Curve::from_rec(&path);
+        let t = 0.25;
+        let got = curve_plant_sample(&path, t, 0.0, (0.0, 0.0));
+        assert!(got.distance(path.at(t).0) < 1e-9);
+        assert!(got.distance(poly.at(t * poly.length()).0) > 0.5, "the arc-length point is not the rule");
+        // Lateral goes right of travel, the start/end offset's x the other way, its y up.
+        let (_, tan) = path.at(t);
+        let right = DVec3::new(-tan.z, 0.0, tan.x).normalize();
+        let moved = curve_plant_sample(&path, t, 2.0, (0.5, 1.0));
+        assert!((moved - got).distance(right * 1.5 + DVec3::Y) < 1e-9);
     }
 
     #[test]
