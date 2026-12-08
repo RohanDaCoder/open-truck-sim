@@ -385,6 +385,7 @@ impl Inner {
             a.draw(o, (w, h), s, graph, dt, input);
             map_open = a.map_open();
         }
+        crate::fly::play::chase_cam::set_map_open(map_open); // chase camera hook: the map takes the mouse
         self.mirror.draw(o, (w, h));
         self.notices.update(dt, crate::brakes::engine_running() && std::env::var_os("OTS_NOTICE_TEST").is_none());
         self.notices.draw(o, (w, h), SMALL, MEDIUM);
