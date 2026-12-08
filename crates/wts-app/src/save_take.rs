@@ -80,7 +80,13 @@ pub fn build(vfs: &Vfs, rules: &Rules, g: &GameSave, t: &TakeIn) -> Result<Take>
     root.set_arr("wheels_wear_unfixable", vec!["0".into(); wheels]);
 
     // 3, 7.2, 7.3: the trailer variant's chain, each member loaded, plated and given its load model.
-    let seed = h & 0x7FFF; // 2.1: a 15-bit draw stock does not tie to anything saved
+    // 11.2: the offer's unclamped expiry minute. The save keeps only the clamped `expiration_time`,
+    // exact whenever the clamp did not lower it. The first job's writer is not traced: a value in
+    // its measured range, now + validity (p2: 2377 at minute 600), from h.
+    let seed = match t.first_job_truck {
+        None => g.int(ob, "expiration_time")? as u32,
+        Some(_) => t.now + rules.validity.0 + h % (rules.validity.1 - rules.validity.0).max(1),
+    };
     let (mut trailer, is_articulated) = job_chain(vfs, &variant, &g.text(ob, "trailer_definition")?, &cargo, units, seed, &state, h)?;
     let base = |c: &str| c.rsplit('.').nth(1).unwrap_or(c).to_string();
     apply_look(vfs, &mut trailer, &base(t.company), &base(&g.text(ob, "target")?));
