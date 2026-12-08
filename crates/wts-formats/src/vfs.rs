@@ -535,11 +535,26 @@ impl Vfs {
     /// A packed cube texture (six faces) of the archives: the size, format, sRGB flag and, per face,
     /// the tight mip chain (top first). Face-major layout, each (face, mip) aligned as in a DDS array.
     pub fn cube(&self, tobj: &str) -> Result<texture::CubeTexture> {
-        let (a, e) = self.find(tobj).ok_or_else(|| anyhow!("{tobj}: not found"))?;
+        let found = self
+            .find(tobj)
+            .ok_or_else(|| anyhow!("{tobj}: not found"))?;
+        // Packed cube textures are a HashFS v2 entry layout; v1 and ZIP mods
+        // hold plain files, which have no cube form here.
+        let Some(a) = found.as_v2() else {
+            bail!("{tobj}: not a packed v2 texture");
+        };
+        let e = a
+            .entries
+            .get(&a.hash(tobj))
+            .copied()
+            .ok_or_else(|| anyhow!("{tobj}: not found"))?;
         let chunks = a.chunks(e);
         let at = |kind: u8| chunks.iter().find(|(k, _)| *k == kind).map(|(_, at)| *at);
         let image = at(CHUNK_IMAGE).ok_or_else(|| anyhow!("{tobj}: not a packed texture"))?;
-        ensure!(image + 1 < a.metadata.len(), "{tobj}: image chunk out of range");
+        ensure!(
+            image + 1 < a.metadata.len(),
+            "{tobj}: image chunk out of range"
+        );
         let meta = texture::ImageMeta::parse(a.metadata[image], a.metadata[image + 1]);
         let skip = 0u32;
         let (blob, first) = if at(CHUNK_MIP0).is_some() {
@@ -561,7 +576,9 @@ impl Vfs {
             }
             (blob, first)
         } else {
-            let c = at(CHUNK_MIPTAIL).or(at(CHUNK_PLAIN)).ok_or_else(|| anyhow!("{tobj}: no pixel chunk"))?;
+            let c = at(CHUNK_MIPTAIL)
+                .or(at(CHUNK_PLAIN))
+                .ok_or_else(|| anyhow!("{tobj}: no pixel chunk"))?;
             (a.packed(a.payload(c)?)?, 0)
         };
         ensure!(meta.faces == 6, "{tobj}: not a cube texture");
