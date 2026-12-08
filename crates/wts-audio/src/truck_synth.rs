@@ -35,6 +35,7 @@ use crate::fsb5::{Fsb5, bank_fsb5};
 use crate::mixer::{Handle, Sound, VoiceId, VoiceParams};
 use crate::fev::db_to_gain;
 use crate::truck_buses::{Bus, bus_gain, event_rolloff, window_gain};
+use crate::truck_events::ROLLING_KMH;
 use crate::truck_slots::SlotEvents;
 use crate::truck_sound::{Surface, TruckSound, TruckSoundState, TurnSignal};
 
@@ -962,6 +963,10 @@ impl OneShots {
             _ => {}
         }
         if let Some(sl) = &mut self.slots {
+            // The cab's rolling noise starts and stops with the aero noise (`sound-rules` 3.3; "a few km/h" is not
+            // measured, so the aero noise's gate). Not loaded yet: the reader does not decode `interior/noise`'s
+            // multi instrument (audit C3), so `run` finds no slot.
+            sl.run(audio, "noise", s.speed.abs() * 3.6 > ROLLING_KMH);
             sl.update(audio, dt, &bus);
         }
         // Follow the bus gain of the loops that are playing (camera changes while a loop runs).

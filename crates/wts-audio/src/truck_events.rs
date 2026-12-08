@@ -23,6 +23,9 @@ use crate::truck_synth::{OneShots, RealSamples, SynthBank, SynthTruck};
 
 /// Speed conversion: `speed` in `tires.bank` and `noise.bank` is km/h (`0..200`).
 const KMH: f32 = 3.6;
+/// Speed (km/h) above which the truck counts as rolling for the aero and cab noise (ours: `sound-rules` 3.3 says "a
+/// few km/h", not measured).
+pub const ROLLING_KMH: f32 = 0.5;
 
 /// Selectable layers for offline measurement (`level_compare`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -401,7 +404,7 @@ impl TruckSound for EventTruck {
             ev.set_parameter("aero_speed", kmh);
             ev.set_parameter("aero_wnd", 0.0);
             ev.advance(dt);
-            let active = f32::from(u8::from(wi_on && kmh > 0.5));
+            let active = f32::from(u8::from(wi_on && kmh > ROLLING_KMH));
             let bus = self.buses.noise * cab_gain * far("noise/aero_noise") * active;
             ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
         }

@@ -96,3 +96,4 @@ fn the_w900_plays_its_own_horn_and_air_brake_and_no_air_gear() {
     println!("horn held {held:.4}, 1.5 s after release {after:.5}");
     assert!(held > 0.01 && after < 0.05 * held);
 }
+

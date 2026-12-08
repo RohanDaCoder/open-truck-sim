@@ -169,6 +169,23 @@ impl SlotEvents {
         true
     }
 
+    /// A loop the game starts and stops (`interior/noise`: started when the truck starts rolling, stopped when it
+    /// stops, `sound-rules` 3.3 `[measured]`): starts the event when `on` rises, stops its voices when it falls.
+    pub fn run(&mut self, audio: &mut Handle, slot: &str, on: bool) -> bool {
+        let Some(i) = self.items.iter_mut().find(|i| i.slot == slot) else { return false };
+        if on && !i.held {
+            i.inst.restart();
+            i.inst.set_parameter("play", 1.0);
+            i.running = true;
+            self.fired += 1;
+        } else if !on && i.held {
+            i.inst.stop(audio, 0.05);
+            i.running = false;
+        }
+        i.held = on;
+        true
+    }
+
     /// Advances every running event and sends its voices, each at `gain(bus, event)` times its own level.
     pub fn update(&mut self, audio: &mut Handle, dt: f32, gain: &dyn Fn(Bus, &str) -> f32) {
         for i in &mut self.items {
