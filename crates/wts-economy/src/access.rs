@@ -26,6 +26,9 @@ pub const RELOCKED_ON_LOAD: [&str; 12] = [
 /// the first job (5a.3 rule 7).
 pub const FLAG_FIRST_JOB_PAST: u32 = 8;
 
+/// `player.flags` bit 2 (value 4): set at the end of the intro cutscene.
+pub const FLAG_INTRO_DONE: u32 = 4;
+
 /// The player's own vehicle slots, `player.my_vehicles` (5a.2). Only what the lock rules read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OwnVehicles {
@@ -115,6 +118,13 @@ impl Access {
     pub fn results_closed(&mut self) {
         self.unlock("jobs.quick");
     }
+
+    /// Continue on a results screen: Quick Jobs open and the first job is past (`flags` bit 3, so the next load
+    /// makes no new first job). Returns the new flags.
+    pub fn continue_results(&mut self, flags: u32) -> u32 {
+        self.results_closed();
+        first_job_past(flags)
+    }
 }
 
 /// Rule 7: a load makes the first job when the player has no job and the flag bit is clear.
@@ -183,6 +193,15 @@ mod tests {
         a.truck_acquired();
         assert!(!a.is_locked("screen.truckman") && !a.is_locked("screen.recruit_map") && a.is_locked("screen.bank"));
         assert_eq!(a.saved().len(), 38 - 5);
+    }
+
+    #[test]
+    fn continue_unlocks_quick_jobs_and_sets_bit_three() {
+        let mut a = Access::new_profile();
+        let flags = a.continue_results(FLAG_INTRO_DONE);
+        assert!(!a.is_locked("jobs.quick"));
+        assert_eq!(flags, FLAG_INTRO_DONE | FLAG_FIRST_JOB_PAST);
+        assert!(!first_job_due(flags, false));
     }
 
     #[test]

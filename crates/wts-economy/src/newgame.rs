@@ -10,7 +10,7 @@ use crate::pay::Skills;
 /// Game minute a new career starts at (`game_time` of the initial save, spec `first-job.md` 2.3).
 pub const START_MINUTE: u32 = 600;
 
-/// `player.flags` bit 5 (value 32): set once Company Branding was done (`new-game.md` 4.1 step 3.4).
+/// `player.flags` bit 5 (value 32): set at the end of the garage intro after Company Branding (`new-game.md` 4.1).
 pub const FLAG_BRANDING_DONE: u32 = 32;
 
 /// The first value of `field` in a text save (`bank.money_account: 1500`), as a whole number.

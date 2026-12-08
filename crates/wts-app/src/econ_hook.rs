@@ -6,8 +6,9 @@
 //! every stock save `ots` writes carries both.
 //!
 //! What our jobs do not have yet, and so go in as nothing: urgency (all offers are the easy
-//! window), ferry price, deadline, cargo damage and the parking XP bonus. Our offers are the
-//! player's truck with a company trailer: the freight market's pay table.
+//! window), ferry price, deadline, cargo damage and the parking XP bonus. The first job of a
+//! new profile is paid as a Quick Job (company truck and trailer, spec `first-job.md` corrections), so every
+//! job under --econ is priced with the quick job table.
 
 use std::sync::Mutex;
 
@@ -55,7 +56,7 @@ impl Account {
     fn ticket(&self, cargo: CargoPay, units: u32, map_km: f64) -> Ticket {
         // Stock keeps a job's distance in whole kilometres.
         let km = map_km.max(0.0) as u32;
-        let inputs = JobInputs { kind: JobKind::FreightMarket, units, distance_km: km, urgency: 0, ferry_price: 0, cargo };
+        let inputs = JobInputs { kind: JobKind::Quick, units, distance_km: km, urgency: 0, ferry_price: 0, cargo };
         let total = pay(&self.defs, &inputs, self.money.level(&self.defs), &self.money.skills).total();
         let job = Delivered { job: inputs, distance_xp_km: km as f32, minutes_late: 0.0, cargo_damage_pct: 0.0, parked: None, double_trailer: false, parked_at_load: false };
         Ticket { pay: total, job, booked: false }
@@ -169,7 +170,7 @@ mod tests {
     fn delivery_books_the_quoted_pay_once() {
         let mut a = Account::new(defs(), Some(&save()));
         let mut t = a.ticket(cargo(), 10, 100.9);
-        let inputs = JobInputs { kind: JobKind::FreightMarket, units: 10, distance_km: 100, urgency: 0, ferry_price: 0, cargo: cargo() };
+        let inputs = JobInputs { kind: JobKind::Quick, units: 10, distance_km: 100, urgency: 0, ferry_price: 0, cargo: cargo() };
         assert_eq!(t.pay, pay(&a.defs, &inputs, a.money.level(&a.defs), &a.money.skills).total());
         let r = a.book(&mut t, 700).unwrap();
         assert_eq!(r.payout, t.pay);
