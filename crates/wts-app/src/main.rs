@@ -97,6 +97,14 @@ pub struct Common {
     pub jobs: usize,
 }
 
+/// The drive after the menu runs in a new process: winit makes one event loop per process, and the menu has
+/// used it.
+fn start_drive(c: &Common, rest: Vec<String>) -> anyhow::Result<()> {
+    let status = std::process::Command::new(std::env::current_exe()?).arg("play").arg("--game").arg(&c.game).args(["--map", &c.map]).arg("--cache").arg(&c.cache).args(rest).status()?;
+    anyhow::ensure!(status.success(), "the drive ended with {status}");
+    Ok(())
+}
+
 /// Takes `--name value` out of `args`.
 pub fn take(args: &mut Vec<String>, name: &str) -> Option<String> {
     let i = args.iter().position(|a| a == name)?;
@@ -1113,7 +1121,7 @@ fn main() -> Result<()> {
                     if let Some((dir, slot)) = from {
                         rest.extend(["--profile".to_string(), dir.display().to_string(), "--save-slot".to_string(), slot]);
                     }
-                    fly::play::play(&c, rest)
+                    start_drive(&c, rest)
                 }
                 ui::front_end::Outcome::Quit => Ok(()),
             }
