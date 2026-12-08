@@ -104,7 +104,7 @@ impl Hook {
                 Request::SettingsChanged => {}
                 // Stubs: the saves and economy lanes fill these.
                 Request::Continue | Request::Load(_) | Request::NewProfile(_) => eprintln!("ots play: menu: {r:?} (profile stubs; the saves lane fills them)"),
-                Request::TakeJob(i) => eprintln!("ots play: menu: take job row {i} (the market is a shell; the job menu (J) starts jobs)"),
+                Request::TakeJob(i) => eprintln!("ots play: menu: set offer row {i} as the GPS destination (Freight Market has no Take button in stock: first-job.md 11; the market is a shell, the job menu (J) starts jobs)"),
             }
         }
         quit

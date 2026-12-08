@@ -976,7 +976,7 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
                 batch.pos.push((w - out.anchor).as_vec3().to_array());
                 batch.nrm.push(n.as_vec3().to_array());
                 batch.uv.push(ground_uv(out.anchor, w));
-                batch.col.push(k);
+                batch.col.push(terrain::with_grey(k, w.x, w.z));
             }
             batch.idx.extend(terrain::quad_indices(quad).map(|i| base + i));
         }
