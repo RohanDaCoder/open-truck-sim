@@ -157,7 +157,7 @@ impl Wizard {
         for name in ["_nameless.2fe.eff0", "_nameless._.ui.comp.list"] {
             create.show_under(name, false);
         }
-        create.add_text(vfs, assets, &locale, o, r, NAME_TEXT, "txt.normal", &[""], [583.0, 873.0, 770.0, 740.0], 30);
+        create.add_text(vfs, assets, &locale, o, r, NAME_TEXT, "txt.normal.left", &[""], [583.0, 873.0, 770.0, 740.0], 30);
         create.add_button(vfs, assets, &locale, &templates, o, r, MALE_B, "btn.normal", "<img src=/material/ui/male_icon.mat>", [610.0, 715.0, 700.0, 665.0], 30);
         create.add_button(vfs, assets, &locale, &templates, o, r, FEMALE_B, "btn.normal", "<img src=/material/ui/female_icon.mat>", [725.0, 830.0, 700.0, 665.0], 30);
         create.add_button(vfs, assets, &locale, &templates, o, r, EDIT_DRIVER_B, "btn.normal", "@@change_avatar@@", [308.0, 715.0, 67.0, 37.0], 30);
