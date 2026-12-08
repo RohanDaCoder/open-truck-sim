@@ -26,3 +26,40 @@ fn job_log_entry_reads_the_job() {
     assert!(g.finish_delivered_job(false).unwrap());
     assert!(g.summary().unwrap().job.is_none() && before.job.is_some());
 }
+
+fn copy_dir(a: &std::path::Path, b: &std::path::Path) {
+    std::fs::create_dir_all(b).unwrap();
+    for e in std::fs::read_dir(a).unwrap() {
+        let e = e.unwrap();
+        if e.file_type().unwrap().is_dir() { copy_dir(&e.path(), &b.join(e.file_name())) } else { std::fs::copy(e.path(), b.join(e.file_name())).unwrap(); }
+    }
+}
+
+/// A save written over an older slot takes its info.sii from the source save (dependencies,
+/// explored ratio; save-delivery.md 10.5) and mirrors the game's counts (save-format.md 1.5).
+#[test]
+fn info_sii_comes_from_the_source_and_mirrors_the_save() {
+    let Ok(dir) = std::env::var("OTS_TEST_PROFILE") else { return };
+    let tmp = std::env::temp_dir().join(format!("ots_info_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    copy_dir(std::path::Path::new(&dir), &tmp);
+    let p = Profile::open(&tmp).unwrap();
+    let mut g = p.load_game("autosave").unwrap();
+    let info = |slot: &str| {
+        let d = wts_save::container::decode(&std::fs::read(tmp.join("save").join(slot).join("info.sii")).unwrap()).unwrap();
+        String::from_utf8_lossy(&d.bytes).lines().map(|l| l.trim().to_string()).filter(|l| l.starts_with("info_explored_ratio") || l.starts_with("info_visited_cities") || l.starts_with("dependencies:")).collect::<Vec<_>>()
+    };
+    let src = info("autosave");
+    g.finish_delivered_job(false).unwrap();
+    // An older slot (another autosave) is overwritten: its own info.sii must not leak through.
+    let target = p.saves().iter().map(|s| s.slot.clone()).find(|s| s != "autosave").unwrap_or_else(|| "autosave_drive_9".into());
+    p.write_game(&target, "autosave", &g, "", 1).unwrap();
+    let out = info(&target);
+    let ratio = |v: &[String]| v.iter().find(|l| l.starts_with("info_explored_ratio")).cloned();
+    assert_eq!(ratio(&out), ratio(&src));
+    let visited = g.info_counts().unwrap()[0];
+    if let Some(v) = visited {
+        assert!(out.contains(&format!("info_visited_cities: {v}")), "{out:?}");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}

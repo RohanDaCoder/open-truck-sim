@@ -205,6 +205,7 @@ static DELIVERY: std::sync::Mutex<Option<wts_save::game::DeliveryResult>> = std:
 
 /// The economy hands over a booked delivery (pay, XP, damage, parking): the next stock write that
 /// tears the job down records it in `delivery_log` (save-delivery.md 2) and counts the job.
+#[allow(dead_code)] // the econ lane calls it from econ_hook::frame once a delivery is booked
 pub fn note_delivery(r: wts_save::game::DeliveryResult) {
     *DELIVERY.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
 }

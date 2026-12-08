@@ -612,6 +612,27 @@ impl GameSave {
     }
 
     /// `economy.game_time` alone, for when the full [`GameSave::summary`] is not needed.
+    /// The economy values info.sii mirrors (save-format.md 1.5): `visited_cities_count` and the
+    /// counts of `unlocked_dealers` and `unlocked_recruitments`, each when the save has it.
+    pub fn info_counts(&self) -> Result<[Option<i64>; 3], Error> {
+        let econ = self.first("economy")?;
+        let len = |f: &'static str| -> Option<i64> {
+            if !self.has(econ, f) {
+                return None;
+            }
+            Some(match self.get(econ, f).ok()? {
+                Value::TokenArr(a) => a.len(),
+                Value::IdArr(a) => a.len(),
+                Value::StrArr(a) => a.len(),
+                Value::U32Arr(a) => a.len(),
+                Value::U32(0) => 0, // text spells an empty array `key: 0`
+                _ => return None,
+            } as i64)
+        };
+        let visited = if self.has(econ, "visited_cities_count") { self.int(econ, "visited_cities_count").ok() } else { None };
+        Ok([visited, len("unlocked_dealers"), len("unlocked_recruitments")])
+    }
+
     pub fn game_time(&self) -> Result<u32, Error> {
         let econ = self.first("economy")?;
         Ok(self.int(econ, "game_time")? as u32)
