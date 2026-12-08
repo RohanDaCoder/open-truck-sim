@@ -166,3 +166,121 @@ fn profile_folder_write_and_list() {
     assert_eq!((saves[0].name.as_str(), saves[0].game_time, saves[0].file_time), ("Quick save", 628, 200));
     assert_eq!(prof.load_game("quicksave").unwrap().doc, sample());
 }
+
+#[test]
+fn rotating_autosave_takes_unused_then_oldest() {
+    let p = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wts-save-rotating");
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    std::fs::write(p.join("profile.sii"), "SiiNunit\r\n{\r\nuser_profile : _nameless.1 {\r\n profile_name: \"R\"\r\n}\r\n\r\n}\r\n").unwrap();
+    let prof = Profile::open(&p).unwrap();
+    let info = |slot: &str, t: u64| {
+        std::fs::create_dir_all(p.join("save").join(slot)).unwrap();
+        std::fs::write(p.join("save").join(slot).join("info.sii"), format!("SiiNunit\r\n{{\r\nsave_container : _nameless.1 {{\r\n name: \"\"\r\n file_time: {t}\r\n}}\r\n\r\n}}\r\n")).unwrap();
+    };
+    assert_eq!(prof.next_rotating_slot("autosave_drive"), "autosave_drive");
+    info("autosave_drive", 500);
+    info("autosave_drive_1", 400);
+    assert_eq!(prof.next_rotating_slot("autosave_drive"), "autosave_drive_2");
+    for i in 2..10 {
+        info(&format!("autosave_drive_{i}"), 1000 + i);
+    }
+    assert_eq!(prof.next_rotating_slot("autosave_drive"), "autosave_drive_1");
+    // `autosave_job` is its own set.
+    assert_eq!(prof.next_rotating_slot("autosave_job"), "autosave_job");
+}
+
+/// Free roam with an odometer at .6: 12.5 km carry 13 whole km; 150 + 13 free-roam km cross 161
+/// once (80 XP, back to 0, then 2 more); the integrity odometer truncates (save-delivery.md 8).
+#[test]
+fn driven_km_carry_on_the_odometer_and_pay_free_roam_once() {
+    use wts_save::game::{Driven, DrivenResult};
+    let s = |id: u32, name: &str, fields: Vec<Field>| Block::Struct(Struct { id, name: name.into(), fields });
+    let u = |sid: u32, id: Id, values: Vec<Value>| Block::Unit(Unit { struct_id: sid, id, values });
+    let (pv, veh) = (Id::Nameless(0x10), Id::Nameless(0x11));
+    let doc = Document {
+        version: 3,
+        blocks: vec![
+            s(1, "economy", vec![f(0x27, "game_time"), f(0x27, "experience_points"), f(0x28, "total_distances_by_mode"), f(0x28, "total_game_times_by_mode")]),
+            s(2, "player", vec![f(0x3b, "assigned_vehicles"), f(0x3b, "current_job"), f(0x27, "free_roam_distance")]),
+            s(3, "player_vehicles", vec![f(0x3b, "vehicle"), f(0x19, "stored_vehicle_placement")]),
+            s(4, "vehicle", vec![f(0x27, "odometer"), f(0x05, "odometer_float_part"), f(0x27, "integrity_odometer"), f(0x05, "integrity_odometer_float_part")]),
+            u(1, Id::Nameless(1), vec![Value::U32(700), Value::U32(5), Value::U32Arr(vec![42]), Value::U32Arr(vec![93, 0, 0])]),
+            u(2, Id::Nameless(2), vec![Value::Id(pv.clone()), Value::Id(Id::Named(vec![])), Value::U32(150)]),
+            u(3, pv, vec![Value::Id(veh.clone()), Value::Place(bsii::encode_placement([0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]))]),
+            u(4, veh, vec![Value::U32(42), Value::F32(fl(0.6)), Value::U32(42), Value::F32(fl(0.6))]),
+        ],
+        trailer: vec![],
+    };
+    let mut g = GameSave::new(doc);
+    let d = Driven { distance_km: 12.5, game_min: 30, real_min: 2, exp_free_roam: Driven::EXP_FREE_ROAM, free_roam_limit: Driven::FREE_ROAM_LIMIT };
+    assert_eq!(g.add_driven(d).unwrap(), DrivenResult { km: 13, free_roam_xp: 80 });
+    let econ = g.first("economy").unwrap();
+    let player = g.first("player").unwrap();
+    let veh = g.first("vehicle").unwrap();
+    assert_eq!(g.get(econ, "experience_points").unwrap(), &Value::U32(85));
+    assert_eq!(g.get(econ, "total_distances_by_mode").unwrap(), &Value::U32Arr(vec![55, 0, 0]));
+    assert_eq!(g.get(econ, "total_game_times_by_mode").unwrap(), &Value::U32Arr(vec![123, 0, 0]));
+    assert_eq!(g.get(player, "free_roam_distance").unwrap(), &Value::U32(2));
+    assert_eq!(g.get(veh, "odometer").unwrap(), &Value::U32(55));
+    assert_eq!(g.get(veh, "integrity_odometer").unwrap(), &Value::U32(55));
+    let Value::F32(b) = g.get(veh, "odometer_float_part").unwrap() else { panic!() };
+    assert!((f32::from_bits(*b) - 0.1).abs() < 1e-4);
+}
+
+#[test]
+fn delivered_quick_job_hands_the_trailer_over_and_clears_the_job() {
+    let s = |id: u32, name: &str, fields: Vec<Field>| Block::Struct(Struct { id, name: name.into(), fields });
+    let u = |sid: u32, id: Id, values: Vec<Value>| Block::Unit(Unit { struct_id: sid, id, values });
+    let mut mode = f(0x37, "assigned_vehicles_mode");
+    mode.ordinals = vec![(0, "none".into()), (1, "truck".into())];
+    let (pv, veh, acc, job, trl) = (Id::Nameless(0x10), Id::Nameless(0x11), Id::Nameless(0x12), Id::Nameless(0x13), Id::Nameless(0x14));
+    let target = named("company.volatile.re_train.bakersfield");
+    let one = |x: f64| bsii::encode_placement([x, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]);
+    let doc = Document {
+        version: 3,
+        blocks: vec![
+            s(1, "economy", vec![f(0x04, "visited_cities"), f(0x27, "visited_cities_count"), f(0x27, "stored_camera_mode"), f(0x27, "stored_dashboard_map_mode")]),
+            s(2, "player", vec![f(0x3b, "assigned_vehicles"), f(0x3b, "current_job"), f(0x27, "flags"), mode]),
+            s(3, "player_vehicles", vec![f(0x3b, "vehicle"), f(0x19, "stored_vehicle_placement"), f(0x3b, "trailer"), f(0x1a, "stored_trailer_placements"), f(0x35, "stored_trailer_attached")]),
+            s(4, "vehicle", vec![f(0x3c, "accessories")]),
+            s(5, "vehicle_accessory", vec![f(0x01, "data_path")]),
+            s(6, "player_job", vec![f(0x3b, "company_truck"), f(0x3b, "company_trailer"), f(0x3d, "target_company")]),
+            s(7, "trailer", vec![f(0x03, "trailer_definition")]),
+            s(8, "company", vec![f(0x3b, "delivered_trailer"), f(0x1a, "delivered_pos")]),
+            u(1, Id::Nameless(1), vec![Value::TokenArr(vec![tok("sacramento")]), Value::U32(1), Value::U32(14), Value::U32(0)]),
+            u(2, Id::Nameless(2), vec![Value::Id(pv.clone()), Value::Id(job.clone()), Value::U32(1 << 23), Value::Ordinal(1)]),
+            u(3, pv, vec![Value::Id(veh.clone()), Value::Place(one(5.0)), Value::Id(trl.clone()), Value::PlaceArr(vec![one(6.0)]), Value::Bool(1)]),
+            u(4, veh.clone(), vec![Value::IdArr(vec![acc.clone()])]),
+            u(5, acc, vec![Value::Str("/def/vehicle/truck/volvo.vnl/data.sii".into())]),
+            u(6, job, vec![Value::Id(veh), Value::Id(trl.clone()), Value::Id(target.clone())]),
+            u(7, trl.clone(), vec![Value::Token(tok("bottomdumper"))]),
+            u(8, target, vec![Value::Id(Id::Named(vec![])), Value::PlaceArr(vec![one(7.0)])]),
+        ],
+        trailer: vec![],
+    };
+    let mut g = GameSave::new(doc);
+    assert!(g.finish_delivered_job(false).unwrap());
+    let (econ, player, pv, co) = (g.first("economy").unwrap(), g.first("player").unwrap(), g.first("player_vehicles").unwrap(), g.first("company").unwrap());
+    let null = Value::Id(Id::Named(vec![]));
+    assert_eq!(g.get(player, "current_job").unwrap(), &null);
+    assert_eq!(g.get(player, "flags").unwrap(), &Value::U32(8));
+    assert_eq!(g.get(player, "assigned_vehicles_mode").unwrap(), &Value::Ordinal(0));
+    assert_eq!(g.get(pv, "vehicle").unwrap(), &null);
+    assert_eq!(g.get(pv, "trailer").unwrap(), &null);
+    assert_eq!(g.get(pv, "stored_trailer_placements").unwrap(), &Value::PlaceArr(vec![]));
+    assert_eq!(g.get(pv, "stored_trailer_attached").unwrap(), &Value::Bool(0));
+    assert_eq!(g.get(co, "delivered_trailer").unwrap(), &Value::Id(trl));
+    assert_eq!(g.get(co, "delivered_pos").unwrap(), &Value::PlaceArr(vec![]));
+    assert_eq!(g.get(econ, "visited_cities").unwrap(), &Value::TokenArr(vec![tok("sacramento"), tok("bakersfield")]));
+    assert_eq!(g.get(econ, "visited_cities_count").unwrap(), &Value::U32(2));
+    assert_eq!(g.get(econ, "stored_camera_mode").unwrap(), &Value::U32(2));
+    assert_eq!(g.get(econ, "stored_dashboard_map_mode").unwrap(), &Value::U32(1));
+    // The job, the company truck and its accessory are gone; the trailer stays in the save.
+    assert!(g.first("player_job").is_err());
+    assert!(g.first("vehicle").is_err() && g.first("vehicle_accessory").is_err());
+    assert!(g.first("trailer").is_ok());
+    // Written and read back, the document still parses.
+    assert_eq!(Document::parse(&g.doc.to_bytes()).unwrap().to_bytes(), g.doc.to_bytes());
+    assert!(!g.finish_delivered_job(false).unwrap());
+}
