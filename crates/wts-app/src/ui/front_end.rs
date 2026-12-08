@@ -231,7 +231,8 @@ impl FrontEnd {
     }
 
     fn new_career(&mut self) {
-        self.wizard.begin_new();
+        let first = self.profiles.as_deref().map(Profile::list).unwrap_or_default().is_empty();
+        self.wizard.begin_new(first);
         self.go(Page::Wizard);
     }
 
@@ -363,6 +364,7 @@ impl FrontEnd {
     fn wizard_event(&mut self, ev: menu_profile::Event) {
         match ev {
             menu_profile::Event::Cancel => self.go(Page::Main),
+            menu_profile::Event::Quit => self.outcome = Some(Outcome::Quit),
             menu_profile::Event::Done => self.finish(),
             menu_profile::Event::Created => {
                 if let Some(p) = self.wizard.created.clone() {
