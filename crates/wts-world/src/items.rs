@@ -39,7 +39,7 @@ use wts_jobs::Jobs;
 use std::sync::Arc;
 
 use crate::bent::{BendParams, CurveRec, KIND_CURVE, PieceMemo, SourcePiece};
-use crate::build::{Built, Instance, ModelWant, ONLY_PARTS, Region, Sizes, basis, dpos, dquat, hermite};
+use crate::build::{Body, Built, Instance, ModelWant, ONLY_PARTS, SIGN_DEFAULT_MASS, Region, Sizes, basis, dpos, dquat, hermite};
 use crate::map::Loaded;
 use crate::veg_pool::Mt19937;
 
@@ -62,6 +62,20 @@ pub(crate) struct Items {
 /// carries the direction of the next: bent as a Hermite curve it swings metres off its line (the
 /// Barstow rail yard gate, -96487, 11858).
 const STRAIGHT: u32 = 1 << 21;
+/// Sign item header flag "no collision" (spec world-content-2 22.4 item 6).
+const SIGN_NO_COLLISION: u32 = 1 << 30;
+
+/// The body of a Sign item from its header flags and its `sign_model` unit's `dynamic` and `mass` (spec world-content-2
+/// 22.4 items 1 and 6): bit 30 means none; `dynamic: true` a free body; anything else static.
+fn sign_body(flags: u32, dynamic: Option<&str>, mass: Option<&str>) -> Body {
+    if flags & SIGN_NO_COLLISION != 0 {
+        Body::None
+    } else if dynamic == Some("true") {
+        Body::Free(mass.and_then(|m| m.trim().parse::<f32>().ok()).filter(|m| *m > 0.0).unwrap_or(SIGN_DEFAULT_MASS))
+    } else {
+        Body::Static
+    }
+}
 
 /// Cell size for merging bent curve meshes (metres).
 const CELL: f64 = 256.0;
@@ -568,7 +582,7 @@ fn lay_railing(a: &Node, b: &Node, len: f64, pmd: &str, look: u64, parts: &[(u64
             variant: ONLY_PARTS,
             parts: vec![name],
             tints: Vec::new(),
-            hide: Vec::new(), free: false,
+            hide: Vec::new(), body: Body::Static,
             instance: Instance { position: pos.to_array(), basis: basis(rot.as_quat(), Vec3::new(1.0, 1.0, stretch as f32)) },
         });
     }
@@ -631,28 +645,33 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                     eprintln!("SIGN {pmd} at {:.0} {:.0}", node_position(node)[0], node_position(node)[2]);
                 }
                 let look = if s.look.0 != 0 { s.look.0 } else { u.get("look_name").map_or(0, wts_formats::token) };
-                // A sign model with `dynamic: true` is a free body, its stand and boards part of it; the sign's flag wins
-                // over the stand's (spec world-content-2 22.4 items 1 and 5).
-                let free = u.get("dynamic").is_some_and(|v| v == "true");
+                // The boards of a templated sign: shields, arrows, frames and text (signs.rs).
+                let r = crate::signs::resolve(vfs, s, pmd);
+                // One body for the sign, its stand and board panels: their masses add (spec world-content-2 22.4 item 2.1).
+                let body = match sign_body(item.header.flags, u.get("dynamic"), u.get("mass")) {
+                    Body::Free(kg) => Body::Free(kg + r.models.iter().map(|m| m.mass).sum::<f32>()),
+                    b => b,
+                };
                 out.wants.push(ModelWant {
                     pmd: pmd.to_string(),
                     look,
                     variant: s.variant.0,
                     parts: Vec::new(),
                     tints: Vec::new(),
-                    hide: Vec::new(), free,
+                    hide: Vec::new(),
+                    body,
                     instance: Instance { position: node_position(node), basis: basis(dquat(node.rotation).as_quat(), Vec3::ONE) },
                 });
                 *out.counts.entry("Sign").or_default() += 1;
-                // The boards of a templated sign: shields, arrows, frames and text (signs.rs).
-                let r = crate::signs::resolve(vfs, s, pmd);
                 if debug {
                     for p in &r.problems {
                         eprintln!("SIGN {pmd}: {p}");
                     }
                 }
-                // The template's posts and board panels, set in the sign model's frame.
+                // The template's posts and board panels, set in the sign model's frame. The stand is part of the
+                // sign's body and the sign's flag wins (spec world-content-2 22.4 item 5).
                 let rot = dquat(node.rotation).as_quat();
+                let part_body = if matches!(body, Body::Free(_)) { Body::FreePart } else { body };
                 for m in &r.models {
                     let at = DVec3::from(node_position(node)) + (rot * m.position).as_dvec3();
                     out.wants.push(ModelWant {
@@ -661,7 +680,8 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                         variant: wts_formats::token(&m.variant),
                         parts: Vec::new(),
                         tints: Vec::new(),
-                        hide: Vec::new(), free,
+                        hide: Vec::new(),
+                        body: part_body,
                         instance: Instance { position: at.to_array(), basis: basis(rot * m.rotation, Vec3::ONE) },
                     });
                 }
@@ -708,7 +728,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                         variant: 0,
                         parts: Vec::new(),
                         tints: Vec::new(),
-                        hide: Vec::new(), free: false,
+                        hide: Vec::new(), body: Body::Static,
                         instance: Instance { position: node_position(node), basis: basis(dquat(node.rotation).as_quat(), s) },
                     });
                     *out.counts.entry("FarModel").or_default() += 1;
@@ -805,7 +825,7 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
                 variant: if railing.is_some() { ONLY_PARTS } else { 0 },
                 parts: railing.map_or(Vec::new(), |r| r.drawn.clone()),
                 tints: Vec::new(),
-                hide: Vec::new(), free: false,
+                hide: Vec::new(), body: Body::Static,
                 instance: Instance { position: pos.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) },
             });
             placed = true;
@@ -891,10 +911,19 @@ pub(crate) fn collect(vfs: &Vfs, jobs: &Jobs, sizes: Sizes<'_>, defs: &WorldDefs
     out
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sign_body_follows_spec_22_4() {
+        assert_eq!(sign_body(0, Some("true"), Some("50")), Body::Free(50.0));
+        assert_eq!(sign_body(0, Some("true"), None), Body::Free(SIGN_DEFAULT_MASS));
+        assert_eq!(sign_body(0, Some("false"), Some("50")), Body::Static);
+        assert_eq!(sign_body(0, None, None), Body::Static);
+        assert_eq!(sign_body(SIGN_NO_COLLISION, Some("true"), Some("50")), Body::None);
+        assert_eq!(sign_body(SIGN_NO_COLLISION, Some("false"), None), Body::None);
+    }
 
     const START: u64 = 1;
     const MID: u64 = 2;
