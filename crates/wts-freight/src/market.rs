@@ -172,7 +172,7 @@ pub struct Slot {
     /// The minute this slot refills.
     pub due: u32,
     /// 3.3a: the cargo and trailer a kept-trailer slot keeps.
-    kept: Option<(usize, usize)>,
+    pub kept: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -392,6 +392,32 @@ impl Market {
             queue: BTreeSet::new(),
             seq: 0,
         }
+    }
+
+    /// A market read from a save (`save-format.md` 5: offers load, they are not regenerated):
+    /// `slots[company][node]` with each slot's refill minute (its `economy_event` time), and the
+    /// cargo market seeds. Each slot refills at its `due` minute; `seed` seeds the shared
+    /// generator for those refills (stock seeds it from the clock, ours from the caller).
+    pub fn restore(world: &World, seed: u32, now: u32, slots: Vec<Vec<Slot>>, seeds: Vec<Vec<u32>>) -> Market {
+        let mut m = Market::new(world, seed, now);
+        assert_eq!(slots.len(), world.companies.len(), "one slot list per company");
+        m.slots = slots;
+        m.seeds = seeds;
+        for c in 0..m.slots.len() {
+            for s in 0..m.slots[c].len() {
+                let due = m.slots[c][s].due;
+                m.schedule(due, Event::Slot(c, s));
+            }
+        }
+        m
+    }
+
+    /// Each slot's refill minute: what a save writes as the slot's `economy_event`.
+    pub fn events(&self) -> impl Iterator<Item = (u32, usize, usize)> + '_ {
+        self.queue.iter().filter_map(|&(at, _, e)| match e {
+            Event::Slot(c, s) => Some((at, c, s)),
+            Event::Switch(_) => None,
+        })
     }
 
     fn schedule(&mut self, at: u32, e: Event) {
@@ -759,6 +785,23 @@ mod tests {
         assert_eq!(offers(&a), offers(&b));
         assert_eq!(a.seeds, b.seeds);
         assert_ne!(offers(&a), offers(&run(&cargoes, &cos, Skills::default(), 12)));
+    }
+
+    #[test]
+    fn restore_keeps_offers_and_refills_on_time() {
+        let cargoes: Vec<CargoIn> = (0..5).map(|i| cargo(&format!("k{i}"))).collect();
+        let cos = world(&cargoes);
+        let w = World { companies: &cos, cargoes: &cargoes, trucks: Trucks::default(), units: &Ten, rules: Rules::default(), skills: Skills::default() };
+        let mut a = Market::new(&w, 5, 600);
+        a.start(&w);
+        let mut b = Market::restore(&w, 9, 600, a.slots.clone(), a.seeds.clone());
+        assert_eq!(b.events().count(), a.events().count());
+        // Loaded offers stay until their own minute.
+        let first = b.events().map(|e| e.0).min().unwrap();
+        b.advance(&w, first - 1);
+        assert_eq!(b.slots.iter().flatten().map(|s| s.offer.clone()).collect::<Vec<_>>(), a.slots.iter().flatten().map(|s| s.offer.clone()).collect::<Vec<_>>());
+        b.advance(&w, first);
+        assert!(b.slots.iter().flatten().all(|s| s.due > first));
     }
 
     #[test]
