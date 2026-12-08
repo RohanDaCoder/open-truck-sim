@@ -176,6 +176,8 @@ pub struct SignalSet {
     pub lenses: Vec<Lens>,
     /// Lens groups of head models that are not a column of three (left out).
     pub odd_groups: usize,
+    /// Traffic Area items within the radius (spawn density and urban rules).
+    pub areas: Vec<crate::areas::Area>,
     lookup: HashMap<(u64, u8), u32>,
 }
 
@@ -330,6 +332,7 @@ impl SignalSet {
         let loaded = map::load(vfs, jobs, map_name, &sectors)?;
         let cities = map::city_states(vfs, &loaded);
         let mut set = SignalSet { center, radius, ..Default::default() };
+        set.areas = crate::areas::from_items(&loaded);
         let mut heads: HashMap<String, Vec<LocalLens>> = HashMap::new();
         let mut descs: HashMap<String, Option<(wts_formats::ppd::Descriptor, Vec<Program>)>> = HashMap::new();
         for item in &loaded.items {
