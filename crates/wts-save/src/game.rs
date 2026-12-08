@@ -19,6 +19,9 @@ use crate::bsii::{self, Block, Document, Id, Value};
 #[path = "take.rs"]
 mod take;
 pub use take::{read_units, Take, TextUnit};
+#[path = "take_parts.rs"]
+mod take_parts;
+pub use take_parts::{job_trailer, seed as take_seed, unit_tree, TruckWear};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

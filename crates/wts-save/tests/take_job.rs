@@ -139,3 +139,31 @@ fn array_counts_without_items_read_as_empty() {
     let u = read_units("SiiNunit\n{\nvehicle_addon_accessory : .m {\n slot_name: 0\n slot_hookup: 0\n data_path: \"/a.sii\"\n}\n}\n").unwrap();
     assert_eq!(u[0].get("slot_name").unwrap(), &["0".to_string()]);
 }
+
+#[test]
+fn trailer_from_its_variant_matches_the_stock_take() {
+    // OTS_TEST_TRAILER_DEF: the install's `/def/vehicle/trailer/bottom_dump.sui`, the variant of p2's first job.
+    let (Ok(dir), Ok(def)) = (std::env::var("OTS_TEST_PROFILE"), std::env::var("OTS_TEST_TRAILER_DEF")) else { return };
+    let Ok(after) = Profile::open(std::path::Path::new(&dir)).unwrap().load_game("autosave_drive") else { return };
+    let player = after.first("player").unwrap();
+    let Value::Id(job) = after.get(player, "current_job").unwrap().clone() else { panic!() };
+    let jb = after.block_of(&job).unwrap();
+    let Value::Id(tr) = after.get(jb, "company_trailer").unwrap().clone() else { panic!() };
+    let stock = units_of(&after, &tr);
+    let units = read_units(&std::fs::read_to_string(&def).unwrap()).unwrap();
+    let root = units.iter().find(|u| u.kind == "trailer").unwrap().name.clone();
+    let plate = stock[0].get("license_plate").unwrap()[0].trim_matches('"').to_string();
+    let ours = wts_save::game::job_trailer(wts_save::game::unit_tree(&units, &root).unwrap(), 16100.0, &plate).unwrap();
+    assert_eq!(ours.len(), stock.len());
+    for k in ["trailer_definition", "wheels_wear", "license_plate"] {
+        assert_eq!(ours[0].get(k).map(|v| v.len()), stock[0].get(k).map(|v| v.len()), "{k}");
+    }
+    assert_eq!(ours[0].get("trailer_definition"), stock[0].get("trailer_definition"));
+    for (o, s) in ours.iter().zip(&stock).skip(1) {
+        assert_eq!(o.kind, s.kind);
+        assert_eq!(o.get("data_path"), s.get("data_path"), "{}", o.name);
+        if o.kind == "vehicle_wheel_accessory" {
+            assert_eq!(o.get("offset"), s.get("offset"), "{}", o.name);
+        }
+    }
+}
