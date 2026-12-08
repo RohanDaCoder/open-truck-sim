@@ -173,6 +173,47 @@ pub fn vertex_key(q: u32) -> usize {
     ((if weight >= 8 { m1 } else { m0 }) | color << 4) as usize
 }
 
+/// One cell's quad word, per spec format-unknowns ("Answers to the renderer lane, 2026-12-07";
+/// three readers agree): bits 0-3 material A, 4-7 material B, 8-11 the corners that take B
+/// (V0 bit 9, V1 bit 11, V2 bit 8, V3 bit 10), 12-27 one colour index per corner (V0 12-15,
+/// V2 16-19, V1 20-23, V3 24-27), bit 28 no detail vegetation, 29-30 hi-poly override.
+/// Corners: V0 = (row r, column c), V1 = (r + 1, c), V2 = (r, c + 1), V3 = (r + 1, c + 1);
+/// rows run along the item, columns across. [`QuadWord::corner`] maps a row/column step to one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuadWord(pub u32);
+
+impl QuadWord {
+    pub fn a(self) -> usize {
+        (self.0 & 0xf) as usize
+    }
+
+    pub fn b(self) -> usize {
+        (self.0 >> 4 & 0xf) as usize
+    }
+
+    /// Which corners (V0..V3) take material B. Per-corner mode on: each flagged corner;
+    /// off: any flag set gives all four corners B.
+    pub fn takes_b(self, per_corner: bool) -> [bool; 4] {
+        let flags = [9, 11, 8, 10].map(|bit| self.0 >> bit & 1 != 0);
+        if per_corner { flags } else { [flags.iter().any(|&f| f); 4] }
+    }
+
+    /// Colour index (into the grid's colour list) of corners V0..V3.
+    pub fn colors(self) -> [usize; 4] {
+        [12, 20, 16, 24].map(|shift| (self.0 >> shift & 0xf) as usize)
+    }
+
+    /// Corner number (V0..V3) of the vertex `dr` rows and `dc` columns from the cell's first.
+    pub fn corner(dr: usize, dc: usize) -> usize {
+        dr + 2 * dc
+    }
+}
+
+/// Terrain item flag bit 18 (wiki "smooth detail vegetation"): the item's quads use per-corner
+/// mode ([`QuadWord::takes_b`]). Prefab ground always does. Roads test the same bit on the
+/// road item flags [code]; the wiki names that bit "invert railing", so road use is still open.
+pub const PER_CORNER_MODE: u32 = 1 << 18;
+
 /// Material keys for every value [`vertex_key`] can give: `mats` once per
 /// colour of the grid, each with a `#rrggbb` suffix when the colour is not
 /// white. The renderer multiplies the material by that colour. Colours are
@@ -319,6 +360,21 @@ mod tests {
         assert_eq!(vertex_key(0x1111033), 3 | 1 << 4);
         let k = keyed(&["a".to_string(), "b".to_string()], &[0x00ff_ffff, 0x00ca_caec]);
         assert_eq!((k[1].as_str(), k[16 + 1].as_str(), k[16 + 5].as_str()), ("b", "b#eccaca", "a#eccaca"));
+    }
+
+    #[test]
+    fn quad_word_corners_and_colours() {
+        // A = 1, B = 2, flags V0 (bit 9) and V3 (bit 10), colours V0 3, V2 4, V1 5, V3 6, bit 28 set.
+        let q = QuadWord(0x1654_3621);
+        assert_eq!((q.a(), q.b()), (1, 2));
+        assert_eq!(q.takes_b(true), [true, false, false, true]);
+        assert_eq!(q.takes_b(false), [true; 4]);
+        assert_eq!(QuadWord(0x21).takes_b(false), [false; 4]);
+        assert_eq!(q.colors(), [3, 5, 4, 6]);
+        // V1 is one row on, V2 one column on.
+        assert_eq!([(0, 0), (1, 0), (0, 1), (1, 1)].map(|(r, c)| QuadWord::corner(r, c)), [0, 1, 2, 3]);
+        // V1 bit 11 and V2 bit 8.
+        assert_eq!(QuadWord(0x900).takes_b(true), [false, true, true, false]);
     }
 
     use wts_formats::sii;
