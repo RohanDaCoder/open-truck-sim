@@ -375,6 +375,8 @@ struct PEdge {
     end_node: u32,
     /// Road lanes: sideways position in the lane's own direction of travel.
     lat: f32,
+    /// Item curve length (see [`Graph::curve_len`]); 0 for the lane length.
+    curve_len: f32,
 }
 
 #[derive(Default)]
@@ -410,7 +412,7 @@ fn push_edge(out: &mut Chunk, pts: &[P3], mut e: PEdge) {
 }
 
 fn blank(kind: u8, item: u32) -> PEdge {
-    PEdge { pt0: 0, npt: 0, kind, flags: 0, item, def: u16::MAX, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, curve_flags: 0, semaphore: -1, country: 0, length: 0.0, start_node: NONE, end_node: NONE, lat: 0.0 }
+    PEdge { pt0: 0, npt: 0, kind, flags: 0, item, def: u16::MAX, lane_type: u16::MAX, traffic_rule: u16::MAX, lane: 0, curve_flags: 0, semaphore: -1, country: 0, length: 0.0, start_node: NONE, end_node: NONE, lat: 0.0, curve_len: 0.0 }
 }
 
 fn gen_road(ctx: &Ctx, r: &RawRoad, item: u32, out: &mut Chunk) {
@@ -431,6 +433,8 @@ fn gen_road(ctx: &Ctx, r: &RawRoad, item: u32, out: &mut Chunk) {
     let (d0, d1) = (qrot(q64(na.rot), FORWARD), qrot(q64(nb.rot), FORWARD));
     let (m0, m1) = (mul(d0, len), mul(d1, len));
     let n = segment_count(d0, d1, chord, 6.0, 16);
+    let centre: Vec<P3> = (0..=64).map(|k| hermite(na.pos, m0, nb.pos, m1, f64::from(k) / 64.0).0).collect();
+    let centre = centre.windows(2).map(|w| norm(sub(w[1], w[0]))).sum::<f64>() as f32;
     let left_hand = r.hflags & ROAD_LEFT_HAND != 0;
     let one_way = look.left.is_empty() || look.right.is_empty();
     let first = out.edges.len();
@@ -458,6 +462,7 @@ fn gen_road(ctx: &Ctx, r: &RawRoad, item: u32, out: &mut Chunk) {
             let start = if reverse { nb } else { na };
             e.country = if reverse { (start.flags >> 16) as u8 } else { (start.flags >> 8) as u8 };
             e.lat = if reverse { -lat } else { lat } as f32;
+            e.curve_len = centre;
             push_edge(out, &pts, e);
         }
     }
@@ -586,6 +591,7 @@ fn gen_prefab(ctx: &Ctx, p: &RawPrefab, item: u32, out: &mut Chunk) {
         e.curve_flags = c.flags;
         (e.semaphore, e.traffic_rule) = def.extras.get(ci).copied().unwrap_or((-1, u16::MAX));
         e.country = country;
+        e.curve_len = if c.length > 0.5 { c.length } else { 0.0 };
         push_edge(out, &pts, e);
         if c.length > 0.5 {
             let made = f64::from(out.edges.last().map_or(0.0, |e| e.length));
@@ -799,6 +805,15 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
             let node0 = if road { Some(raw.roads[e.item as usize].n0) } else { raw.prefabs.get(e.item as usize - raw.roads.len()).and_then(|p| p.nodes.first().copied()) };
             if node0.and_then(|u| node_index.get(&u)).is_some_and(|&i| slow_time(nodes[i as usize].flags)) {
                 e.flags |= eflag::SLOW_TIME;
+            }
+            // Spec job-offers-answers.md 11.2: closed to trucks when the start node's restriction field
+            // (flag bits 5-7 leaving along its forward item, 28-30 along its backward item) has bit 0.
+            if let Some(n) = nodes.get(e.start_node as usize) {
+                let uid = if road { raw.roads[e.item as usize].uid } else { raw.prefabs.get(e.item as usize - raw.roads.len()).map_or(0, |p| p.uid) };
+                let bit = if n.fwd == uid { 5 } else if n.back == uid { 28 } else { 32 };
+                if bit < 32 && n.flags >> bit & 1 != 0 {
+                    e.flags |= eflag::TRUCK_CLOSED;
+                }
             }
             e
         }));
@@ -1160,6 +1175,7 @@ fn assemble(map: String, edges: Vec<PEdge>, pts: Vec<P3>, mut links: Vec<(u32, u
                 (speed, truck) = (c, t);
             }
         }
+        g.curve_len.push(if e.curve_len > 0.0 { e.curve_len } else { e.length });
         g.edges.push(Edge {
             first_point,
             succ_start,
