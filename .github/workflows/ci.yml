@@ -42,6 +42,11 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2.9.3 # 2201cc584a47
         with:
+          # Fresh cache series: the old key is still stored, so a save under
+          # it is skipped ("Cache up-to-date") and the workspace crates the
+          # new mode adds would never land in the cache. Bumping the prefix
+          # starts a new series and pays one cold run.
+          prefix-key: v1-rust
           # A failed run still saves what it compiled, so a retry or a
           # fix-and-push does not pay for the same compile again.
           cache-on-failure: true
@@ -69,6 +74,11 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2.9.3 # 2201cc584a47
         with:
+          # Fresh cache series: the old key is still stored, so a save under
+          # it is skipped ("Cache up-to-date") and the workspace crates the
+          # new mode adds would never land in the cache. Bumping the prefix
+          # starts a new series and pays one cold run.
+          prefix-key: v1-rust
           # A failed run still saves what it compiled, so a retry or a
           # fix-and-push does not pay for the same compile again.
           cache-on-failure: true
