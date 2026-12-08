@@ -223,7 +223,10 @@ fn source_game(profile: &wts_save::profile::Profile, dir: &Path, slot: &str) -> 
         use wts_save::game::GameSave;
         return Ok(if *text { GameSave::from_text(d.clone()) } else { GameSave::new(d.clone()) });
     }
-    let g = profile.load_game(slot).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut g = profile.load_game(slot).map_err(|e| anyhow::anyhow!("{e}"))?;
+    // Stock folds old owned-truck log entries once per load (save-delivery.md 11.1); a save whose
+    // clock cannot be read is left as it is.
+    let _ = g.fold_truck_profit_logs();
     c.insert(key, (g.doc.clone(), g.is_text()));
     Ok(g)
 }

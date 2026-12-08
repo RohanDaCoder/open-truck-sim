@@ -1338,6 +1338,60 @@ impl GameSave {
         self.set(log, "stats_data", Value::IdArr(entries))
     }
 
+    /// What stock does to the owned trucks' profit logs once per game load (save-delivery.md 11.1):
+    /// from day 8 (`game_time >= 11520`), every entry of each `player.truck_profit_logs[i]` with
+    /// `timestamp_day <= today - 8` leaves the log, its `distance` added to `acc_distance_on_job`
+    /// (entry on a job) or `acc_distance_free`; its money is dropped. Later entries keep their order.
+    /// Driver and garage logs are not touched. Returns how many entries were folded.
+    pub fn fold_truck_profit_logs(&mut self) -> Result<usize, Error> {
+        let now = self.game_time()?;
+        if now < 11520 {
+            return Ok(0);
+        }
+        let cut = i64::from(now / 1440) - 8;
+        let player = self.first("player")?;
+        if !self.has(player, "truck_profit_logs") {
+            return Ok(0);
+        }
+        let mut folded = 0;
+        for log_id in self.ids(player, "truck_profit_logs")? {
+            let Ok(log) = self.block_of(&log_id) else { continue };
+            if !self.has(log, "stats_data") {
+                continue;
+            }
+            let entries = self.ids(log, "stats_data")?;
+            let (mut on_job, mut free, mut keep, mut gone) = (0i64, 0i64, vec![], vec![]);
+            for x in entries {
+                let Ok(b) = self.block_of(&x) else { keep.push(x); continue };
+                if self.has(b, "timestamp_day") && self.int(b, "timestamp_day")? <= cut {
+                    let d = if self.has(b, "distance") { self.int(b, "distance")? } else { 0 };
+                    let job = self.has(b, "distance_on_job") && matches!(self.get(b, "distance_on_job")?, Value::Bool(1));
+                    if job { on_job += d } else { free += d }
+                    gone.push(b);
+                } else {
+                    keep.push(x);
+                }
+            }
+            if gone.is_empty() {
+                continue;
+            }
+            for (f, add) in [("acc_distance_on_job", on_job), ("acc_distance_free", free)] {
+                if add != 0 && self.has(log, f) {
+                    let nv = like(self.get(log, f)?, self.int(log, f)? + add).ok_or(Error::Type("profit_log".into(), f))?;
+                    self.set(log, f, nv)?;
+                }
+            }
+            self.set(log, "stats_data", Value::IdArr(keep))?;
+            folded += gone.len();
+            gone.sort_unstable();
+            for b in gone.into_iter().rev() {
+                self.doc.blocks.remove(b);
+            }
+            self.reindex();
+        }
+        Ok(folded)
+    }
+
     /// Drops the leading entries with `timestamp_day <= today - history_age` (save-delivery.md 11.1 c).
     fn prune_profit_log(&mut self, log_id: &Id, today: u32) -> Result<(), Error> {
         let log = self.block_of(log_id)?;
