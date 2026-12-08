@@ -286,12 +286,13 @@ impl Profile {
         Ok(GameSave::new(Document::parse(&d.bytes).map_err(|e| Error::Bsii(p, e))?))
     }
 
-    /// Writes `game` into `slot` (plain BSII) with an `info.sii` named `name`. Reuses the
-    /// slot's existing `info.sii` (dependencies list) when there is one, else `template`'s.
+    /// Writes `game` into `slot` (BSII, or text when it was read from text) with an `info.sii` named
+    /// `name`. The info starts from `template`'s (the source save: its dependencies and explored ratio,
+    /// save-delivery.md 10.5), else the slot's own; the mirror fields come from `game`.
     pub fn write_game(&self, slot: &str, template: &str, game: &GameSave, name: &str, now_unix: u64) -> Result<(), Error> {
         let dir = self.dir.join("save").join(slot);
         std::fs::create_dir_all(&dir).map_err(|e| Error::Io(dir.clone(), e))?;
-        let src = [dir.join("info.sii"), self.dir.join("save").join(template).join("info.sii")]
+        let src = [self.dir.join("save").join(template).join("info.sii"), dir.join("info.sii")]
             .into_iter()
             .find(|p| p.is_file())
             .ok_or(Error::Missing(dir.join("info.sii"), "info.sii template"))?;
@@ -310,6 +311,13 @@ impl Profile {
         if let Some(s) = &sum {
             info.set(ui, "info_money_account", &s.money.to_string());
             info.set(ui, "info_players_experience", &s.xp.to_string());
+        }
+        if let Ok(counts) = game.info_counts() {
+            for (f, v) in ["info_visited_cities", "info_unlocked_dealers", "info_unlocked_recruitments"].into_iter().zip(counts) {
+                if let Some(v) = v {
+                    info.set(ui, f, &v.to_string());
+                }
+            }
         }
         let bytes = if game.is_text() { crate::text::to_text(&game.doc).into_bytes() } else { game.doc.to_bytes() };
         write_atomic(&dir.join("game.sii"), &bytes)?;
