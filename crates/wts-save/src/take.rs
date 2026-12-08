@@ -505,6 +505,10 @@ pub struct CargoTake {
     /// The loading spot picked at the source (12.3 step 2).
     pub source_placement: Placement,
     pub targets: [Option<Placement>; 3],
+    /// 12.3 step 2: the offer-slot spot index when the loading spot is one of the company's
+    /// offer-slot spots; written to the company's `reserved_trailer_slot` (measured 0 at
+    /// `ai_car_whs.steamboat_sp`, was nil). None leaves the field as it is.
+    pub reserved_slot: Option<u32>,
 }
 
 /// 12.4: the Cargo Market load time in minutes, trunc(units x `unit_load_time` s x (1/60)) in f32,
@@ -572,12 +576,12 @@ impl GameSave {
         job.set("target_placement_medium", spot(&t.targets[1]));
         job.set("target_placement_hard", spot(&t.targets[2]));
         job.set("target_placement_rigid", empty_spot.clone());
-        job.set("selected_target", "4294967295");
+        job.set("selected_target", if self.text { "nil".to_string() } else { u32::MAX.to_string() });
         job.set("time_lower_limit", t.time_lower_limit.to_string());
         job.set("time_upper_limit", t.time_upper_limit.to_string());
         job.set("last_reported_fuel", t.last_reported_fuel.to_string());
         job.set("is_trailer_loaded", "true");
-        job.set("online_job_id", u64::MAX.to_string());
+        job.set("online_job_id", if self.text { "nil".to_string() } else { u64::MAX.to_string() });
         job.set("autoload_used", "true");
         job.set("cargo", raw(self, "cargo")?);
         job.set("source_company", t.company.clone());
@@ -747,12 +751,12 @@ impl GameSave {
         job.set("target_placement_hard", spot(&t.targets[2]));
         job.set("target_placement_rigid", empty_spot.clone());
         job.set("source_placement", spot(&Some(t.source_placement)));
-        job.set("selected_target", "4294967295");
+        job.set("selected_target", if self.text { "nil".to_string() } else { u32::MAX.to_string() });
         job.set("time_lower_limit", t.time_lower_limit.to_string());
         job.set("time_upper_limit", t.time_upper_limit.to_string());
         job.set("last_reported_fuel", t.last_reported_fuel.to_string());
         job.set("is_trailer_loaded", "false");
-        job.set("online_job_id", u64::MAX.to_string());
+        job.set("online_job_id", if self.text { "nil".to_string() } else { u64::MAX.to_string() });
         job.set("autoload_used", "false");
         job.set("cargo", t.cargo.clone());
         job.set("source_company", t.company.clone());
@@ -799,6 +803,16 @@ impl GameSave {
             _ => Value::I64Arr(seeds.iter().map(|&x| x as i64).collect()),
         };
         self.set(cb, "cargo_offer_seeds", v)?;
+        if let Some(s) = t.reserved_slot {
+            let v = match self.get(cb, "reserved_trailer_slot")? {
+                Value::U32(_) => Value::U32(s),
+                Value::I32(_) => Value::I32(s as i32),
+                Value::U64(_) => Value::U64(u64::from(s)),
+                _ if self.text => crate::from_text::text_value("reserved_trailer_slot", &[s.to_string()], false),
+                _ => Value::U32(s),
+            };
+            self.set(cb, "reserved_trailer_slot", v)?;
+        }
         // Step 13: no visible cargo on the own trailer until the pickup (12.5).
         self.strip_chain_cargo(false)?;
         Ok(job_id)
