@@ -1121,6 +1121,24 @@ impl Sim {
     /// Diagnostic dump (CLI `--queued`, outside the frame loop) for every vehicle
     /// within 40 m of the player or queued behind it, showing exact clearances
     /// and which obstacle rule triggers.
+    /// One line per density rule now: name, type, f and n at the current hour, the count limit, live vehicles of
+    /// its type, the timer, and how many spawn points carry it. For side-by-side checks with stock's rule objects.
+    pub fn rule_report(&self) -> Vec<String> {
+        let Some(density) = self.density.as_ref() else { return Vec::new() };
+        let global = global_limit(G_TRAFFIC).min(self.kinds.len());
+        density
+            .rules
+            .iter()
+            .enumerate()
+            .map(|(r, rule)| {
+                let (f, n) = rule.at(self.hour);
+                let points = self.cand_rules.iter().filter(|m| *m & (1u32 << r) != 0).count();
+                let live = self.cars.iter().filter(|c| c.alive && c.vtype == self.rule_types[r]).count();
+                format!("{:<16} {:<14} f {:.3} n {:5.2} limit {:2} live {:2} timer {:6.2} points {points}", rule.name, rule.vtype, f, n, count_limit(n, G_TRAFFIC, f32::INFINITY, global), live, self.rule_state[r].0)
+            })
+            .collect()
+    }
+
     pub fn diagnose_near_player(&self, player: &Player) -> Vec<String> {
         let g = &*self.graph;
         let parts = &player.parts[..player.count as usize];
