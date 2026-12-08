@@ -959,8 +959,12 @@ mod tests {
         let hi = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 3)], 1);
         assert!(hi.iter().all(|p| !p.low && p.drawn_pmd() == p.model_pmd));
         // The first sphere in list order decides.
-        let first = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 3), (c, 1000.0, 1)], 1);
+        // (A small kind-1 sphere: one that held a whole cell would drop the cell before any point is tested.)
+        let first = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 3), (c, 3.0, 1)], 1);
         assert_eq!(first.len(), hi.len());
+        // A kind-1 sphere that holds every corner of a cell drops the cell whole, even behind an earlier kind-3 sphere (spec 7.3).
+        let whole = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 3), (c, 1000.0, 1)], 1);
+        assert!(whole.is_empty());
     }
 
     fn hi_veg(dist: u8) -> Vegetation {
