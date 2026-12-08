@@ -212,8 +212,9 @@ struct Car {
     /// The lane ends after the planned path.
     dead_end: bool,
     rng: u32,
-    /// Speed-limit inputs of the last lane that had them.
+    /// Speed-limit inputs of the last lane that had them, and the lane they were looked up on.
     lanes: LaneLimits,
+    lanes_edge: u32,
     /// Safety and patience.
     ch: Character,
     /// The mover's stored acceleration, m/s2.
@@ -235,7 +236,7 @@ struct Car {
 
 /// A vehicle that has not yet met speed-limit data: 50 km/h posted (ours).
 const NO_LIMITS: LaneLimits = LaneLimits { posted_default: 13.9, cap_default: f32::INFINITY, posted_own: 13.9, cap_own: f32::INFINITY, urban: false, k: 1, n: 1, no_speed_class: false };
-const NO_CAR: Car = Car { alive: false, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0] };
+const NO_CAR: Car = Car { alive: false, edge: NONE, s: 0.0, speed: 0.0, lanes: NO_LIMITS, lanes_edge: NONE, ch: Character { s: 0.65, p: 0.5 }, a: 0.0, path: [NONE; PATH], path_len: 0, dead_end: false, rng: 1, limit: 13.9, travelled: 0.0, stop_wait: 0.0, stop_served: NONE, still: 0.0, held: false, queued: false, prev_edge: NONE, position: [0.0; 3], forward: [0.0, 0.0, -1.0] };
 
 /// Counters of a run.
 #[derive(Clone, Copy, Debug, Default)]
@@ -542,7 +543,7 @@ impl Sim {
             let speed = ls.min((2.0 * SPAWN_BRAKE * (nearest as f32 - 15.0).max(0.0)).sqrt());
             // Start acceleration -0.3 x deceleration_limit: it starts gently braking (spec 3.7).
             let a = -0.3 * kind.drive.deceleration_limit;
-            self.cars[slot] = Car { alive: true, edge, s, speed, rng: seed, limit, lanes, ch, a, position, forward, ..NO_CAR };
+            self.cars[slot] = Car { alive: true, edge, s, speed, rng: seed, limit, lanes, lanes_edge: edge, ch, a, position, forward, ..NO_CAR };
             self.stats.spawned += 1;
         }
     }
@@ -595,7 +596,8 @@ impl Sim {
             let kph = if kind_i.truck && e.truck_kph > 0 { e.truck_kph } else { e.speed_kph };
             let limit = if kph > 0 { f32::from(kph) / 3.6 } else { car.limit };
             let reach = (car.speed * 8.0).max(60.0);
-            let lanes = self.lane_limits(car.edge, kind_i.truck).unwrap_or(car.lanes);
+            // Looked up once per lane: the class name is parsed in the lookup.
+            let lanes = if car.lanes_edge == car.edge { car.lanes } else { self.lane_limits(car.edge, kind_i.truck).unwrap_or(car.lanes) };
             let ls = lane_speed(&lanes, None, kind_i.max_speed, car.ch.p);
 
             // ---- what is ahead on the path
@@ -788,6 +790,7 @@ impl Sim {
             c.speed = speed;
             c.a = if speed == mover.v { mover.a } else { 0.0 };
             c.lanes = lanes;
+            c.lanes_edge = c.edge;
             c.limit = limit;
             let step = speed * dt;
             c.s += step;
