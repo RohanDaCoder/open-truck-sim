@@ -109,7 +109,7 @@ impl Profile {
             name: unquote(get("profile_name")),
             company_name: unquote(get("company_name")),
             map: if map_path.contains("usa") { "usa".into() } else { "europe".into() },
-            brand: get("brand").into(),
+            brand: unquote(get("brand")),
             experience: get("cached_experience").parse().unwrap_or(0),
             distance_km: get("cached_distance").parse().unwrap_or(0),
         })
@@ -126,7 +126,26 @@ impl Profile {
         }
         std::fs::create_dir_all(dir.join("save")).map_err(|e| Error::Io(dir.clone(), e))?;
         write_atomic(&dir.join("profile.sii"), new_profile_text(new, now_unix).as_bytes())?;
+        // A new profile has not been through the Input Wizard (spec new-game.md 10.17).
+        write_atomic(&dir.join("config_local.cfg"), b"uset g_input_configured \"0\"
+")?;
         Profile::open(&dir)
+    }
+
+    /// Whether the Input Wizard has run for this profile: `g_input_configured` of `config_local.cfg` is "1".
+    pub fn input_configured(&self) -> bool {
+        std::fs::read_to_string(self.dir.join("config_local.cfg")).is_ok_and(|t| t.lines().any(|l| l.contains("g_input_configured") && l.contains("\"1\"")))
+    }
+
+    /// Records that the Input Wizard ran (or was skipped).
+    pub fn set_input_configured(&self) -> Result<(), Error> {
+        let path = self.dir.join("config_local.cfg");
+        let old = std::fs::read_to_string(&path).unwrap_or_default();
+        let mut text: String = old.lines().filter(|l| !l.contains("g_input_configured")).map(|l| format!("{l}
+")).collect();
+        text.push_str("uset g_input_configured \"1\"
+");
+        write_atomic(&path, text.as_bytes())
     }
 
     /// Every profile folder under `<home>/profiles`.
@@ -330,6 +349,9 @@ mod tests {
         assert!(p.dir.ends_with(folder_name("Test Driver")));
         assert!(p.saves().is_empty());
         assert_eq!(p.active_mods().unwrap(), vec![]);
+        assert!(!p.input_configured());
+        p.set_input_configured().unwrap();
+        assert!(p.input_configured());
         assert!(matches!(Profile::create(&dir, &new, 1), Err(Error::Exists(_))));
         let _ = std::fs::remove_dir_all(&dir);
     }
