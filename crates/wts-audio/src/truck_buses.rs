@@ -96,13 +96,13 @@ pub fn event_rolloff(path: &str, distance: f32) -> f32 {
 
 /// Return-bus level in dB of `window_out` at `cabin_out` (spec section 2, `[data]` end points: -6 dB at 0, +4 dB at 1;
 /// a straight line in dB between them is `[inferred]`).
-fn window_out_db(cabin_out: f32) -> f32 {
+pub(crate) fn window_out_db(cabin_out: f32) -> f32 {
     -6.0 + 10.0 * cabin_out.clamp(0.0, 1.0)
 }
 
 /// Return-bus level in dB of `window_left` and `window_right` (`[data]` end points: -7 dB at 0, -42 dB at 1; the line
 /// between them is `[inferred]`).
-fn window_side_db(cabin_out: f32) -> f32 {
+pub(crate) fn window_side_db(cabin_out: f32) -> f32 {
     -7.0 - 35.0 * cabin_out.clamp(0.0, 1.0)
 }
 
