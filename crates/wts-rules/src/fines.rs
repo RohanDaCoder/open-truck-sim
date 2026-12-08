@@ -73,6 +73,23 @@ pub fn speeding_threshold(limit_mps: f32) -> f32 {
 /// How long a crashed-into vehicle stays on the list.
 const CRASH_MEMORY_S: f32 = 9.0;
 
+/// A map trigger's `speed` check (spec 2.4, speed cameras): one number is an exact match, two are an
+/// interval, in m/s. The camera's threshold is its trigger's own numbers.
+/// Red light (spec 2.4, offence 5): a stop-line entry fires when the light state is 2 (red) and
+/// `1 - (a - b)` is greater than the entry margin; `a` and `b` are the truck's two path distances.
+/// `red_light_offense_tolerance` has no effect.
+pub fn red_light_crossed(light_state: u32, a: f32, b: f32, margin: f32) -> bool {
+    light_state == 2 && 1.0 - (a - b) > margin
+}
+
+pub fn trigger_speed_check(values: &[f32], speed_mps: f32) -> bool {
+    match values {
+        [v] => speed_mps == *v,
+        [lo, hi] => speed_mps >= *lo && speed_mps <= *hi,
+        _ => false,
+    }
+}
+
 /// Offence state: a timer per offence, report holds, the police cooldown, the crash list and the draw.
 #[derive(Clone, Debug)]
 pub struct Offences {
@@ -215,6 +232,13 @@ mod tests {
     }
 
     #[test]
+    fn red_light_needs_red_and_a_pass_distance() {
+        assert!(red_light_crossed(2, 0.0, 0.0, 0.5));
+        assert!(!red_light_crossed(1, 0.0, 0.0, 0.5));
+        assert!(!red_light_crossed(2, 0.0, 0.0, 1.5));
+    }
+
+    #[test]
     fn amounts_match_the_specs_examples() {
         let d = spec_defs();
         assert_eq!(fine_amount(&d, OffenceKind::WrongWay, 0, false, 0.0), 60, "50 rounds up to the next 20");
@@ -328,5 +352,13 @@ mod tests {
         assert!(!o.crash(c(2, 20.0, 1.0, 10.0), 3.0), "it drove into us");
         assert!(o.crash(c(3, 5.0, 8.0, 2.0), 8.0), "we drove into it");
         assert!(!o.crash(c(4, 0.0, 0.5, 0.0), 0.5), "truck under 1 m/s");
+    }
+
+    #[test]
+    fn a_camera_triggers_inside_its_own_interval() {
+        assert!(trigger_speed_check(&[30.0, 200.0], 31.0));
+        assert!(!trigger_speed_check(&[30.0, 200.0], 29.0));
+        assert!(trigger_speed_check(&[0.0], 0.0));
+        assert!(!trigger_speed_check(&[], 31.0));
     }
 }
