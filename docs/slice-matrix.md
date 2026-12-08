@@ -132,6 +132,27 @@ The same run (20 rows) shows 8 rows stopping in their Road leg, before any yard,
 
 At 64ba68c, before that merge, 12:2 delivers.
 
+### Road-leg stalls fixed (2026-12-08)
+
+`just bisect-job 64ba68c main 12 2 1500` names 1ee6a72 (road-side model offset counted from the road edge), merged
+in 927e627. At all three positions the truck hits the first delineator post of a Road item. Our placeholder puts that
+post at s = 0, and with the lateral now counted from the road edge it stands on a merging carriageway's lane. The
+post units set `dynamic: true` with a mass, which stock treats as a free body the truck knocks aside
+(world-content-2.md 12.2 and 22.3). Such posts are now drawn but get no fixed collision shape
+(`SectorPackage::free`). Where along the item the first post stands is still open (run/lanes/re-questions.md).
+
+With that fix and coll floors as wheel ground (item-collision-and-curves.md 10), 16 of the 19 matrix rows deliver.
+12:2, 26:2, 25:3, 34:3 and 3:3 deliver again, and 3:4 and 3:6 are back to their known Back-leg failure at
+-102026.9, 17616.7. 35:3 stops in its Road leg at -102415.1, 14.5, 15655.5:
+
+| Row | Where | What happens |
+|---|---|---|
+| 35:3 | -102415.1, 14.5, 15655.5 | at -102350, 15696 the drive ground steps up 0.55 m along a diagonal strip (bridge split `or_bridge_split_0-3_exit`). The truck jumps 1 m at 45 mph, holds steer -0.06 after landing and runs into a pole 10.7 m tall, 7.3 m off its lane. |
+
+The step is in the plain drive ground. The coll floors only make one wheel track meet it about 1 m sooner. The build
+before this change makes the same 1 m jump and the same steer and passes the pole about 1.8 m further away
+(run/yards/mx/g-base35.txt). The step in the drive ground is the defect to fix; the pole is a fixed solid.
+
 ## Routes end at the yard's gate (2026-12-07)
 
 A company item names its prefab, and the prefab's nodes where a road joins it are the yard's gates (`Site::gates`,
