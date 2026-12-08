@@ -392,7 +392,7 @@ fn paint_cells(pts: &[DVec3], nrm: &[DVec3], along: usize, across: usize, quads:
                 batch.pos.push((w - out.anchor).as_vec3().to_array());
                 batch.nrm.push(n.as_vec3().to_array());
                 batch.uv.push(ground_uv(out.anchor, w));
-                batch.col.push(k);
+                batch.col.push(crate::terrain::with_grey(k, w.x, w.z));
             }
             batch.idx.extend(crate::terrain::quad_indices(quad).map(|i| base + i));
         }
