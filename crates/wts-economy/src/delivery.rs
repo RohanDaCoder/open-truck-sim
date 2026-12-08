@@ -56,10 +56,17 @@ impl Xp {
     pub fn sum(&self) -> i64 {
         self.base + self.long_distance + self.adr + self.valuable + self.fragile + self.urgent + self.parking
     }
-    /// XP gained, not below zero.
+    /// XP gained; negative when the penalties are larger (the floor at the level start is `Economy::deliver`'s).
     pub fn gained(&self) -> i64 {
-        (self.sum() - self.late - self.damage).max(0)
+        self.sum() - self.late - self.damage
     }
+}
+
+/// Cargo damage at or below this counts as none (spec `damage-effects.md` 9).
+pub const DAMAGE_NEGLIGIBLE: f32 = 0.01;
+
+fn counted_damage(pct: f32) -> f32 {
+    if pct <= DAMAGE_NEGLIGIBLE { 0.0 } else { pct }
 }
 
 fn late_fraction(d: &EconomyDefs, urgency: u32, minutes_late: f32) -> f32 {
@@ -75,10 +82,10 @@ pub fn deliver(d: &EconomyDefs, r: &Delivered, level: u32, skills: &Skills) -> D
     let total = parts.total();
     let t = total as f32;
     let late_deduction = (t * late_fraction(d, r.job.urgency, r.minutes_late)).trunc() as i64;
-    let dmg = r.cargo_damage_pct;
+    let dmg = counted_damage(r.cargo_damage_pct);
     let damage_deduction = if dmg > 0.0 { (dmg * d.cargo_damage_cost_factor * t + dmg * d.cargo_damage_cost + 0.5).floor() as i64 } else { 0 };
     let payout = (total - late_deduction - damage_deduction).max(0);
-    let reward = d.reward_damage_level.iter().position(|&l| dmg <= l).unwrap_or(d.reward_damage_level.len().saturating_sub(1));
+    let reward = d.reward_damage_level.iter().position(|&l| l > dmg).unwrap_or(d.reward_damage_level.len().saturating_sub(1));
     DeliveryResult { parts, late_deduction, damage_deduction, payout, xp: xp(d, r, skills), reward }
 }
 
@@ -117,7 +124,7 @@ pub fn xp(d: &EconomyDefs, r: &Delivered, s: &Skills) -> Xp {
     }
     let sum = x.sum() as f32;
     x.late = tr(sum * late_fraction(d, job.urgency, r.minutes_late).min(1.0));
-    let dmg = r.cargo_damage_pct;
+    let dmg = counted_damage(r.cargo_damage_pct);
     if dmg > 0.0 {
         x.damage = (dmg * d.exp_damaged_cargo_factor * sum + dmg * d.exp_damaged_cargo).floor() as i64;
     }
@@ -152,6 +159,29 @@ mod tests {
         assert_eq!(out.damage_deduction, 434);
         assert_eq!(out.payout, 4214 - 434);
         assert_eq!(out.reward, 1);
+    }
+
+    /// Spec `damage-effects.md` 9: 0.01 or less is no damage; the medal is the first level strictly above.
+    #[test]
+    fn negligible_damage_takes_nothing_and_the_medal_is_the_first_level_above() {
+        let d = defs();
+        let mut r = job();
+        r.cargo_damage_pct = 0.01;
+        let out = deliver(&d, &r, 3, &Skills::default());
+        assert_eq!((out.damage_deduction, out.xp.damage, out.reward), (0, 0, 0));
+        r.cargo_damage_pct = 0.4;
+        assert_eq!(deliver(&d, &r, 3, &Skills::default()).reward, 0);
+        r.cargo_damage_pct = 0.5;
+        assert_eq!(deliver(&d, &r, 3, &Skills::default()).reward, 1);
+    }
+
+    #[test]
+    fn penalties_can_make_the_xp_negative() {
+        let mut r = job();
+        r.cargo_damage_pct = 40.0;
+        r.distance_xp_km = 1.0;
+        let x = xp(&defs(), &r, &Skills::default());
+        assert!(x.gained() < 0);
     }
 
     #[test]

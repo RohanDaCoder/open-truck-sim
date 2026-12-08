@@ -48,7 +48,7 @@ impl Economy {
         self.bank.book(game_min, out.payout, bank::Reason::JobPay);
         // XP never falls below the start of the level the player had before the job (spec `skills.md` 0.2).
         let floor = level::xp_for(&d.level_xp, self.level(d));
-        self.xp = (self.xp + out.xp.gained() as u64).max(floor);
+        self.xp = (self.xp as i64 + out.xp.gained()).max(floor as i64) as u64;
         out
     }
 }
