@@ -135,6 +135,8 @@ pub struct Driven {
     pub exp_free_roam: f32,
     /// Free-roam km that trigger a report (`free_roam_report_limit`, `def/economy_data.sii`).
     pub free_roam_limit: u32,
+    /// Game km the player's trailer moved (coupled); its own odometer (save-delivery.md 8.1).
+    pub trailer_km: f64,
 }
 
 impl Driven {
@@ -558,6 +560,9 @@ impl GameSave {
             Some(t) => self.add_odometer(t, d.distance_km.max(0.0))?,
             None => d.distance_km.max(0.0) as u32,
         };
+        if let Some(t) = self.driven_trailer()?.filter(|&t| self.has(t, "odometer") && self.has(t, "odometer_float_part")) {
+            self.add_odometer(t, d.trailer_km.max(0.0))?;
+        }
         let job = match self.has(player, "current_job") {
             true => self.id(player, "current_job")?.map(|j| self.block_of(&j)).transpose()?,
             false => None,
@@ -590,6 +595,19 @@ impl GameSave {
 
     /// The unit of the truck the player drives: `player_vehicles.vehicle`, or `player.assigned_truck`
     /// in saves that keep the pose on `player`.
+    /// The trailer unit in the player's record, if any.
+    fn driven_trailer(&self) -> Result<Option<usize>, Error> {
+        let (b, f) = match self.poses()? {
+            Some(Poses::Stored(pv)) => (pv, "trailer"),
+            Some(Poses::Player(p)) => (p, "assigned_trailer"),
+            None => return Ok(None),
+        };
+        if !self.has(b, f) {
+            return Ok(None);
+        }
+        self.id(b, f)?.map(|v| self.block_of(&v)).transpose()
+    }
+
     fn driven_truck(&self) -> Result<Option<usize>, Error> {
         let (b, f) = match self.poses()? {
             Some(Poses::Stored(pv)) => (pv, "vehicle"),
