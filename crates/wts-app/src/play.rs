@@ -976,6 +976,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let loop_part = take(&mut args, "--loop-part"); // test map loop hook: FROM:LEGS, a part of the loop
     let route_follow = flag(&mut args, "--route-follow") || route_loop.is_some();
     let city_arg = take(&mut args, "--city");
+    let first_job = args.iter().any(|a| a == "--first-job"); // econ hook: a new career's money is booked
     let (job_args, city_arg) = freight::Args::take(&mut args, city_arg)?; // freight hook 2 of 8: --job N [--seed S]; --city then names whose offers
     let to_arg = take(&mut args, "--to");
     let cruise_mph: f64 = take(&mut args, "--cruise").map(|s| s.parse()).transpose().context("--cruise")?.unwrap_or(65.0);
@@ -1044,7 +1045,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut teaser = teaser::Teaser::take(&mut args)?; // teaser hook: --truck-from, --stand, --cam, --still
     let at = at.or(teaser.start());
     let rules_on = flag(&mut args, "--rules"); // rules hook (rules_hook.rs, crates/wts-rules)
-    let econ_on = flag(&mut args, "--econ"); // econ hook
+    let econ_on = flag(&mut args, "--econ") || first_job; // econ hook
     if !args.is_empty() {
         bail!("unknown arguments: {args:?} (ots play --help)");
     }

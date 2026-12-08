@@ -896,7 +896,7 @@ impl Job {
     pub fn from_loaded(l: &Loaded, a: Args, map: &str, vfs: &Vfs, jobs: &Jobs, graph: &Arc<Graph>, truck: &TruckSpec, script: bool) -> Result<Job> {
         let (scale, metric) = map_units(map);
         let mut o = a.n.checked_sub(1).and_then(|i| l.offers.get(i)).with_context(|| format!("--job {}: {} has offers 1 to {} (ots jobs --city {})", a.n, a.city, l.offers.len(), a.city))?.clone();
-        let econ = super::econ_hook::quote(l.defs.cargoes.get(&o.cargo), o.units, o.map_km); // econ hook (econ_hook.rs): the stock pay behind --econ
+        let econ = super::econ_hook::quote(vfs, l.defs.cargoes.get(&o.cargo), o.units, o.map_km); // econ hook (econ_hook.rs): the stock pay and delivery window
         if let Some(t) = &econ { o.pay = t.pay as f64; }
         let summary = offer_line(l, &o, metric);
         // The trailer the cargo is on, from the definition's own files; the dry van stands in when they do not load.
@@ -976,8 +976,8 @@ impl Job {
             dest.company,
             aim.map_or("none".into(), |s| format!("{:.1}, {:.1}, {:.1} facing {:.2}, {:.2}", s.position[0], s.position[1], s.position[2], s.heading[0], s.heading[1]))
         );
-        // The advisor's job card (ui/route.rs, specs/hud-driving.md 2.3): up from the job's start until it is delivered.
-        shown::set_job(Some(shown::JobCard { cargo: o.cargo.clone(), mass_kg: cargo_kg, pay: o.pay, city: dest.city.clone(), company: company_name(&l.defs, dest).to_string() }));
+        // The advisor's job card (ui/route.rs, specs/hud-driving.md 2.3): up from the job's start until Continue.
+        shown::set_job(Some(shown::JobCard { cargo: o.cargo.clone(), name: super::job_menu::cargo_title(vfs, &o.cargo), mass_kg: cargo_kg, pay: o.pay, city: dest.city.clone(), company: company_name(&l.defs, dest).to_string() }));
         let mut job = Job {
             graph: graph.clone(),
             city: a.city,
@@ -1787,7 +1787,6 @@ impl Job {
                     crate::hud::notice_fmt(format_args!("Delivery complete: pay {:.0}", self.pay));
                     crate::ui::status::earned(self.pay); // status hook (ui/status.rs): the advisor's money row
                     shown::set(None, [0.0; 2]);
-                    shown::set_job(None); // the job card goes with the delivery
                     self.line = None;
                     self.delivered_s = Some(time_s);
                 }
