@@ -25,7 +25,7 @@ use wts_nav::Graph;
 use wts_render::Renderer;
 use wts_render::overlay::{Overlay, TextBuf};
 
-use super::adviser_parity::{self, AdvisorClock, DialTickSpec, MEASURED_PANEL_ALPHA};
+use super::adviser_parity::{self, AdvisorClock, DialTickSpec};
 use super::map::{MINI_START, MINI_STEPS, MapData, MapStyle, WorldMap};
 use super::{Assets, DESIGN_HEIGHT, DESIGN_WIDTH, Img, Markup, Script, script_number};
 
@@ -107,6 +107,8 @@ pub struct Adviser {
     job_icon: Option<(String, Markup)>,
     /// The job card's texts, made when the card changes, not every frame (no heap allocation inside a frame).
     card: CardText,
+    /// City token -> "San Diego (CA)" for the card's destination line (`city_places`).
+    places: std::collections::HashMap<String, String>,
     /// The time to the mandatory break (ui/status.rs).
     rest: super::status::Rest,
     /// Roads the truck has driven (ui/driven.rs).
@@ -134,20 +136,17 @@ struct CardText {
 }
 
 impl CardText {
-    fn of(generation: u64, card: Option<&super::route::JobCard>, metric: bool) -> CardText {
+    fn of(generation: u64, card: Option<&super::route::JobCard>, metric: bool, places: &std::collections::HashMap<String, String>) -> CardText {
         let Some(c) = card else { return CardText { generation, ..CardText::default() } };
         let mut pay = String::new();
         // The euro sign as a Rust escape: "{20ac}" without the `\u` prints those six characters.
         super::status::amount(&mut pay, c.pay.round() as i64, if metric { "\u{20ac}" } else { "$" });
-        CardText { generation, on: true, name: super::route::cargo_name(&c.cargo), mass: { let mut m = String::new(); crate::hud_stock::write_mass(&mut m, c.mass_kg, crate::hud_stock::weight_mode(metric)); m }, pay, dest: format!("{}, {}", super::route::cargo_name(&c.city), c.company) }
+        CardText { generation, on: true, name: super::route::cargo_name(&c.cargo), mass: { let mut m = String::new(); crate::hud_stock::write_mass(&mut m, c.mass_kg, crate::hud_stock::weight_mode(metric)); m }, pay, dest: dest_line(places, &c.city, &c.company) }
     }
 }
 
 /// The hour of the fixed light `ots play` shows without `--time` (`daynight.rs` starts its clock there).
 const FIXED_HOUR: f32 = 13.0;
-
-/// How opaque `FF1E1E1E` panels are, 0 to 255: measured on stock screenshots.
-const PANEL_ALPHA: u8 = MEASURED_PANEL_ALPHA;
 
 /// Units that have no source in our simulation yet, or that the game shows
 /// only in states we do not have.
@@ -223,9 +222,9 @@ impl Adviser {
                             let Some(text) = assets.template(template).map(|t| t.replace("%0", &format!("{own}%0"))) else { continue };
                             Kind::Text(assets.compile(vfs, o, r, &text), Vec::new())
                         } else if template == "txt.window.bcg_rect4" {
-                            // Opaque script panels take `PANEL_ALPHA`; translucent boxes (e.g. `9A595959` speed box) keep their alpha.
+                            // HUD lane (hud-driving.md 2): a panel takes the colour of its file, alpha included (`FF1E1E1E` is opaque, `9A595959` the translucent speed box).
                             let rgba = assets.color(&value[0]).unwrap_or([30, 30, 30, 255]);
-                            Kind::Panel(adviser_parity::panel_color(rgba, PANEL_ALPHA))
+                            Kind::Panel(rgba)
                         } else if template == "txt.adviser.damagebar" {
                             // The bar's first layer is its gray base; the two after it are the fills, as wide as the damage (none yet: nothing wears).
                             let Some(base) = assets.template(template).and_then(|t| t.split("<ret>").next()).map(str::to_string) else { continue };
@@ -239,8 +238,11 @@ impl Adviser {
                             let text = text.trim_start_matches(|c: char| c == '"' || c.is_whitespace());
                             // The game file breaks the string over two lines and our parser keeps the first: the right-hand string (%1, one pixel lower) is the second.
                             let fixed;
-                            let text = if template == "txt.adviser.finances" && !text.contains("%1") {
-                                fixed = format!("{text}<offset vshift=1><align hstyle=right vstyle=center>%1</align>");
+                            let text = if template == "txt.adviser.finances" {
+                                // HUD lane: the profit icon before "/ 7d" (localization `adv_last_7_days`: "displayed using a profit
+                                // icon"); 16 x 16 in `clr_txt` like the row's bank icon (its markup is an open RE question).
+                                const PROFIT: &str = "<img src=/material/ui/adviser/profit.mat color=@@clr_txt@@ width=16 height=16>%1";
+                                fixed = if text.contains("%1") { text.replace("%1", PROFIT) } else { format!("{text}<offset vshift=1><align hstyle=right vstyle=center>{PROFIT}</align>") };
                                 fixed.as_str()
                             } else if e.id == 7031 {
                                 // HUD lane (hud-driving.md 2.3): the job's time line is white or red; the colour goes in as %1.
@@ -315,7 +317,7 @@ impl Adviser {
         Ok(Adviser {
             bars: Default::default(),
             dial_step: [step, divisor],
-            sel, assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: MINI_START, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: 0, limit_age: f64::INFINITY, zones: adviser_parity::zone_names(vfs), country: 0, vfs: vfs.clone(), job_icon: None, card: CardText { generation: u64::MAX, ..CardText::default() }, rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
+            sel, assets, items, map, world: WorldMap::new(), arrow, tick, tick_spec, dial_color, font_normal, font_small, dial_label, metric, rpm_scale, zoom_step: MINI_START, hours: None, clock: AdvisorClock::new(FIXED_HOUR), lights: false, lamp_test: false, limit: 0, limit_age: f64::INFINITY, zones: adviser_parity::zone_names(vfs), country: 0, vfs: vfs.clone(), job_icon: None, card: CardText { generation: u64::MAX, ..CardText::default() }, places: city_places(vfs), rest: super::status::Rest::load(vfs), rest_bar, damage_row, driven })
     }
 
     /// What the world shows this frame: the clock's hour (none while it is off) and whether the truck's lights are on.
@@ -327,7 +329,7 @@ impl Adviser {
             return;
         }
         let card = super::route::job();
-        self.card = CardText::of(generation, card.as_ref(), self.metric);
+        self.card = CardText::of(generation, card.as_ref(), self.metric, &self.places);
         let Some(card) = card else { return };
         if self.job_icon.as_ref().is_some_and(|(token, _)| *token == card.cargo) {
             return;
@@ -546,7 +548,7 @@ impl Adviser {
                         (Some((_, icon)), 7010) => icon,
                         _ => markup,
                     };
-                    assets.draw(o, markup, &args, rect, u, if item.id == 2001 { f32::from(PANEL_ALPHA) / 255.0 } else { 1.0 });
+                    assets.draw(o, markup, &args, rect, u, 1.0);
                     // The damage bars' amber (new value) and red (shown value) layers over the grey track (2.2).
                     if let 5014 | 5024 | 5034 = item.id {
                         let (amber, red) = self.bars[((item.id - 5014) / 10) as usize].layers();
@@ -632,11 +634,46 @@ mod card_text_tests {
     /// The card's pay carries the euro sign in metric (ETS2), not the six characters "{20ac}".
     #[test]
     fn card_pay_uses_the_currency_sign() {
+        let places = std::collections::HashMap::new();
         let card = JobCard { cargo: "hay_bales".into(), mass_kg: 9_000.0, pay: 12_340.4, city: "berlin".into(), company: "Posped".into() };
-        let t = CardText::of(3, Some(&card), true);
+        let t = CardText::of(3, Some(&card), true, &places);
         assert_eq!(t.pay, "\u{20ac}12,340");
         assert!(t.on && t.generation == 3);
-        assert_eq!(CardText::of(3, Some(&card), false).pay, "$12,340");
-        assert!(!CardText::of(4, None, true).on);
+        assert_eq!(CardText::of(3, Some(&card), false, &places).pay, "$12,340");
+        assert!(!CardText::of(4, None, true, &places).on);
+    }
+}
+
+/// City token -> the destination line's place, "San Diego (CA)": `city_name` of the city's def and `country_code` of
+/// its state's def (`/def/country.sii`). Destination format "<city> (<code>) <company>" set by the coordinator
+/// 2026-12-08 from the stock still; the RE question is in run/lanes/re-questions.md. Read once at start-up.
+fn city_places(vfs: &wts_formats::vfs::Vfs) -> std::collections::HashMap<String, String> {
+    let codes: std::collections::HashMap<String, String> = wts_formats::defs::units(vfs, "/def/country.sii")
+        .iter()
+        .filter_map(|u| Some((u.name.rsplit('.').next().unwrap_or("").to_string(), u.get("country_code")?.trim().trim_matches('"').to_string())))
+        .collect();
+    wts_formats::defs::definitions(vfs, "/def", "city")
+        .into_iter()
+        .filter_map(|(token, u)| {
+            let name = u.get("city_name")?.trim().trim_matches('"').to_string();
+            let code = u.get("country").and_then(|c| codes.get(c.trim())).filter(|c| !c.is_empty());
+            Some((token, match code { Some(c) => format!("{name} ({c})"), None => name }))
+        })
+        .collect()
+}
+
+/// The card's destination line: the place from [`city_places`] (the token tidied when the city has no def), then the company.
+fn dest_line(places: &std::collections::HashMap<String, String>, city: &str, company: &str) -> String {
+    let place = places.get(city).cloned().unwrap_or_else(|| super::route::cargo_name(city));
+    if company.is_empty() { place } else { format!("{place} {company}") }
+}
+
+#[cfg(test)]
+mod dest_tests {
+    #[test]
+    fn destination_is_city_code_then_company() {
+        let places = std::collections::HashMap::from([("san_diego".to_string(), "San Diego (CA)".to_string())]);
+        assert_eq!(super::dest_line(&places, "san_diego", "GPW"), "San Diego (CA) GPW");
+        assert_eq!(super::dest_line(&places, "san_diego", ""), "San Diego (CA)");
     }
 }
