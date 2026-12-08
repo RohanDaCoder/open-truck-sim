@@ -714,6 +714,19 @@ mod tests {
         assert_eq!(field(&take.trailer[0], "trailer_definition"), field(&stock_trailer, "trailer_definition"));
         assert_eq!(ours_parts(qt), parts(&stock_truck), "truck parts");
         assert_eq!(ours_parts(&take.trailer), parts(&stock_trailer), "trailer parts");
+        // 11.3 A: the company-truck paint (11.1, h = take_seed of the four strings).
+        let ours_paint = qt.iter().find(|u| u.kind == "vehicle_paint_job_accessory").unwrap();
+        let stock_paint = stock_truck.get("accessories").unwrap().iter().map(|a| unit(a)).find(|u| u.kind == "vehicle_paint_job_accessory").unwrap();
+        for k in ["base_color", "base_color_locked", "flake_color", "flip_color"] {
+            println!("paint {k}: ours {:?} stock {:?}", ours_paint.get(k), stock_paint.get(k));
+        }
+        let rgb = |u: &TextUnit| -> Vec<f32> {
+            field(u, "base_color").unwrap().trim_matches(|c| c == '(' || c == ')').split(',').map(|s| {
+                let s = s.trim();
+                s.strip_prefix('&').map_or_else(|| s.parse().unwrap(), |h| f32::from_bits(u32::from_str_radix(h, 16).unwrap()))
+            }).collect()
+        };
+        assert_eq!(rgb(ours_paint), rgb(&stock_paint), "11.3 A paint");
     }
 
     fn copy_dir(a: &std::path::Path, b: &std::path::Path) {
