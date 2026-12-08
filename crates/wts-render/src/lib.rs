@@ -69,7 +69,7 @@ use crate::ctx::{Buf, Ctx, Img, Wants};
 use crate::gpu_types::{Frame, MAX_CHUNKS, NO_TEXTURE, split};
 use crate::scene::Flat;
 use crate::shared::{Incoming, MatEntry, MeshEntry, Outgoing};
-pub use crate::shared::{BendCurve, BentDraw, Garbage, MeshData, SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture, TextureStats};
+pub use crate::shared::{BendCurve, BentDraw, Garbage, MeshData, SharedChunk, SharedMaterial, SharedMesh, SharedShading, SharedTexture, TEX_READY_CAP, TextureSource, TextureStats};
 pub use crate::gpu_types::MAX_MIRRORS;
 pub use crate::mirrors::{MirrorStats, MirrorView};
 pub use crate::occlusion::{HiddenReport, Tally};
@@ -300,6 +300,11 @@ struct TexEntry {
     seq: u64,
     /// A replacement image with another first mip, being uploaded: image, first level, bytes.
     pending: Option<(Img, u32, u64)>,
+    /// For a texture the [`shared::TextureSource`] can load again: the same texture without its
+    /// pixels. After each upload `tex` becomes this, so the CPU holds no copy of resident mips.
+    shell: Option<Arc<CookedTexture>>,
+    /// A load from the source is under way; its mips go up from this first level.
+    want: Option<u32>,
 }
 
 struct Chunk {
@@ -438,6 +443,9 @@ pub struct Renderer {
     /// Mip levels dropped everywhere to stay inside the texture budget.
     tex_bias: u32,
     tex_restreams: u64,
+    /// Where dropped texture pixels are read again, and its finished loads.
+    tex_source: Option<Arc<dyn shared::TextureSource>>,
+    tex_ready: Vec<(u64, Arc<CookedTexture>)>,
 
     meshes: Vec<Option<MeshEntry>>,
     mesh_free: Vec<u32>,
@@ -798,6 +806,8 @@ impl Renderer {
             tex_swaps: Vec::with_capacity(256),
             tex_bias: 0,
             tex_restreams: 0,
+            tex_source: None,
+            tex_ready: Vec::with_capacity(shared::TEX_READY_CAP),
             meshes: Vec::with_capacity(1 << 16),
             mesh_free: Vec::with_capacity(1 << 16),
             mesh_ids: HashMap::with_capacity(1 << 16),
@@ -1398,7 +1408,9 @@ impl Renderer {
         self.tex_write_descriptor(slot, img.view);
         let full: u64 = t.mips.iter().map(|m| m.len() as u64).sum();
         let bytes = shared::mip_bytes(t, first);
-        self.tex[slot as usize] = Some(TexEntry { img, refs: 1, bytes, tex: t.clone(), key, full, base: first, max_base, pinned: base.is_none(), dist: f32::INFINITY, seq: self.next_seq, pending: None });
+        // Streamed textures the source can read again drop their pixels once uploaded (pinned whole-scene ones are keyed by address).
+        let shell = (base.is_some() && self.tex_source.as_ref().is_some_and(|s| s.has(key))).then(|| shared::shell_of(t));
+        self.tex[slot as usize] = Some(TexEntry { img, refs: 1, bytes, tex: t.clone(), key, full, base: first, max_base, pinned: base.is_none(), dist: f32::INFINITY, seq: self.next_seq, pending: None, shell, want: None });
         self.tex_ids.insert(key, slot);
         self.tex_bytes += bytes;
         let image = self.tex[slot as usize].as_ref().unwrap().img.image;
@@ -2054,7 +2066,23 @@ impl Renderer {
                         }
                     }
                 }
-                JobKind::Tex { slot, swap: true, .. } => self.tex_swaps.push(slot),
+                JobKind::Tex { slot, swap, tex, .. } => {
+                    if swap {
+                        self.tex_swaps.push(slot);
+                    }
+                    // Copied into the staging buffer: a texture the source can load again keeps no pixels.
+                    if let Some(e) = self.tex[slot as usize].as_mut()
+                        && let Some(shell) = &e.shell
+                    {
+                        let old = std::mem::replace(&mut e.tex, shell.clone());
+                        if self.config.defer_drops {
+                            self.garbage.push(Garbage::Texture(old));
+                        }
+                    }
+                    if self.config.defer_drops {
+                        self.garbage.push(Garbage::Texture(tex));
+                    }
+                }
                 _ => {}
             }
         }
