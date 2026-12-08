@@ -72,6 +72,7 @@ mod pick;
 mod save;
 mod shot;
 mod sign_route;
+mod cost_hook;
 mod spikes;
 #[cfg(feature = "telemetry")]
 mod telemetry;
@@ -1077,6 +1078,7 @@ fn main() -> Result<()> {
         #[cfg(feature = "telemetry")]
         "telemetry" => telemetry::run(&c, args),
         "gpu-report" => gputimes::report(args),
+        "cost-diff" => cost_hook::cost_diff(args),
         "px" => compare::px(&args),
         "regions" => compare::regions(&args),
         "parity" => parity::parity(&c, args),
