@@ -275,7 +275,8 @@ fn delivered_quick_job_hands_the_trailer_over_and_clears_the_job() {
     assert_eq!(g.get(pv, "stored_trailer_placements").unwrap(), &Value::PlaceArr(vec![]));
     assert_eq!(g.get(pv, "stored_trailer_attached").unwrap(), &Value::Bool(0));
     assert_eq!(g.get(co, "delivered_trailer").unwrap(), &Value::Id(trl));
-    assert_eq!(g.get(co, "delivered_pos").unwrap(), &Value::PlaceArr(vec![]));
+    // The dropped trailer's pose (save-delivery.md 12.1: 1 entry in the save right after a delivery).
+    assert_eq!(g.get(co, "delivered_pos").unwrap(), &Value::PlaceArr(vec![one(6.0)]));
     assert_eq!(g.get(econ, "visited_cities").unwrap(), &Value::TokenArr(vec![tok("sacramento"), tok("bakersfield")]));
     assert_eq!(g.get(econ, "visited_cities_count").unwrap(), &Value::U32(2));
     assert_eq!(g.get(econ, "stored_camera_mode").unwrap(), &Value::U32(2));

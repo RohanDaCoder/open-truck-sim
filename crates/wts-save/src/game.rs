@@ -994,10 +994,34 @@ impl GameSave {
         let special = self.has(job, "special") && self.text(job, "special").map(|t| !t.is_empty() && t != "null").unwrap_or(false);
 
         if !trailer_coupled && !special {
+            // Where the dropped chain stands, lead first (save-delivery.md 1.3 step 1, 12.1): the save
+            // written right after the delivery holds these as the target's `delivered_pos`.
+            let dropped: Vec<Value> = match self.poses()? {
+                Some(Poses::Stored(pv)) if self.has(pv, "stored_trailer_placements") => match self.get(pv, "stored_trailer_placements")? {
+                    Value::PlaceArr(a) => vec![Value::PlaceArr(a.clone())],
+                    _ => vec![],
+                },
+                Some(Poses::Player(p)) if self.has(p, "trailer_placement") => {
+                    let mut a = match self.get(p, "trailer_placement")? {
+                        Value::Place(x) => vec![x.clone()],
+                        _ => vec![],
+                    };
+                    if self.has(p, "slave_trailer_placements") {
+                        if let Value::PlaceArr(s) = self.get(p, "slave_trailer_placements")? {
+                            a.extend(s.iter().cloned());
+                        }
+                    }
+                    vec![Value::PlaceArr(a)]
+                }
+                _ => vec![],
+            };
             if let (Some(t), Some(c)) = (&trailer, target.as_ref().and_then(|c| self.block_of(c).ok())) {
                 self.set_if(c, "delivered_trailer", Value::Id(t.clone()))?;
                 if self.has(c, "delivered_pos") {
-                    self.clear_array(c, "delivered_pos")?;
+                    match dropped.into_iter().next() {
+                        Some(v) => self.set(c, "delivered_pos", v)?,
+                        _ => self.clear_array(c, "delivered_pos")?,
+                    }
                 }
             }
             if let Some(city) = target.as_ref().and_then(|c| c.to_string().rsplit('.').next().map(str::to_string)) {
