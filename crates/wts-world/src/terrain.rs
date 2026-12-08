@@ -384,10 +384,24 @@ fn noise_table() -> Box<[f32]> {
     t
 }
 
-/// Terrain item flag bit 18 (wiki "smooth detail vegetation"): the item's quads use per-corner
-/// mode ([`QuadWord::takes_b`]). Prefab ground always does. Roads test the same bit on the
-/// road item flags [code]; the wiki names that bit "invert railing", so road use is still open.
+/// Terrain item flag bit 18: the item's quads use per-corner mode ([`QuadWord::takes_b`]). Prefab
+/// ground always does; roads use [`ROAD_PER_CORNER_MODE`] (road item bit 18 is the left railing invert).
 pub const PER_CORNER_MODE: u32 = 1 << 18;
+
+/// Road `road_flags` (the second flags word) bit 17, wiki "smooth detail vegetation": the road's side
+/// quads use per-corner mode (spec format-unknowns A.1).
+pub const ROAD_PER_CORNER_MODE: u32 = 1 << 17;
+
+/// Row step of a terrain item's quad grid from item flag bits 4-5: 4, 16, 12, 2 m for codes 0-3 (spec
+/// format-unknowns A.9). Adaptive mode (bit 19) is not decoded: `None`.
+pub fn terrain_row_step(flags: u32) -> Option<f64> {
+    (flags & 1 << 19 == 0).then(|| [4.0, 16.0, 12.0, 2.0][((flags >> 4) & 3) as usize])
+}
+
+/// Quad rows along a terrain item: ceil(length / step) (spec format-unknowns A.9), at least 1.
+pub fn terrain_rows(flags: u32, length: f64) -> Option<usize> {
+    terrain_row_step(flags).map(|s| ((length / s).ceil() as usize).max(1))
+}
 
 /// Material keys for every value [`vertex_key`] can give: `mats` once per
 /// colour of the grid, each with a `#rrggbb` suffix when the colour is not
@@ -501,6 +515,16 @@ mod tests {
         // The same cell stored the other way round still faces up.
         let flipped = [dart[1], dart[0], dart[3], dart[2]];
         assert_eq!(cover(flipped), (0.25, true));
+    }
+
+    #[test]
+    fn terrain_rows_follow_the_step_bits() {
+        assert_eq!(terrain_rows(0, 40.0), Some(10));
+        assert_eq!(terrain_rows(1 << 4, 40.0), Some(3));
+        assert_eq!(terrain_rows(2 << 4, 24.0), Some(2));
+        assert_eq!(terrain_rows(3 << 4, 5.0), Some(3));
+        assert_eq!(terrain_rows(0, 0.0), Some(1));
+        assert_eq!(terrain_rows(1 << 19, 40.0), None);
     }
 
     #[test]
