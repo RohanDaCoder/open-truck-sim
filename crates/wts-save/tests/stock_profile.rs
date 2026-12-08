@@ -109,3 +109,39 @@ fn profit_entry_goes_to_the_hq_garage_and_driver() {
     }
     assert_eq!(grown, 2);
 }
+
+/// Cancel on stock saves (save-delivery.md 7): refused on the first job; otherwise the HQ garage's
+/// profit log gets one entry of -fine and the money drops by the fine.
+#[test]
+fn cancel_on_stock_saves() {
+    for var in ["OTS_TEST_PROFILE", "OTS_TEST_PROFILE_P1"] {
+        let Ok(dir) = std::env::var(var) else { continue };
+        let p = Profile::open(std::path::Path::new(&dir)).unwrap();
+        for s in p.saves() {
+            let Ok(mut g) = p.load_game(&s.slot) else { continue };
+            let Some(job) = g.summary().unwrap().job else { continue };
+            let _ = job;
+            let player = g.first("player").unwrap();
+            let first = g.int(player, "flags").unwrap() & 8 == 0;
+            let money = g.summary().unwrap().money;
+            let hq = g.text(player, "hq_city").unwrap();
+            let garage = g.all("garage").into_iter().find(|&b| matches!(&g.doc.blocks[b], Block::Unit(u) if u.id.to_string() == format!("garage.{hq}"))).unwrap();
+            let log = g.block_of(&g.id(garage, "profit_log").unwrap().unwrap()).unwrap();
+            let n = g.ids(log, "stats_data").unwrap().len();
+            let done = g.cancel_job(12000, false).unwrap();
+            assert_eq!(done, !first, "{var} {}", s.slot);
+            if first {
+                continue;
+            }
+            assert_eq!(g.summary().unwrap().money, money - 12000);
+            assert!(g.summary().unwrap().job.is_none());
+            let log = g.block_of(&g.id(g.all("garage").into_iter().find(|&b| matches!(&g.doc.blocks[b], Block::Unit(u) if u.id.to_string() == format!("garage.{hq}"))).unwrap(), "profit_log").unwrap().unwrap()).unwrap();
+            let ids = g.ids(log, "stats_data").unwrap();
+            assert!(ids.len() <= n + 1 && !ids.is_empty());
+            let last = g.block_of(ids.last().unwrap()).unwrap();
+            assert_eq!(g.int(last, "revenue").unwrap(), -12000, "{var} {}", s.slot);
+            assert_eq!(g.int(last, "cargo_count").unwrap(), 0);
+            println!("{var} {}: cancelled, garage log {n} -> {}", s.slot, ids.len());
+        }
+    }
+}

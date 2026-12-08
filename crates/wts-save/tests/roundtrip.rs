@@ -367,3 +367,59 @@ fn delivered_job_with_the_trailer_coupled_empties_the_trailer() {
     assert!(g.block_of(&chassis).is_ok());
     assert!(g.first("player_job").is_err());
 }
+
+#[test]
+fn cancelled_job_pays_the_fine_and_clears_the_job_without_a_handover() {
+    let s = |id: u32, name: &str, fields: Vec<Field>| Block::Struct(Struct { id, name: name.into(), fields });
+    let u = |sid: u32, id: Id, values: Vec<Value>| Block::Unit(Unit { struct_id: sid, id, values });
+    let (pv, job, trl) = (Id::Nameless(0x10), Id::Nameless(0x13), Id::Nameless(0x14));
+    let target = named("company.volatile.re_train.bakersfield");
+    let one = |x: f64| bsii::encode_placement([x, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]);
+    let doc = |flags: u32| Document {
+        version: 3,
+        blocks: vec![
+            s(1, "economy", vec![f(0x04, "visited_cities"), f(0x27, "visited_cities_count"), f(0x27, "cancelled_job_count"), f(0x27, "game_time")]),
+            s(2, "player", vec![f(0x3b, "assigned_vehicles"), f(0x3b, "current_job"), f(0x27, "flags")]),
+            s(3, "player_vehicles", vec![f(0x3b, "trailer"), f(0x1a, "stored_trailer_placements"), f(0x35, "stored_trailer_attached")]),
+            s(4, "bank", vec![f(0x31, "money_account"), f(0x35, "overdraft"), f(0x27, "overdraft_timer")]),
+            s(6, "player_job", vec![f(0x3b, "company_trailer"), f(0x3d, "target_company"), f(0x05, "job_distance")]),
+            s(7, "trailer", vec![f(0x03, "trailer_definition")]),
+            s(8, "company", vec![f(0x3b, "delivered_trailer"), f(0x1a, "delivered_pos")]),
+            u(1, Id::Nameless(1), vec![Value::TokenArr(vec![tok("sacramento")]), Value::U32(1), Value::U32(0), Value::U32(3000)]),
+            u(2, Id::Nameless(2), vec![Value::Id(pv.clone()), Value::Id(job.clone()), Value::U32(flags)]),
+            u(3, pv.clone(), vec![Value::Id(trl.clone()), Value::PlaceArr(vec![one(6.0)]), Value::Bool(1)]),
+            u(4, Id::Nameless(4), vec![Value::I64(5000), Value::Bool(0), Value::U32(77)]),
+            u(6, job.clone(), vec![Value::Id(trl.clone()), Value::Id(target.clone()), Value::F32(212.7f32.to_bits())]),
+            u(7, trl.clone(), vec![Value::Token(tok("bottomdumper"))]),
+            u(8, target.clone(), vec![Value::Id(Id::Named(vec![])), Value::PlaceArr(vec![one(7.0)])]),
+        ],
+        trailer: vec![],
+    };
+    // The first job (flags bit 3 clear) cannot be cancelled: nothing changes.
+    let mut first = GameSave::new(doc(0));
+    let before = first.doc.to_bytes();
+    assert!(!first.cancel_job(12000, false).unwrap());
+    assert_eq!(first.doc.to_bytes(), before);
+
+    let mut g = GameSave::new(doc(8));
+    assert!(g.cancel_job(12000, false).unwrap());
+    let (econ, player, pv, co, bank) = (g.first("economy").unwrap(), g.first("player").unwrap(), g.first("player_vehicles").unwrap(), g.first("company").unwrap(), g.first("bank").unwrap());
+    let null = Value::Id(Id::Named(vec![]));
+    assert_eq!(g.get(bank, "money_account").unwrap(), &Value::I64(-7000));
+    assert_eq!(g.get(bank, "overdraft").unwrap(), &Value::Bool(1));
+    assert_eq!(g.get(bank, "overdraft_timer").unwrap(), &Value::U32(0));
+    assert_eq!(g.get(econ, "cancelled_job_count").unwrap(), &Value::U32(1));
+    assert_eq!(g.get(player, "current_job").unwrap(), &null);
+    assert_eq!(g.get(player, "flags").unwrap(), &Value::U32(8));
+    assert_eq!(g.get(pv, "trailer").unwrap(), &null);
+    assert_eq!(g.get(pv, "stored_trailer_attached").unwrap(), &Value::Bool(0));
+    // No handover, no visited city: the target company and the city list are untouched.
+    assert_eq!(g.get(co, "delivered_trailer").unwrap(), &null);
+    assert_eq!(g.get(co, "delivered_pos").unwrap(), &Value::PlaceArr(vec![one(7.0)]));
+    assert_eq!(g.get(econ, "visited_cities_count").unwrap(), &Value::U32(1));
+    assert!(g.first("player_job").is_err());
+    assert!(g.first("trailer").is_ok());
+    assert_eq!(Document::parse(&g.doc.to_bytes()).unwrap().to_bytes(), g.doc.to_bytes());
+    // A second fine while already below 0 keeps the overdraft state as it is.
+    assert!(!g.cancel_job(12000, false).unwrap());
+}
