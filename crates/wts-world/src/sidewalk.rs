@@ -61,7 +61,7 @@ use wts_formats::model::Model;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 
-use crate::build::{COPY_LENGTH, Built, Instance, ModelWant, Region, Section, Side, basis, bend_template, dpos, dquat, ground_uv, terrain_mat, terrain_profile};
+use crate::build::{Body, COPY_LENGTH, Built, Instance, ModelWant, Region, Section, Side, basis, bend_template, dpos, dquat, ground_uv, terrain_mat, terrain_profile};
 use crate::map::Loaded;
 
 /// A moved terrain vertex further than this from where the strip would put it is
@@ -700,7 +700,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
                 parts: Vec::new(),
                 tints: Vec::new(),
                 hide,
-                free: false,
+                body: Body::Static,
                 instance: Instance { position: pos.to_array(), basis: basis(q.as_quat(), Vec3::ONE) },
             });
             out.corners += 1;

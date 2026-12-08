@@ -18,7 +18,7 @@ use wts_formats::map::kdop::node_position;
 use wts_formats::map::{ItemData, Node};
 
 use crate::bent::CurveRec;
-use crate::build::{Instance, ModelWant, Region, basis};
+use crate::build::{Body, Instance, ModelWant, Region, basis};
 use crate::map::Loaded;
 
 /// PLACEHOLDER (open question): the first post stands at this fraction of `distance` from the item's start. 0 puts one
@@ -53,10 +53,9 @@ pub(crate) fn collect(vfs: &wts_formats::vfs::Vfs, defs: &WorldDefs, map: &Loade
                 let Some(unit) = defs.signs.get(&m.model.to_string()) else { continue };
                 let Some(pmd) = unit.get("model_desc") else { continue };
                 let look = unit.get("look_name").map_or(0, wts_formats::token);
-                // Post units set `dynamic: true` and a `mass`: a free body the truck knocks aside (spec world-content-2
-                // sections 9, 12.2 and 22.3), not a fixed solid.
-                let free = unit.get("dynamic").is_some_and(|v| v == "true") && unit.get("mass").is_some();
-                lay(a, b, f64::from(r.length), spacing, sign * (edge + m.offset.to_f64()), pmd, look, free, area, wants);
+                // Road-side models of a road look are drawn parts of the road item: no body at all, whatever the
+                // unit's `dynamic` says (spec world-content-2 22.4 item 1.4).
+                lay(a, b, f64::from(r.length), spacing, sign * (edge + m.offset.to_f64()), pmd, look, area, wants);
             }
         }
     }
@@ -65,7 +64,7 @@ pub(crate) fn collect(vfs: &wts_formats::vfs::Vfs, defs: &WorldDefs, map: &Loade
 
 /// Posts along one item at lateral distance `lateral` (right positive).
 #[allow(clippy::too_many_arguments)]
-fn lay(a: &Node, b: &Node, length: f64, spacing: f64, lateral: f64, pmd: &str, look: u64, free: bool, area: &Region, wants: &mut Vec<ModelWant>) {
+fn lay(a: &Node, b: &Node, length: f64, spacing: f64, lateral: f64, pmd: &str, look: u64, area: &Region, wants: &mut Vec<ModelWant>) {
     let curve = CurveRec::from_nodes(a, b).with_node_roll(a, b);
     // Arc length by 1 m chords, so a post at `s` meters is at the curve parameter that has covered `s`.
     let steps = (length.ceil() as usize).clamp(2, 20000);
@@ -95,6 +94,6 @@ fn lay(a: &Node, b: &Node, length: f64, spacing: f64, lateral: f64, pmd: &str, l
         }
         // PLACEHOLDER (open question): the post's yaw is along the road.
         let rot = DQuat::from_rotation_y(fwd.x.atan2(fwd.z));
-        wants.push(ModelWant { pmd: pmd.to_string(), look, variant: 0, parts: Vec::new(), tints: Vec::new(), hide: Vec::new(), free, instance: Instance { position: pos.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) } });
+        wants.push(ModelWant { pmd: pmd.to_string(), look, variant: 0, parts: Vec::new(), tints: Vec::new(), hide: Vec::new(), body: Body::None, instance: Instance { position: pos.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) } });
     }
 }
