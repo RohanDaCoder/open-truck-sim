@@ -1186,7 +1186,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     };
                     let s = Vec3::new(m.scale.x, m.scale.y, m.scale.z);
                     let s = if s.length_squared() < 1e-6 { Vec3::ONE } else { s };
-                    let parts: Vec<u64> = m.additional_parts.iter().map(|t| t.0).collect();
+                    let parts = wts_formats::optional_parts(&m.additional_parts.iter().map(|t| t.0).collect::<Vec<u64>>(), item.header.flags & wts_formats::MODEL_REDUCE_PARTS != 0);
                     let inst = basis(dquat(node.rotation).as_quat(), s);
                     // Parts named `terrain_*` are ground in the item's terrain material (standin.rs).
                     let mut hide = Vec::new();
@@ -1311,7 +1311,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 Some(DataPayload::Prefab(d)) => Some(&**d),
                 _ => None,
             };
-            let hide = match crate::standin::prefab_ground(vfs, defs, &crate::standin::Placed { prefab: p, data, desc, pmd, look: *look, at, rot }) {
+            let hide = match crate::standin::prefab_ground(vfs, defs, &crate::standin::Placed { prefab: p, data, desc, pmd, look: *look, at, rot, flags: *flags }) {
                 Some((built, hide)) => {
                     stand_in_builds.push(built);
                     hide
@@ -1322,7 +1322,7 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 pmd: pmd.clone(),
                 look: *look,
                 variant: p.head.variant.0,
-                parts: p.head.additional_parts.iter().map(|t| t.0).collect(),
+                parts: wts_formats::optional_parts(&p.head.additional_parts.iter().map(|t| t.0).collect::<Vec<u64>>(), *flags & wts_formats::PREFAB_REDUCE_PARTS != 0),
                 tints: Vec::new(),
                 hide,
                 body: Body::Static,

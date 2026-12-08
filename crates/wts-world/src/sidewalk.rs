@@ -519,6 +519,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
         def: &'a wts_formats::sii::Unit,
         pmd: String,
         ppd: String,
+        flags: u32,
     }
     let mut want = Vec::new();
     for item in &map.items {
@@ -533,7 +534,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
         }
         let Some(u) = defs.prefabs.get(&p.head.model.to_string()) else { continue };
         let (Some(pmd), Some(ppd)) = (u.get("model_desc"), u.get("prefab_desc")) else { continue };
-        want.push(Want { p, node, data, def: u, pmd: pmd.to_string(), ppd: ppd.to_string() });
+        want.push(Want { p, node, data, def: u, pmd: pmd.to_string(), ppd: ppd.to_string(), flags: item.header.flags });
     }
     // Descriptors and models: the prefabs' and their corners'.
     let mut ppds: HashSet<String> = want.iter().map(|w| w.ppd.clone()).collect();
@@ -571,7 +572,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
         let ppd_yaw = f64::from((-dir.x).atan2(-dir.z));
         let rot = dquat(w.node.rotation) * DQuat::from_rotation_y(-ppd_yaw);
         let at = dpos(w.node) - rot * Vec3::from(origin.position).as_dvec3();
-        let parts: Vec<u64> = w.p.head.additional_parts.iter().map(|t| t.0).collect();
+        let parts = wts_formats::optional_parts(&w.p.head.additional_parts.iter().map(|t| t.0).collect::<Vec<u64>>(), w.flags & wts_formats::PREFAB_REDUCE_PARTS != 0);
         let arms = arms(desc, models.get(&w.pmd).and_then(Option::as_ref), w.p.head.variant.0, &parts);
         // The item's per-node lists (corners, node terrain, quads, profiles) are in the
         // descriptor's node order, and moved vertices are relative to the item's first node
