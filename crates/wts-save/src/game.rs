@@ -74,6 +74,38 @@ pub struct Garage {
     pub drivers: usize,
 }
 
+/// What a save writes into `profile.sii` (spec `save-format.md` 9.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProfileMirror {
+    pub experience: u64,
+    /// Sum of `total_distances_by_mode[]`, km.
+    pub distance: u64,
+    pub game_time: u32,
+    /// `economy.relations[]`, the profile's `cached_stats[]`.
+    pub relations: Vec<u8>,
+    /// `delivery_log.cached_jobs_count`.
+    pub deliveries: u32,
+    /// Entries of `player.trucks[]`.
+    pub trucks: u32,
+    /// Owned garages that are not large, and owned large garages.
+    pub garages_small: u32,
+    pub garages_large: u32,
+    /// Sums of `total_game_times_by_mode[]` and `total_real_times_by_mode[]`.
+    pub game_minutes: u64,
+    pub real_minutes: u64,
+    /// The own truck's model token (`volvo.vnl`), empty without one.
+    pub truck_model: String,
+    /// `<model>:<count>` of the owned trucks, joined by `,`.
+    pub models_owned: String,
+    /// Entries of `player.trailers[]`.
+    pub trailers: u32,
+}
+
+/// `volvo.vnl` from `/def/vehicle/truck/volvo.vnl/data.sii`.
+fn model_of(path: &str) -> String {
+    path.trim_start_matches("/def/vehicle/truck/").trim_end_matches("/data.sii").to_string()
+}
+
 /// The parts of a save `ots` starts from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Summary {
@@ -88,6 +120,48 @@ pub struct Summary {
     pub job: Option<JobInfo>,
     pub hq_city: String,
     pub garages_owned: Vec<Garage>,
+}
+
+/// Driving since a save was written, for [`GameSave::add_driven`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Driven {
+    /// Game km the truck drove.
+    pub distance_km: f64,
+    /// Game minutes passed.
+    pub game_min: u32,
+    /// Real minutes played.
+    pub real_min: u32,
+    /// XP per free-roam km (`exp_free_roam`, `def/economy_data.sii`).
+    pub exp_free_roam: f32,
+    /// Free-roam km that trigger a report (`free_roam_report_limit`, `def/economy_data.sii`).
+    pub free_roam_limit: u32,
+}
+
+impl Driven {
+    /// The stock values of `def/economy_data.sii` (economy.md 2: 0.4969 XP per km, 161 km).
+    pub const EXP_FREE_ROAM: f32 = 0.4969;
+    pub const FREE_ROAM_LIMIT: u32 = 161;
+}
+
+/// What [`GameSave::add_driven`] changed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrivenResult {
+    /// Whole km the truck's odometer counted (the km the career counters got).
+    pub km: u32,
+    /// XP paid by free-roam reports.
+    pub free_roam_xp: u64,
+}
+
+/// `v` in the integer type of `like_this`; `None` for a non-integer field or a value it cannot hold.
+fn like(like_this: &Value, v: i64) -> Option<Value> {
+    Some(match like_this {
+        Value::U32(_) => Value::U32(u32::try_from(v).ok()?),
+        Value::I32(_) => Value::I32(i32::try_from(v).ok()?),
+        Value::U64(_) => Value::U64(u64::try_from(v).ok()?),
+        Value::I64(_) => Value::I64(v),
+        Value::U16(_) => Value::U16(u16::try_from(v).ok()?),
+        _ => return None,
+    })
 }
 
 /// A game save: the lossless document plus an index from unit id to block.
@@ -394,10 +468,392 @@ impl GameSave {
         self.set(econ, "game_time", Value::U32(minutes))
     }
 
+    /// What a save writes into `profile.sii` (spec `save-format.md` 9.2). Needs the units a career has from
+    /// its first load; a missing one is an error, not a guess.
+    pub fn profile_mirror(&self) -> Result<ProfileMirror, Error> {
+        let econ = self.first("economy")?;
+        let player = self.first("player")?;
+        let sum = |f: &'static str| -> Result<i64, Error> { Ok(self.ints(econ, f)?.iter().sum()) };
+        let mut mirror = ProfileMirror {
+            experience: self.int(econ, "experience_points")?.max(0) as u64,
+            distance: sum("total_distances_by_mode")?.max(0) as u64,
+            game_time: self.int(econ, "game_time")?.max(0) as u32,
+            relations: self.ints(econ, "relations")?.iter().map(|&v| v.clamp(0, 255) as u8).collect(),
+            deliveries: self.int(self.first("delivery_log")?, "cached_jobs_count")?.max(0) as u32,
+            trucks: self.ids(player, "trucks")?.iter().filter(|i| !i.is_null()).count() as u32,
+            garages_small: 0,
+            garages_large: 0,
+            game_minutes: sum("total_game_times_by_mode")?.max(0) as u64,
+            real_minutes: sum("total_real_times_by_mode")?.max(0) as u64,
+            truck_model: String::new(),
+            models_owned: String::new(),
+            trailers: self.ids(player, "trailers")?.iter().filter(|i| !i.is_null()).count() as u32,
+        };
+        for g in self.all("garage") {
+            let status = self.int(g, "status")?;
+            if status & 2 == 0 {
+                continue;
+            }
+            // Owned: large only when flag 1 is set and flag 4 (tiny) is not.
+            if status & 1 != 0 && status & 4 == 0 {
+                mirror.garages_large += 1;
+            } else {
+                mirror.garages_small += 1;
+            }
+        }
+        // The own truck of the truck mode: `my_vehicles[0].vehicle`.
+        if let Some(first) = self.ids(player, "my_vehicles")?.first().filter(|i| !i.is_null()) {
+            let pv = self.block_of(first)?;
+            if let Some(v) = self.id(pv, "vehicle")? {
+                if let Some(path) = self.truck_def(self.block_of(&v)?)? {
+                    mirror.truck_model = model_of(&path);
+                }
+            }
+        }
+        let mut owned: Vec<(String, u32)> = Vec::new();
+        for t in self.ids(player, "trucks")?.iter().filter(|i| !i.is_null()) {
+            let Ok(b) = self.block_of(t) else { continue };
+            let vehicle = self.id(b, "vehicle").ok().flatten();
+            let Some(path) = vehicle.and_then(|v| self.block_of(&v).ok()).and_then(|v| self.truck_def(v).ok().flatten()) else { continue };
+            let model = model_of(&path);
+            match owned.iter_mut().find(|(m, _)| *m == model) {
+                Some((_, n)) => *n += 1,
+                None => owned.push((model, 1)),
+            }
+        }
+        mirror.models_owned = owned.iter().map(|(m, n)| format!("{m}:{n}")).collect::<Vec<_>>().join(",");
+        Ok(mirror)
+    }
+
+    /// The integers of an array field (any width).
+    fn ints(&self, block: usize, field: &'static str) -> Result<Vec<i64>, Error> {
+        Ok(match self.get(block, field)? {
+            Value::I32Arr(a) => a.iter().map(|&x| x as i64).collect(),
+            Value::U32Arr(a) => a.iter().map(|&x| x as i64).collect(),
+            Value::U16Arr(a) => a.iter().map(|&x| x as i64).collect(),
+            Value::I64Arr(a) => a.clone(),
+            Value::U64Arr(a) => a.iter().map(|&x| x as i64).collect(),
+            Value::BoolArr(a) => a.iter().map(|&x| x as i64).collect(),
+            _ => return Err(Error::Type(String::new(), field)),
+        })
+    }
+
     /// `economy.game_time` alone, for when the full [`GameSave::summary`] is not needed.
     pub fn game_time(&self) -> Result<u32, Error> {
         let econ = self.first("economy")?;
         Ok(self.int(econ, "game_time")? as u32)
+    }
+
+    /// Adds driving done since this save was written (save-format.md 9.2): whole km to
+    /// `economy.total_distances_by_mode[0]` (truck mode) unless the job is an online one, and to
+    /// the current job's `job_distance`; game and real minutes to `total_game_times_by_mode[0]` and
+    /// `total_real_times_by_mode[0]`. A field the save does not have is left out. Free-roam km
+    /// (`player.free_roam_distance`, paid as XP at 161 km) are not added: that rule is not read yet.
+    pub fn add_driven(&mut self, d: Driven) -> Result<DrivenResult, Error> {
+        let econ = self.first("economy")?;
+        let player = self.first("player")?;
+        // The truck's odometers first: each km its odometer counts is one km for the career
+        // (save-delivery.md 8.1). A save without a truck odometer counts whole km of the distance.
+        let km = match self.driven_truck()? {
+            Some(t) => self.add_odometer(t, d.distance_km.max(0.0))?,
+            None => d.distance_km.max(0.0) as u32,
+        };
+        let job = match self.has(player, "current_job") {
+            true => self.id(player, "current_job")?.map(|j| self.block_of(&j)).transpose()?,
+            false => None,
+        };
+        let online = job.is_some_and(|j| self.has(j, "online_job_id") && self.int(j, "online_job_id").is_ok_and(|v| v != -1));
+        if !online && self.has(econ, "total_distances_by_mode") {
+            self.add_to_mode(econ, "total_distances_by_mode", km)?;
+        } else if !online && self.has(econ, "total_distance") {
+            // Older saves keep one legacy counter; the game moves it into
+            // `total_distances_by_mode[0]` when it loads them (save-format.md 9.2).
+            let v = self.int(econ, "total_distance")? + i64::from(km);
+            let nv = like(self.get(econ, "total_distance")?, v).ok_or(Error::Type("economy".into(), "total_distance"))?;
+            self.set(econ, "total_distance", nv)?;
+        }
+        self.add_to_mode(econ, "total_game_times_by_mode", d.game_min)?;
+        self.add_to_mode(econ, "total_real_times_by_mode", d.real_min)?;
+        let mut out = DrivenResult { km, free_roam_xp: 0 };
+        if let Some(j) = job.filter(|&j| self.has(j, "job_distance")) {
+            // A float in game-written saves (42.0 after 42 km); integer types are taken too.
+            let nv = match self.get(j, "job_distance")? {
+                Value::F32(b) => Some(Value::F32((f32::from_bits(*b) + km as f32).to_bits())),
+                other => like(other, self.int(j, "job_distance")? + i64::from(km)),
+            };
+            self.set(j, "job_distance", nv.ok_or(Error::Type("player_job".into(), "job_distance"))?)?;
+        } else if job.is_none() && !self.other_job(player)? && self.has(player, "free_roam_distance") {
+            out.free_roam_xp = self.add_free_roam(econ, player, km, &d)?;
+        }
+        Ok(out)
+    }
+
+    /// The unit of the truck the player drives: `player_vehicles.vehicle`, or `player.assigned_truck`
+    /// in saves that keep the pose on `player`.
+    fn driven_truck(&self) -> Result<Option<usize>, Error> {
+        let (b, f) = match self.poses()? {
+            Some(Poses::Stored(pv)) => (pv, "vehicle"),
+            Some(Poses::Player(p)) => (p, "assigned_truck"),
+            None => return Ok(None),
+        };
+        if !self.has(b, f) {
+            return Ok(None);
+        }
+        self.id(b, f)?.map(|v| self.block_of(&v)).transpose()
+    }
+
+    /// Adds `km` to a vehicle's odometers (save-delivery.md 8.1): `integrity_odometer` carries by
+    /// truncation; `odometer` carries 1 km each time its fraction is strictly above 1.0. Returns the
+    /// whole km `odometer` counted.
+    fn add_odometer(&mut self, v: usize, km: f64) -> Result<u32, Error> {
+        let flt = |s: &Self, f: &'static str| match s.get(v, f) {
+            Ok(Value::F32(b)) => Ok(f64::from(f32::from_bits(*b))),
+            Ok(_) => Err(Error::Type("vehicle".into(), f)),
+            Err(e) => Err(e),
+        };
+        let add_int = |s: &mut Self, f: &'static str, n: i64| -> Result<(), Error> {
+            let nv = like(s.get(v, f)?, s.int(v, f)? + n).ok_or(Error::Type("vehicle".into(), f))?;
+            s.set(v, f, nv)
+        };
+        if !(self.has(v, "odometer") && self.has(v, "odometer_float_part")) {
+            return Ok(km as u32);
+        }
+        if self.has(v, "integrity_odometer") && self.has(v, "integrity_odometer_float_part") {
+            let f = flt(self, "integrity_odometer_float_part")? + km;
+            add_int(self, "integrity_odometer", f.trunc() as i64)?;
+            self.set(v, "integrity_odometer_float_part", Value::F32((f.fract() as f32).to_bits()))?;
+        }
+        let mut f = flt(self, "odometer_float_part")? + km;
+        let carried = if f > 1.0 { f.ceil() - 1.0 } else { 0.0 };
+        f -= carried;
+        add_int(self, "odometer", carried as i64)?;
+        self.set(v, "odometer_float_part", Value::F32((f as f32).to_bits()))?;
+        Ok(carried as u32)
+    }
+
+    /// Whether the player has a bus or car job (`current_bus_job`, `current_car_job`).
+    fn other_job(&self, player: usize) -> Result<bool, Error> {
+        for f in ["current_bus_job", "current_car_job"] {
+            if self.has(player, f) && self.id(player, f)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Free-roam km, one at a time (save-delivery.md 8.2): at `free_roam_limit` the report pays
+    /// `trunc(distance * exp_free_roam)` XP (32-bit float) and the counter goes back to 0. Returns the
+    /// XP paid. Not written: the report's profit-log and `freerm` delivery-log entries.
+    fn add_free_roam(&mut self, econ: usize, player: usize, km: u32, d: &Driven) -> Result<u64, Error> {
+        let mut dist = self.int(player, "free_roam_distance")?.max(0);
+        let mut xp = 0u64;
+        for _ in 0..km {
+            dist += 1;
+            if d.free_roam_limit > 0 && dist >= i64::from(d.free_roam_limit) {
+                xp += ((dist as f32) * d.exp_free_roam) as u64;
+                dist = 0;
+            }
+        }
+        let nv = like(self.get(player, "free_roam_distance")?, dist).ok_or(Error::Type("player".into(), "free_roam_distance"))?;
+        self.set(player, "free_roam_distance", nv)?;
+        if xp > 0 && self.has(econ, "experience_points") {
+            let v = self.int(econ, "experience_points")?.saturating_add(xp as i64);
+            let nv = like(self.get(econ, "experience_points")?, v).ok_or(Error::Type("economy".into(), "experience_points"))?;
+            self.set(econ, "experience_points", nv)?;
+        }
+        Ok(xp)
+    }
+
+    /// Adds `n` to entry 0 (truck mode) of a `*_by_mode` array, grown to 3 entries as the game
+    /// does on load.
+    fn add_to_mode(&mut self, unit: usize, field: &'static str, n: u32) -> Result<(), Error> {
+        if !self.has(unit, field) {
+            return Ok(());
+        }
+        let bad = || Error::Type("economy".into(), field);
+        let v = match self.get(unit, field)?.clone() {
+            Value::U32Arr(mut a) => {
+                a.resize(a.len().max(3), 0);
+                a[0] = a[0].saturating_add(n);
+                Value::U32Arr(a)
+            }
+            Value::I32Arr(mut a) => {
+                a.resize(a.len().max(3), 0);
+                a[0] = a[0].saturating_add(n as i32);
+                Value::I32Arr(a)
+            }
+            Value::U64Arr(mut a) => {
+                a.resize(a.len().max(3), 0);
+                a[0] = a[0].saturating_add(u64::from(n));
+                Value::U64Arr(a)
+            }
+            Value::I64Arr(mut a) => {
+                a.resize(a.len().max(3), 0);
+                a[0] = a[0].saturating_add(i64::from(n));
+                Value::I64Arr(a)
+            }
+            _ => return Err(bad()),
+        };
+        self.set(unit, field, v)
+    }
+
+    /// Tears down a delivered truck job (save-delivery.md 1.3, save-format.md 8.3 step 3 and 9.4):
+    /// - trailer left uncoupled: it becomes the target company's `delivered_trailer` (with
+    ///   `delivered_pos` empty, as every measured save has it), the target city joins
+    ///   `economy.visited_cities`, and the player's record drops it;
+    /// - quick job (`company_truck`): `assigned_vehicles_mode` none, the record loses truck and
+    ///   trailer, the company truck unit and its accessories leave the save, and the stored cab and
+    ///   camera state is reset;
+    /// - `player.flags` bit 3 (first delivery done) set, bit 23 cleared; `current_job` null and the
+    ///   `player_job` unit removed.
+    ///
+    /// Not done here: pay, XP, the delivery log entry and its count, profit logs, cargo stats (they
+    /// need the economy's numbers), and taking the cargo off a trailer that stays coupled.
+    /// Returns false when the save has no current job.
+    pub fn finish_delivered_job(&mut self, trailer_coupled: bool) -> Result<bool, Error> {
+        let player = self.first("player")?;
+        let Some(job_id) = self.id(player, "current_job")? else { return Ok(false) };
+        let job = self.block_of(&job_id)?;
+        let opt_id = |s: &Self, f: &'static str| if s.has(job, f) { s.id(job, f) } else { Ok(None) };
+        let trailer = opt_id(self, "company_trailer")?;
+        let truck = opt_id(self, "company_truck")?;
+        let target = opt_id(self, "target_company")?;
+        // A special-transport job keeps its own branch (save-delivery.md 1.3 step 1): no handover.
+        let special = self.has(job, "special") && self.text(job, "special").map(|t| !t.is_empty() && t != "null").unwrap_or(false);
+        let null = || Value::Id(Id::Named(vec![]));
+        let poses = self.poses()?;
+
+        if !trailer_coupled && !special {
+            if let (Some(t), Some(c)) = (&trailer, target.as_ref().and_then(|c| self.block_of(c).ok())) {
+                self.set_if(c, "delivered_trailer", Value::Id(t.clone()))?;
+                if self.has(c, "delivered_pos") {
+                    self.clear_array(c, "delivered_pos")?;
+                }
+            }
+            if let Some(city) = target.as_ref().and_then(|c| c.to_string().rsplit('.').next().map(str::to_string)) {
+                self.add_visited_city(&city)?;
+            }
+        }
+        // The record drops the trailer when it stays behind, and both vehicles on a quick job.
+        if !trailer_coupled || truck.is_some() {
+            match poses {
+                Some(Poses::Stored(pv)) => {
+                    self.set_if(pv, "trailer", null())?;
+                    if self.has(pv, "stored_trailer_placements") {
+                        self.clear_array(pv, "stored_trailer_placements")?;
+                    }
+                    self.set_if(pv, "stored_trailer_attached", Value::Bool(0))?;
+                }
+                Some(Poses::Player(p)) => {
+                    self.set_if(p, "assigned_trailer", null())?;
+                    self.set_if(p, "assigned_trailer_connected", Value::Bool(0))?;
+                }
+                None => {}
+            }
+        }
+        if let Some(tr) = &truck {
+            match poses {
+                Some(Poses::Stored(pv)) => self.set_if(pv, "vehicle", null())?,
+                Some(Poses::Player(p)) => self.set_if(p, "assigned_truck", null())?,
+                None => {}
+            }
+            self.set_ordinal(player, "assigned_vehicles_mode", "none")?;
+            let econ = self.first("economy")?;
+            for (f, v) in [("stored_camera_mode", 2), ("stored_actor_state", 0), ("stored_high_beam_style", 0), ("stored_actor_wiper_mode", 0), ("stored_actor_retarder", 0), ("stored_display_mode_on_dashboard", 0), ("stored_display_mode_on_gps", 0), ("stored_dashboard_map_mode", 1)] {
+                if self.has(econ, f) {
+                    if let Some(nv) = like(self.get(econ, f)?, v) {
+                        self.set(econ, f, nv)?;
+                    }
+                }
+            }
+            if self.has(econ, "stored_actor_windows_state") {
+                let zero = match self.get(econ, "stored_actor_windows_state")? {
+                    Value::V2(_) => Some(Value::V2([0, 0])),
+                    Value::V3i(_) => Some(Value::V3i([0, 0, 0])),
+                    _ => None,
+                };
+                if let Some(z) = zero {
+                    self.set(econ, "stored_actor_windows_state", z)?;
+                }
+            }
+            let mut gone = vec![tr.clone()];
+            if let Ok(b) = self.block_of(tr) {
+                if self.has(b, "accessories") {
+                    gone.extend(self.ids(b, "accessories")?);
+                }
+            }
+            self.remove_units(&gone);
+        }
+        let player = self.first("player")?;
+        if self.has(player, "flags") {
+            let f = (self.int(player, "flags")? | 8) & !(1 << 23);
+            let nv = like(self.get(player, "flags")?, f).ok_or(Error::Type("player".into(), "flags"))?;
+            self.set(player, "flags", nv)?;
+        }
+        self.set(player, "current_job", null())?;
+        self.remove_units(&[job_id]);
+        Ok(true)
+    }
+
+    /// Empties an array field, keeping its type.
+    fn clear_array(&mut self, block: usize, field: &'static str) -> Result<(), Error> {
+        let empty = match self.get(block, field)? {
+            Value::PlaceArr(_) => Value::PlaceArr(vec![]),
+            Value::V3Arr(_) => Value::V3Arr(vec![]),
+            Value::V4Arr(_) => Value::V4Arr(vec![]),
+            Value::IdArr(_) => Value::IdArr(vec![]),
+            Value::F32Arr(_) => Value::F32Arr(vec![]),
+            _ => return Err(Error::Type(String::new(), field)),
+        };
+        self.set(block, field, empty)
+    }
+
+    /// Sets a field when the unit has it.
+    fn set_if(&mut self, block: usize, field: &'static str, v: Value) -> Result<(), Error> {
+        if self.has(block, field) { self.set(block, field, v) } else { Ok(()) }
+    }
+
+    /// Sets an ordinal field by its text (`none`, `truck`); left as is when the save has no such field
+    /// or no such text.
+    fn set_ordinal(&mut self, block: usize, field: &'static str, text: &str) -> Result<(), Error> {
+        if !self.has(block, field) {
+            return Ok(());
+        }
+        let Block::Unit(u) = &self.doc.blocks[block] else { unreachable!() };
+        let sid = u.struct_id;
+        let ord = self.doc.structs().find(|s| s.id == sid).and_then(|s| s.fields.iter().find(|f| f.name == field)).and_then(|f| f.ordinals.iter().find(|o| o.1 == text)).map(|o| o.0);
+        match ord {
+            Some(o) => self.set(block, field, Value::Ordinal(o)),
+            None => Ok(()),
+        }
+    }
+
+    /// Adds a city token to `economy.visited_cities` (and `visited_cities_count`) when missing.
+    fn add_visited_city(&mut self, city: &str) -> Result<(), Error> {
+        let econ = self.first("economy")?;
+        if !self.has(econ, "visited_cities") {
+            return Ok(());
+        }
+        let Some(tok) = bsii::token_from_str(city) else { return Ok(()) };
+        let Value::TokenArr(mut a) = self.get(econ, "visited_cities")?.clone() else { return Ok(()) };
+        if a.contains(&tok) {
+            return Ok(());
+        }
+        a.push(tok);
+        let n = a.len() as i64;
+        self.set(econ, "visited_cities", Value::TokenArr(a))?;
+        if self.has(econ, "visited_cities_count") {
+            if let Some(nv) = like(self.get(econ, "visited_cities_count")?, n) {
+                self.set(econ, "visited_cities_count", nv)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes units by id and rebuilds the id index. Ids not in the save are ignored.
+    fn remove_units(&mut self, ids: &[Id]) {
+        self.doc.blocks.retain(|b| !matches!(b, Block::Unit(u) if ids.contains(&u.id)));
+        self.by_id = self.doc.blocks.iter().enumerate().filter_map(|(i, b)| if let Block::Unit(u) = b { Some((u.id.clone(), i)) } else { None }).collect();
     }
 
     /// A placement in this document's layout: 7 absolute floats in BSII v1, 8 with the bias
