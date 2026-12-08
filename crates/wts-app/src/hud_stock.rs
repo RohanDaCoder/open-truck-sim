@@ -382,6 +382,25 @@ pub mod feed {
         TRANS.load(Relaxed)
     }
 
+    /// `g_mph` of the loaded profile's `config.cfg` (2.6): 1 mph, 0 km/h; `u32::MAX` while no profile set it (the
+    /// game's default then: km/h in ETS2, mph in ATS).
+    static MPH_CVAR: AtomicU32 = AtomicU32::new(u32::MAX);
+    /// Play hook (play.rs, before the save hook takes `--profile DIR`): reads `g_mph` from `DIR/config.cfg`.
+    pub fn profile_units(args: &[String]) {
+        let Some(dir) = args.iter().position(|a| a == "--profile").and_then(|i| args.get(i + 1)) else { return };
+        let text = std::fs::read_to_string(std::path::Path::new(dir).join("config.cfg")).unwrap_or_default();
+        if let Some(v) = super::cvar(&text, "g_mph") {
+            MPH_CVAR.store(u32::from(v != "0"), Relaxed);
+        }
+    }
+    /// Metric display units: the profile's `g_mph` 0, else the game's default `ets2`.
+    pub fn metric(ets2: bool) -> bool {
+        match MPH_CVAR.load(Relaxed) {
+            u32::MAX => ets2,
+            v => v == 0,
+        }
+    }
+
     fn get(a: &AtomicU32) -> Option<f32> {
         Some(f32::from_bits(a.load(Relaxed))).filter(|v| !v.is_nan())
     }
@@ -647,5 +666,38 @@ mod limit_and_prefix_tests {
         assert_eq!(s.shown(), Some(36));
         s.update(0.1, 1.0); // 0.36 km/h rounds to 0
         assert_eq!(s.shown(), None);
+    }
+}
+
+/// The value of `uset <name> "<value>"` in a `config.cfg` text (the last one wins, as the game reads the file in order).
+pub fn cvar<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    text.lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            (w.next()? == "uset" && w.next()? == name).then(|| w.next().map(|v| v.trim_matches('"')))?
+        })
+        .last()
+}
+
+#[cfg(test)]
+mod units_tests {
+    #[test]
+    fn g_mph_from_config() {
+        let cfg = "uset g_fahrenheit \"1\"\nuset g_mph \"1\"\nuset g_mph \"0\"\n";
+        assert_eq!(super::cvar(cfg, "g_mph"), Some("0"));
+        assert_eq!(super::cvar(cfg, "g_pounds"), None);
+        // km/h: 55 mph lane (24.5872 m/s) reads 89 on the sign, a 100 km/h speed 100.
+        assert_eq!(super::display_speed(24.5872, super::unit_factor(true)), 89);
+        assert_eq!(super::display_speed(100.0 / 3.6, super::unit_factor(true)), 100);
+    }
+
+    #[test]
+    fn speeding_ramp_in_kmh_is_full_at_eight_kmh_over() {
+        use super::*;
+        // Limit 89 km/h, warning 0: 89 white, 93 about half, 97 (8 over, past 8.04672 no) nearly red, 98 red.
+        assert_eq!(speed_colour(89, Some(89), 0, 1.0), WHITE);
+        assert_eq!(speed_colour(98, Some(89), 0, 1.0), RED);
+        let half = speed_colour(93, Some(89), 0, 1.0);
+        assert!(half[1] < 200 && half[1] > RED[1]);
     }
 }
