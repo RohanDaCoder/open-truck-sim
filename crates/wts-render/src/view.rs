@@ -2,8 +2,13 @@
 //! object draw distance, the sun-shadow distance and cascade count, and the
 //! vegetation distances together.
 
-/// Far edge of each sun-shadow cascade, metres from the camera.
-pub const CASCADE_FAR: [f32; 4] = [20.0, 70.0, 250.0, 900.0];
+/// Far edge of each sun-shadow cascade, metres from the camera: the fixed splits 0-12, 12-36,
+/// 36-100 and 100-200 m (render-frame spec 3.1). Past them a far view covers 100-2000 m.
+pub const CASCADE_FAR: [f32; 4] = [12.0, 36.0, 100.0, 200.0];
+/// The alternate split table for close camera views (spec 3.1): 0-2, 2-27, 27-100, 100-200 m.
+pub const CASCADE_FAR_CLOSE: [f32; 4] = [2.0, 27.0, 100.0, 200.0];
+/// The far shadow view reaches this far whenever any cascade is in use.
+pub const SHADOW_FAR_M: f32 = 2000.0;
 
 /// Five steps. `Potato` draws less than the real game at its lowest settings,
 /// `Ultra` more than at its highest.
@@ -26,8 +31,8 @@ pub struct ViewParams {
     /// Anything whose bounding sphere is smaller than this radius on screen
     /// (output pixels) is skipped.
     pub min_pixels: f32,
-    /// Sun-shadow cascades in use, 0..=4. The shadow distance is
-    /// `CASCADE_FAR[cascades - 1]`.
+    /// Sun-shadow cascades in use, 0..=4. Past the last one the far
+    /// view reaches [`SHADOW_FAR_M`].
     pub cascades: u32,
     /// Trees and bushes are drawn up to here.
     pub vegetation_m: f32,
@@ -90,7 +95,7 @@ impl ViewDistance {
 impl ViewParams {
     /// Sun shadows reach this far, metres.
     pub fn shadow_m(&self) -> f32 {
-        if self.cascades == 0 { 0.0 } else { CASCADE_FAR[(self.cascades.min(4) - 1) as usize] }
+        if self.cascades == 0 { 0.0 } else { SHADOW_FAR_M }
     }
 
     /// Applies `key=value` pairs (comma separated) from env `WTS_VIEW_SET`, for
