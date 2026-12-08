@@ -28,6 +28,9 @@ pub use select::JobPick;
 #[path = "buy.rs"]
 mod buy;
 pub use buy::{Purchase, TrailerPurchase};
+#[path = "cheat.rs"]
+mod cheat;
+pub use cheat::{facing, SKILLS};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

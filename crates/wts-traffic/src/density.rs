@@ -8,7 +8,7 @@
 //!
 //! Ours, not stock: only the `car` and `truck` types are read (the traffic pool
 //! has only those models), rules with `context` (company areas) are skipped,
-//! and Traffic Area rules are not applied (the graph has no areas yet).
+//! and an area's "replace lane rules" flag is not read.
 
 use std::collections::HashMap;
 
@@ -87,6 +87,8 @@ pub struct Density {
     pub rules: Vec<Rule>,
     /// Lane type (full unit name, `traffic_lane.road.local`) -> indices into `rules`.
     pub by_lane: HashMap<String, Vec<u16>>,
+    /// Traffic Area rule token (`city_area`) -> density rules, and whether it marks the area urban.
+    pub by_area: HashMap<String, (Vec<u16>, bool)>,
 }
 
 impl Density {
@@ -119,14 +121,36 @@ impl Density {
                 rules.push(rule);
             }
         }
+        // Rules expand through `additional_rules[]`, recursively (train-spawning.md Answers 1).
+        let extra: HashMap<String, Vec<String>> = units(vfs, "def/world/traffic_rules.sii").iter().map(|u| (u.name.clone(), u.all("additional_rules").map(|r| r.trim().to_string()).collect())).collect();
+        let expand = |roots: Vec<String>| {
+            let (mut seen, mut stack) = (Vec::<String>::new(), roots);
+            while let Some(r) = stack.pop() {
+                if seen.contains(&r) || seen.len() > 256 {
+                    continue;
+                }
+                stack.extend(extra.get(&r).into_iter().flatten().cloned());
+                seen.push(r);
+            }
+            seen
+        };
+        let mut by_area = HashMap::new();
+        for name in extra.keys() {
+            let all = expand(vec![name.clone()]);
+            let list: Vec<u16> = all.iter().filter_map(|r| index.get(r).copied()).collect();
+            let urban = all.iter().any(|r| r == "traffic_rule.urban_area");
+            if !list.is_empty() || urban {
+                by_area.insert(name.trim_start_matches("traffic_rule.").to_string(), (list, urban));
+            }
+        }
         let mut by_lane = HashMap::new();
         for u in units(vfs, "def/world/traffic_lane.sii") {
-            let list: Vec<u16> = u.all("traffic_rules").filter_map(|r| index.get(r.trim()).copied()).collect();
+            let list: Vec<u16> = expand(u.all("traffic_rules").map(|r| r.trim().to_string()).collect()).iter().filter_map(|r| index.get(r).copied()).collect();
             if !list.is_empty() {
                 by_lane.insert(u.name.clone(), list);
             }
         }
-        Density { rules, by_lane }
+        Density { rules, by_lane, by_area }
     }
 
     pub fn is_empty(&self) -> bool {
