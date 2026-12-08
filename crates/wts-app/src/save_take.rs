@@ -160,6 +160,29 @@ fn job_chain(vfs: &Vfs, variant: &str, tdef_name: &str, cargo: &str, units: u32,
     Ok((flatten_chain(members), is_articulated))
 }
 
+/// 12.5: what each member of the player's own chain gets when loading at the pickup finishes:
+/// `cargo_mass` = head def `mass_ratio[i]` x units x cargo `mass` (0 on every member when the head has
+/// no `trailer_definition`) and the 7.3 load model with `model_seed` = the job's `cargo_model_index`.
+/// Pass the result to [`GameSave::load_own_trailer`].
+pub fn pickup_loads(vfs: &Vfs, g: &GameSave, cargo: &str, units: u32, cargo_model_index: u32) -> Result<Vec<(f32, Option<TextUnit>)>> {
+    let members = g.driven_trailer_parts()?;
+    let Some(def) = members.first().and_then(|m| field(&m[0], "trailer_definition")).filter(|d| *d != "null").map(str::to_string) else {
+        return Ok(vec![(0.0, None); members.len()]);
+    };
+    let cdef = cargo_def(vfs, cargo).with_context(|| format!("no def for {cargo}"))?;
+    let mass = num(&cdef, "mass").with_context(|| format!("no mass for {cargo}"))?;
+    let (def_volume, ratios) = trailer_def(vfs, &def)?;
+    let ratios = if ratios.is_empty() { vec![1.0] } else { ratios };
+    Ok(members
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let r = ratios.get(i).copied().unwrap_or(0.0);
+            (units as f32 * mass * r, cargo_accessory(vfs, m, &cdef, units, def_volume, cargo_model_index, format!(".ots.cargo{i}")))
+        })
+        .collect())
+}
+
 /// A company's trailer look: `trailer_look` of `/def/company/<base>[.<pack>].sui`, or the company's
 /// own base name when unset (`job-offers-answers.md` 10.4).
 fn company_look(vfs: &Vfs, base: &str) -> String {
@@ -629,6 +652,7 @@ mod tests {
         let (ours, articulated) = job_chain(&vfs, "trailer.scs_flat_3", "trailer_def.scs.flatbed.triple.flatbed", "cargo.ins_panel", 8, 1088, "montana", 7).unwrap();
         assert!(articulated);
         assert_eq!(stock.len(), 5);
+        assert!(stock.iter().filter(|(_, a)| a.is_some()).count() >= 3, "{stock:?}");
         let heads: Vec<&TextUnit> = ours.iter().filter(|u| u.kind == "trailer").collect();
         assert_eq!(heads.len(), 5);
         for (i, (o, s)) in heads.iter().zip(&stock).enumerate() {
@@ -782,6 +806,56 @@ mod tests {
         let jb = g.block_of(&job).unwrap();
         assert_eq!(g.text(jb, "company_truck").unwrap_or_default(), "null");
         assert_eq!(g.driven_truck_fuel().unwrap().is_some(), own.is_some(), "the record keeps its truck");
+    }
+
+    /// 12.3 + 12.5 on p1's save `1`: stock loaded its flatbed triple with 8 ins_panel (model index
+    /// 1088). Detach the job, take it again from the Cargo Market (the load models go), load at the
+    /// pickup: the members' masses and load models come back as stock wrote them.
+    #[test]
+    fn pickup_load_rebuilds_stock_cargo_on_the_own_chain() {
+        let Ok(dir) = std::env::var("OTS_TEST_PROFILE_P1") else { return };
+        let Ok(vfs) = Vfs::open(std::path::Path::new(GAME)) else { return };
+        let Ok(mut g) = Profile::open(std::path::Path::new(&dir)).unwrap().load_game("1") else { return };
+        let snapshot = |g: &GameSave| {
+            let all = read_units(&wts_save::text::to_text(&g.doc)).unwrap();
+            let mut out = vec![];
+            let player = all.iter().find(|u| u.kind == "player").unwrap();
+            let rec = field(player, "assigned_trailer").filter(|t| *t != "null").map(str::to_string);
+            let mut next = rec.or_else(|| {
+                let pv = all.iter().find(|u| Some(u.name.as_str()) == field(player, "assigned_vehicles"))?;
+                field(pv, "trailer").map(str::to_string)
+            });
+            while let Some(n) = next.filter(|n| n != "null") {
+                let t = all.iter().find(|u| u.name == n).unwrap().clone();
+                let acc = t.get("accessories").unwrap_or(&[]).iter().filter_map(|a| all.iter().find(|u| &u.name == a)).find(|u| u.kind == "vehicle_cargo_accessory").cloned();
+                let keys = ["data_path", "models_count", "model_seed", "loading_method", "lashing_method", "units_to_visualize"];
+                out.push((num(&t, "cargo_mass").unwrap_or(-1.0), acc.map(|a| keys.iter().map(|k| field(&a, k).map(str::to_string)).collect::<Vec<_>>())));
+                next = field(&t, "slave_trailer").map(str::to_string);
+            }
+            out
+        };
+        let stock = snapshot(&g);
+        assert_eq!(stock.len(), 5);
+        assert!(stock.iter().filter(|(_, a)| a.is_some()).count() >= 3, "{stock:?}");
+        let player = g.first("player").unwrap();
+        let job = g.id(player, "current_job").unwrap().unwrap();
+        let jb = g.block_of(&job).unwrap();
+        let (company, target, cargo) = (g.text(jb, "source_company").unwrap(), g.text(jb, "target_company").unwrap(), g.text(jb, "cargo").unwrap());
+        let (units, seed) = (g.int(jb, "units_count").unwrap() as u32, g.int(jb, "cargo_model_index").unwrap() as u32);
+        g.set(player, "current_job", wts_save::bsii::Value::Id(wts_save::bsii::Id::Named(vec![]))).unwrap();
+        let spot = Placement { pos: [0.0, 0.0, 0.0], rot: [1.0, 0.0, 0.0, 0.0] };
+        let now = g.game_time().unwrap();
+        let t = wts_save::game::CargoTake { company, seed_index: 0, new_seed: now + 500, now, cargo: cargo.clone(), target, units_count: units, fill_ratio: 1.0, planned_distance_km: 100, urgency: 0, ferry_time: 0, ferry_price: 0, time_lower_limit: now + 100, time_upper_limit: now + 400, cargo_model_index: seed, is_articulated: true, last_reported_fuel: 100.0, source_placement: spot, targets: [None, None, None] };
+        g.take_cargo_market(&t).unwrap();
+        assert!(snapshot(&g).iter().all(|(_, a)| a.is_none()), "no load model between take and pickup");
+        let loads = pickup_loads(&vfs, &g, &cargo, units, seed).unwrap();
+        g.load_own_trailer(&loads).unwrap();
+        let ours = snapshot(&g);
+        for (i, (o, s)) in ours.iter().zip(&stock).enumerate() {
+            assert!((o.0 - s.0).abs() < 0.1, "member {i} mass {} vs {}", o.0, s.0);
+            let (oa, sa) = (o.1.as_ref().map(|v| v[..5].to_vec()), s.1.as_ref().map(|v| v[..5].to_vec()));
+            assert_eq!(oa, sa, "member {i} load model");
+        }
     }
 
     fn copy_dir(a: &std::path::Path, b: &std::path::Path) {

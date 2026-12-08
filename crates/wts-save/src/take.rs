@@ -788,6 +788,94 @@ impl GameSave {
         Ok(job_id)
     }
 
+    /// The driven trailer chain, head first: each member as a `trailer` unit holding its
+    /// `trailer_definition`, then one unit per accessory with only its kind and `data_path` (what the
+    /// load-model pick of 7.3 reads).
+    pub fn driven_trailer_parts(&self) -> Result<Vec<Vec<TextUnit>>, Error> {
+        let kinds: HashMap<u32, String> = self.doc.structs().map(|s| (s.id, s.name.clone())).collect();
+        let mut out = vec![];
+        let mut next = self.driven_trailer()?;
+        while let Some(t) = next {
+            if out.len() >= 16 {
+                break; // a looped slave_trailer chain
+            }
+            let mut head = TextUnit { kind: "trailer".into(), name: format!(".own{}", out.len()), fields: vec![] };
+            let def = if self.has(t, "trailer_definition") { self.text(t, "trailer_definition").unwrap_or_default() } else { String::new() };
+            head.set("trailer_definition", if def.is_empty() { "null".into() } else { def });
+            let mut m = vec![head];
+            for a in if self.has(t, "accessories") { self.ids(t, "accessories")? } else { vec![] } {
+                let Ok(b) = self.block_of(&a) else { continue };
+                let Block::Unit(u) = &self.doc.blocks[b] else { continue };
+                let mut part = TextUnit { kind: kinds.get(&u.struct_id).cloned().unwrap_or_default(), name: a.to_string(), fields: vec![] };
+                if let Ok(p) = self.text(b, "data_path") {
+                    part.set("data_path", format!("\"{p}\""));
+                }
+                m.push(part);
+            }
+            out.push(m);
+            next = match self.has(t, "slave_trailer").then(|| self.id(t, "slave_trailer")) {
+                Some(r) => r?.map(|id| self.block_of(&id)).transpose()?,
+                None => None,
+            };
+        }
+        Ok(out)
+    }
+
+    /// Loading at the pickup finished (save-job-take.md 12.5): the job is loaded, and each member i
+    /// of the driven chain gets `cargo_damage` 0, `cargo_mass` = `loads[i].0` and, when given, the
+    /// load model `loads[i].1` (a `vehicle_cargo_accessory`) added to its accessories.
+    pub fn load_own_trailer(&mut self, loads: &[(f32, Option<TextUnit>)]) -> Result<(), Error> {
+        let player = self.first("player")?;
+        let job = self.id(player, "current_job")?.ok_or_else(|| Error::Take("no job to load".into()))?;
+        let jb = self.block_of(&job)?;
+        self.set(jb, "is_trailer_loaded", Value::Bool(1))?;
+        // Members first (block indices move once units go in).
+        let mut members: Vec<Id> = vec![];
+        let mut next = self.driven_trailer()?;
+        while let Some(t) = next {
+            if members.len() >= 16 {
+                break;
+            }
+            let Block::Unit(u) = &self.doc.blocks[t] else { break };
+            members.push(u.id.clone());
+            next = match self.has(t, "slave_trailer").then(|| self.id(t, "slave_trailer")) {
+                Some(r) => r?.map(|id| self.block_of(&id)).transpose()?,
+                None => None,
+            };
+        }
+        if members.len() != loads.len() {
+            return Err(Error::Take(format!("{} chain members, {} loads", members.len(), loads.len())));
+        }
+        let mut next_id = self.by_id.keys().filter_map(|i| if let Id::Nameless(n) = i { Some(*n) } else { None }).max().unwrap_or(0) + 0x10;
+        for (m, (mass, model)) in members.iter().zip(loads) {
+            let b = self.block_of(m)?;
+            if self.has(b, "cargo_mass") {
+                self.set(b, "cargo_mass", Value::F32(mass.to_bits()))?;
+            }
+            if self.has(b, "cargo_damage") {
+                let zero = super::like(self.get(b, "cargo_damage")?, 0).unwrap_or(Value::F32(0));
+                self.set(b, "cargo_damage", zero)?;
+            }
+            let Some(model) = model else { continue };
+            let id = Id::Nameless(next_id);
+            next_id += 0x10;
+            let mut new_structs: Vec<Struct> = vec![];
+            let unit = self.make_unit(model, &HashMap::new(), id.clone(), &mut new_structs)?;
+            let at = self.first("driver_player").unwrap_or(self.doc.blocks.len());
+            let first_unit = self.doc.blocks.iter().position(|b| matches!(b, Block::Unit(_))).unwrap_or(self.doc.blocks.len());
+            self.doc.blocks.insert(at, Block::Unit(unit));
+            for (i, s) in new_structs.into_iter().enumerate() {
+                self.doc.blocks.insert(first_unit + i, Block::Struct(s));
+            }
+            self.reindex();
+            let b = self.block_of(m)?;
+            let mut acc = if self.has(b, "accessories") { self.ids(b, "accessories")? } else { vec![] };
+            acc.push(id);
+            self.set(b, "accessories", Value::IdArr(acc))?;
+        }
+        Ok(())
+    }
+
     /// A save unit of `u`'s kind with id `id`; names in `map` (the group's `.local` names) become
     /// the new ids.
     fn make_unit(&self, u: &TextUnit, map: &HashMap<String, Id>, id: Id, new_structs: &mut Vec<Struct>) -> Result<Unit, Error> {
