@@ -20,6 +20,10 @@ rtrb = "0.4"
 lewton = "0.10"
 tracy-client = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+# MIT OR Apache-2.0. The audio thread's CPU cycles, to tell a busy callback from one the system held up.
+windows-sys = { version = "0.61", features = ["Win32_System_Threading", "Win32_System_WindowsProgramming"] }
+
 [dev-dependencies]
 wts-drive = { path = "../wts-drive" }
 wts-formats = { workspace = true }

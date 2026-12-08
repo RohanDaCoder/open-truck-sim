@@ -16,7 +16,7 @@ use crate::fev_play::EventInstance;
 use crate::fsb5::{Fsb5, bank_fsb5};
 use crate::cab_eq::{CabUnits, cab_paths, cabin_out};
 use crate::mixer::{Filter, Handle, Sound, VoiceParams};
-use crate::truck_buses::event_rolloff;
+use crate::truck_buses::listener_rolloff;
 use crate::truck_slots::{SlotEvents, SlotProto};
 use crate::truck_sound::{Surface, TruckSound, TruckSoundState};
 use crate::truck_synth::{OneShots, RealSamples, SynthBank, SynthTruck};
@@ -335,7 +335,7 @@ impl TruckSound for EventTruck {
 
         // Cab view (`sound-rules` 2.3, 2.4): the outside buses reach the listener only through the mixer's cab path (the
         // window returns with the truck's own EQ), so their voices go there at bus level; outside the cab the path
-        // passes them unchanged. The camera change is immediate. Per-event distance roll-off is a placeholder (0 m: none).
+        // passes them unchanged. The camera change is immediate. Each event rolls off with its own bank distances from its emitter (`sound-rules` 6).
         let co = cabin_out(s.in_cab, s.cabin_rot, s.wnd_left);
         let paths = cab_paths(&self.cab_units, s.in_cab, co, s.wnd_left, s.wnd_right, audio.rate());
         if self.paths != Some(paths) && audio.cab_paths(paths).is_ok() {
@@ -344,7 +344,8 @@ impl TruckSound for EventTruck {
         let dry = if s.in_cab { self.cab_units.dry((s.wnd_left + s.wnd_right).clamp(0.0, 2.0) * 0.5) } else { 1.0 };
         self.oneshots.cab_route = Some(dry);
         let cab_gain = 1.0;
-        let far = |event: &str| event_rolloff(event, s.source_distance);
+        let listener = s.listener;
+        let far = |ev: &EventInstance, event: &str| listener_rolloff(event, ev.min_distance, ev.max_distance, listener);
         // No pitch change in the cab: stock applies no `interior_sound_pitch` to the truck (`sound-rules` 7; audit E6).
         let kmh = (s.speed.abs() * KMH).min(200.0);
         let play = engine_play(s.engine_on, s.cranking);
@@ -363,7 +364,7 @@ impl TruckSound for EventTruck {
             ev.set_parameter("brake", brake);
             ev.set_parameter("thr_change", thr_change);
             if drive_life(ev, &mut self.life[0], play, dt) {
-                let bus = self.buses.engine * cab_gain * far("engine/engine") * en_gain;
+                let bus = self.buses.engine * cab_gain * far(ev, "engine/engine") * en_gain;
                 ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
             }
         }
@@ -372,7 +373,7 @@ impl TruckSound for EventTruck {
             ev.set_parameter("load", self.load);
             ev.set_parameter("thr_change", thr_change);
             if drive_life(ev, &mut self.life[1], play, dt) {
-                let bus = self.buses.exhaust * cab_gain * far("engine/exhaust") * en_gain;
+                let bus = self.buses.exhaust * cab_gain * far(ev, "engine/exhaust") * en_gain;
                 ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
             }
         }
@@ -380,7 +381,7 @@ impl TruckSound for EventTruck {
             ev.set_parameter("turbo", self.spool);
             ev.set_parameter("load", self.load);
             if drive_life(ev, &mut self.life[2], play, dt) {
-                let bus = self.buses.turbo * cab_gain * far("engine/turbo") * en_gain;
+                let bus = self.buses.turbo * cab_gain * far(ev, "engine/turbo") * en_gain;
                 ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
             }
         }
@@ -399,7 +400,7 @@ impl TruckSound for EventTruck {
                 ev.set_parameter("note", 1.0);
                 ev.advance(dt);
                 let active = f32::from(u8::from(ti_on && s.surface == surf && kmh > 0.2));
-                let bus = self.buses.noise * cab_gain * active;
+                let bus = self.buses.noise * cab_gain * far(ev, "tires/asphalt") * active;
                 ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
             }
         }
@@ -409,7 +410,7 @@ impl TruckSound for EventTruck {
             ev.set_parameter("aero_wnd", 0.0);
             ev.advance(dt);
             let active = f32::from(u8::from(wi_on && kmh > ROLLING_KMH));
-            let bus = self.buses.noise * cab_gain * far("noise/aero_noise") * active;
+            let bus = self.buses.noise * cab_gain * far(ev, "noise/aero_noise") * active;
             ev.apply(audio, &|gain, pitch| VoiceParams { gain: gain * bus, pitch, cab: true, ..VoiceParams::default() });
         }
 

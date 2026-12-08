@@ -13446,6 +13446,7 @@ dependencies = [
  "lewton",
  "rtrb",
  "tracy-client",
+ "windows-sys 0.61.2",
  "wts-drive",
  "wts-formats",
  "wts-input",
