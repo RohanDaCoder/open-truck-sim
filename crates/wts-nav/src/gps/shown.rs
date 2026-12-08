@@ -182,7 +182,7 @@ pub fn panel_distance(metres: f64, miles: bool) -> (u64, PanelUnit) {
 
 /// The per-frame match (7.3): the entry whose item is under the truck, looked for from `last - 5` to `last + 10`
 /// (inclusive, clipped to the list) in list order. `None`: no match in the window.
-pub fn rematch(items: impl Fn(usize) -> u32, len: usize, last: usize, truck_item: u32) -> Option<usize> {
+pub fn rematch<T: PartialEq>(items: impl Fn(usize) -> T, len: usize, last: usize, truck_item: T) -> Option<usize> {
     if len == 0 {
         return None;
     }

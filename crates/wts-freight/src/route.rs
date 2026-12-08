@@ -249,6 +249,196 @@ impl Tracker {
     }
 }
 
+
+// ---- The stock GPS route (A:/dev/wts-re/specs/gps-complete.md): the item graph, its ends and the shown pair. ----
+
+use std::sync::{Arc, OnceLock};
+
+use wts_nav::gps::shown::{self, Arm, Entry};
+use wts_nav::gps::{GEdge, GpsGraph, SearchScratch, vehicle};
+
+use crate::sites::Site;
+
+/// Box half-sizes of the snap (3.1): an item end (company, prefab exit), a bare position, a map pin.
+pub const SNAP_ITEM_M: f64 = 200.125;
+pub const SNAP_BARE_M: f64 = 50.0;
+pub const SNAP_PIN_M: f64 = 9999.0;
+
+static GPS: OnceLock<Option<Arc<GpsGraph>>> = OnceLock::new();
+
+/// The GPS graph of the game's map, built on first use and kept for the process (2.8: once per routing context).
+pub fn gps_graph(vfs: &wts_formats::vfs::Vfs, jobs: &wts_jobs::Jobs) -> Option<Arc<GpsGraph>> {
+    GPS.get_or_init(|| {
+        let t = std::time::Instant::now();
+        match GpsGraph::build(vfs, jobs) {
+            Ok(g) => {
+                println!("gps: item graph of {} nodes, {} edges in {:.1} s", g.nodes.len(), g.edges.len(), t.elapsed().as_secs_f64());
+                Some(Arc::new(g))
+            }
+            Err(e) => {
+                eprintln!("gps: no item graph: {e:#}");
+                None
+            }
+        }
+    })
+    .clone()
+}
+
+/// The point a company end snaps from (3.3): the company item, or with `unloading` the first easy unloading spot
+/// (difficulty 1); then the nearest exit map point of the company's prefab (first in file order on a tie), else the
+/// prefab node nearest P with an item on both sides (the site's gates), else P.
+pub fn company_point(gps: &GpsGraph, site: &Site, unloading: bool) -> [f64; 3] {
+    let p = if unloading { site.unload_of(1).next().map_or(site.position, |s| s.position) } else { site.position };
+    let d2 = |q: &[f64; 3]| (0..3).map(|i| (q[i] - p[i]).powi(2)).sum::<f64>();
+    let nearest = |it: &mut dyn Iterator<Item = &[f64; 3]>| it.min_by(|a, b| d2(a).total_cmp(&d2(b))).copied();
+    let exits = gps.exits.get(&site.prefab).filter(|_| site.prefab != 0);
+    exits.and_then(|e| nearest(&mut e.iter())).or_else(|| nearest(&mut site.gates.iter())).unwrap_or(p)
+}
+
+/// The company rule node (3.3): [`company_point`] snapped with the 200.125 m box. (node, item)
+pub fn company_node(gps: &GpsGraph, site: &Site, unloading: bool) -> Option<(u32, u32)> {
+    gps.snap(company_point(gps, site, unloading), SNAP_ITEM_M, vehicle::TRUCK)
+}
+
+/// Where a search starts (3.2).
+#[derive(Clone, Copy, Debug)]
+pub enum GpsStart {
+    /// A bare position (the truck on the road): snapped with the 50 m box, both directions.
+    Truck([f64; 3]),
+    /// A company yard the truck stands in: the company rule node, both directions.
+    Yard(usize),
+    /// One state: a checkpoint segment starts from the route's next entry.
+    State(u32),
+}
+
+/// What a GPS search is asked for.
+#[derive(Clone, Debug)]
+pub struct GpsRequest {
+    pub start: GpsStart,
+    pub target: GpsTarget,
+}
+
+/// Where a search ends.
+#[derive(Clone, Copy, Debug)]
+pub enum GpsTarget {
+    /// A company (site index) by the company rule, with or without its unloading spot (3.3 step 2). A trailer in a
+    /// company yard is that company (3.4).
+    Site(usize, bool),
+    /// A bare position, 50 m box (3.4 [inferred]: a trailer outside any yard).
+    Position([f64; 3]),
+}
+
+/// A found GPS route: its entries (6), the search's numbers and the truck-side match state.
+#[derive(Clone, Debug, Default)]
+pub struct GpsRoute {
+    pub entries: Vec<Entry>,
+    /// Item uid of each entry, for the per-frame match (7.3).
+    pub uids: Vec<u64>,
+    /// Road items: the Bezier controls and whether the entry's edge runs along the curve (8.2 arm B).
+    pub curves: Vec<Option<([[f64; 3]; 4], bool)>>,
+    pub cost: f64,
+    pub pops: usize,
+    pub search_ms: f64,
+    /// First entry not yet passed (7.7), and the last matched entry.
+    pub front: usize,
+    pub last: Option<usize>,
+}
+
+impl GpsRoute {
+    /// The shown pair this frame (8.2) for the truck at `pos` on the map item `truck_item` (uid, 0 for none).
+    /// Returns the pair and whether the route is to be dropped (7.3: no match, more than 50 m from the first entry).
+    pub fn frame(&mut self, pos: [f64; 3], truck_item: u64) -> ([f64; 2], bool) {
+        if self.entries.is_empty() {
+            return (shown::shown(&self.entries, Arm::Empty, false), false);
+        }
+        let n = self.entries.len();
+        let at = self.last.unwrap_or(self.front);
+        // Entry k (k >= 1) is reached over its item: on that item the truck is between entries k - 1 and k.
+        let hit = (truck_item != 0).then(|| shown::rematch(|i| if i == 0 { 0 } else { self.uids[i] }, n, at, truck_item)).flatten();
+        let dist = |i: usize| (0..3).map(|k| (self.entries[i].pos[k] - pos[k]).powi(2)).sum::<f64>().sqrt();
+        let arm = match hit {
+            Some(k) => {
+                self.last = Some(k);
+                self.front = self.front.max(k - 1);
+                let f = match self.curves[k] {
+                    Some((c, along)) => shown::road_fraction(curve_t(&c, pos), along),
+                    None => shown::fraction(dist(k - 1), dist(k)),
+                };
+                Arm::B { prev: k - 1, f }
+            }
+            None if self.last == Some(n - 1) => Arm::C { prev: n - 1, d: dist(n - 1) },
+            None => Arm::A { next: self.front, d: dist(self.front) },
+        };
+        let drop = shown::drop_route(hit.is_some(), dist(self.front));
+        (shown::shown(&self.entries, arm, false), drop)
+    }
+}
+
+/// Curve parameter of the point of a cubic Bezier nearest to `p` (8.2 arm B), by 64 samples refined once.
+pub fn curve_t(c: &[[f64; 3]; 4], p: [f64; 3]) -> f64 {
+    let at = |t: f64| {
+        let u = 1.0 - t;
+        let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+        let mut q = [0.0; 3];
+        for (k, wk) in w.iter().enumerate() {
+            for i in 0..3 {
+                q[i] += wk * c[k][i];
+            }
+        }
+        (0..3).map(|i| (q[i] - p[i]).powi(2)).sum::<f64>()
+    };
+    let best = |lo: f64, hi: f64| (0..=64).map(|k| lo + (hi - lo) * f64::from(k) / 64.0).min_by(|a, b| at(*a).total_cmp(&at(*b))).unwrap_or(lo);
+    let t = best(0.0, 1.0);
+    best((t - 1.0 / 64.0).max(0.0), (t + 1.0 / 64.0).min(1.0))
+}
+
+/// Runs a GPS search (3.2, 5) and makes its entries; `start_item` is the snapped item of a start with no edges.
+pub fn gps_search(gps: &GpsGraph, sites: &[Site], req: &GpsRequest, scratch: &mut SearchScratch) -> Option<GpsRoute> {
+    let t = std::time::Instant::now();
+    let (starts, start_item): (Vec<u32>, u32) = match req.start {
+        GpsStart::Truck(p) => gps.snap(p, SNAP_BARE_M, vehicle::TRUCK).map(|(n, i)| (GpsGraph::states_of(n).to_vec(), i))?,
+        GpsStart::Yard(s) => company_node(gps, sites.get(s)?, false).map(|(n, i)| (GpsGraph::states_of(n).to_vec(), i))?,
+        GpsStart::State(s) => (vec![s], gps.edges_from(s).first().map_or(wts_nav::gps::NONE, |e| e.item)),
+    };
+    let (to, _) = match req.target {
+        GpsTarget::Site(s, unloading) => company_node(gps, sites.get(s)?, unloading)?,
+        // 3.4 [inferred]: a trailer outside any company yard is a bare position (50 m box); not in the stock job flow.
+        GpsTarget::Position(p) => gps.snap(p, SNAP_BARE_M, vehicle::TRUCK)?,
+    };
+    let targets = GpsGraph::states_of(to);
+    let (path, cost, pops) = if starts.iter().any(|s| targets.contains(s)) {
+        (Vec::new(), 0.0, 0)
+    } else {
+        let p = gps.search(&starts, &targets, scratch)?;
+        (p.edges, p.cost, p.pops)
+    };
+    Some(route_of(gps, &path, starts[0], start_item, cost, pops, t.elapsed().as_secs_f64() * 1e3))
+}
+
+/// A route of `path` (or of the start state alone when `path` is empty: the truck and the target share a node).
+pub fn route_of(gps: &GpsGraph, path: &[GEdge], start: u32, start_item: u32, cost: f64, pops: usize, search_ms: f64) -> GpsRoute {
+    let mut entries = shown::entries(gps, path);
+    if entries.is_empty() {
+        let tc = item_tc(gps, start, start_item);
+        entries.push(Entry { state: start, item: start_item, pos: gps.node_pos(GpsGraph::node_of(start)), tc, ..Entry::default() });
+    }
+    let uids = entries.iter().map(|e| gps.item_uid(e.item)).collect();
+    let curves = std::iter::once(None)
+        .chain(path.iter().map(|e| {
+            let c = gps.road_curve(e.item)?;
+            let along = gps.items.get(e.item as usize).is_some_and(|it| GpsGraph::node_of(e.from) == it.node0);
+            Some((c, along))
+        }))
+        .collect();
+    GpsRoute { entries, uids, curves, cost, pops, search_ms, front: 0, last: None }
+}
+
+/// Time compression of `item` as its edges at `state`'s node carry it (section 4); 20 when none is found.
+fn item_tc(gps: &GpsGraph, state: u32, item: u32) -> f64 {
+    let node = GpsGraph::node_of(state);
+    GpsGraph::states_of(node).iter().flat_map(|&s| gps.edges_from(s)).find(|e| e.item == item).map_or(20.0, |e| f64::from(e.tc))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
