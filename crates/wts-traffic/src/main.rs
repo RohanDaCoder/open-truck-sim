@@ -166,6 +166,12 @@ fn main() -> Result<()> {
             };
             let mut sim = Sim::new(graph.clone(), signals.clone(), kinds, count, vehicles::stop_rule_params(&vfs));
             sim.set_limits(wts_traffic::limits::Limits::load(&vfs, true));
+            if !flag(&mut args, "--no-density") {
+                sim.set_density(wts_traffic::density::Density::load(&vfs));
+            }
+            if let Some(h) = take(&mut args, "--hour") {
+                sim.set_hour(h.parse()?);
+            }
             // The standing player: a tractor and a 53 ft trailer in line, heading `--heading` degrees (0 looks along -Z), or snapped to nearest MAIN lane.
             let heading_arg = take(&mut args, "--heading");
             let (base_pos, f) = if snap || heading_arg.is_none() {
