@@ -213,6 +213,8 @@ pub struct EventTruck {
     solo: Option<EventLayer>,
     /// Lifecycle of the engine, exhaust and turbo instances.
     life: [Life; 3],
+    /// rpm, load, brake, turbo, play, cab as last sent (`TruckSound::params`).
+    sent: [f32; 6],
 }
 
 impl EventTruck {
@@ -230,6 +232,7 @@ impl EventTruck {
         }
         Some(Self {
             life: [Life::default(); 3],
+            sent: [0.0; 6],
             engine: eng[0].take(),
             exhaust: eng[1].take(),
             turbo: eng[2].take(),
@@ -337,6 +340,7 @@ impl TruckSound for EventTruck {
         let ti_on = matches!(self.solo, None | Some(EventLayer::Tire));
         let wi_on = matches!(self.solo, None | Some(EventLayer::Wind));
         let en_gain = f32::from(u8::from(en_on));
+        self.sent = [rpm, self.load, brake, self.spool, play, self.cab];
 
         // The events play their own start when `play` rises and their own run-down when it falls (audit E1 to E4), so
         // the bus gain does not follow `play`.
@@ -402,6 +406,10 @@ impl TruckSound for EventTruck {
         }
     }
 
+    fn params(&self) -> Option<[f32; 6]> {
+        Some(self.sent)
+    }
+
     fn report(&self) -> String {
         format!("FMOD events (engine/exhaust/turbo + tires + aero_noise); {}", self.oneshots.report())
     }
@@ -456,6 +464,10 @@ impl TruckSound for SwitchTruck {
         } else if let Some(s) = &mut self.synth {
             s.update(audio, state, dt);
         }
+    }
+
+    fn params(&self) -> Option<[f32; 6]> {
+        self.events.as_ref().and_then(TruckSound::params)
     }
 
     fn report(&self) -> String {

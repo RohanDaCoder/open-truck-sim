@@ -117,6 +117,8 @@ struct Tape {
     at: usize,
     carry: f64,
     rpm: Vec<RpmPoint>,
+    /// Per frame: seconds, the state's torque x and A (`sound-rules` section 7), then the sent engine event parameters.
+    params: Vec<[f32; 9]>,
 }
 
 pub struct Session {
@@ -192,7 +194,7 @@ impl Session {
         };
         let tape = options.wav.clone().map(|path| {
             let (audio, mixer) = mixer::new(Config { rate: RATE, ..Config::default() });
-            Tape { sink: Sink { audio, truck: make() }, mixer, path, pcm: vec![0.0; TAPE_SECONDS * RATE as usize * 2], at: 0, carry: 0.0, rpm: Vec::with_capacity(1 << 20) }
+            Tape { sink: Sink { audio, truck: make() }, mixer, path, pcm: vec![0.0; TAPE_SECONDS * RATE as usize * 2], at: 0, carry: 0.0, rpm: Vec::with_capacity(1 << 20), params: Vec::with_capacity(1 << 18) }
         });
         Session {
             muted: options.mute,
@@ -253,6 +255,12 @@ impl Session {
         }
         if let Some(tape) = self.tape.as_mut() {
             tape.sink.truck.update(&mut tape.sink.audio, &state, dt);
+            if let Some(p) = tape.sink.truck.params()
+                && tape.params.len() < tape.params.capacity()
+            {
+                let t = tape.at as f32 / 2.0 / RATE as f32;
+                tape.params.push([t, state.torque_x, state.torque_zero, p[0], p[1], p[2], p[3], p[4], p[5]]);
+            }
             if tape.rpm.len() < tape.rpm.capacity() {
                 tape.rpm.push(RpmPoint { frame: (tape.at / 2) as u64, rpm: state.rpm });
             }
@@ -295,6 +303,18 @@ impl Session {
         match result {
             Ok(report) => {
                 println!("sound: wrote {} ({})", tape.path.display(), tape.sink.truck.report());
+                if !tape.params.is_empty() {
+                    let mut csv = String::from("seconds,torque_x,torque_zero,rpm,load,brake,turbo,play,cab\n");
+                    for r in &tape.params {
+                        csv.push_str(&r.iter().map(|v| format!("{v:.4}")).collect::<Vec<_>>().join(","));
+                        csv.push('\n');
+                    }
+                    let path = tape.path.with_extension("params.csv");
+                    match std::fs::write(&path, csv) {
+                        Ok(()) => println!("sound: engine event parameters per frame in {}", path.display()),
+                        Err(e) => println!("sound: {} not written: {e}", path.display()),
+                    }
+                }
                 println!("{report}");
                 Some(report.pass())
             }

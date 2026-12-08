@@ -178,3 +178,28 @@ measured with `wav_events` (same window of each run, 20 s to 22.5 s, the engine 
 table. A run with `OTS_KEYS` pressing the blinker, hazard, wiper, light, high beam and retarder keys played 44 real one-shots
 (17 without them). Not checked: nobody listened; the clicks' levels are not compared with a stock recording; the `--sound events`
 pitch check prints SOUND FAIL for the events mode after this change (the mode is documented as opt-in until it passes; the before-run result was not captured).
+
+## 2026-12-07 (worker ots-sound-fix): stock events by default, the truck's own slots
+
+Audit: `run/done/ots-sound-audit.md` (each difference from stock, by event and parameter). What changed:
+
+- `ots play` plays the truck's FMOD events by default (`--sound events`); `--sound synth` keeps the old synthesized loops.
+  The `--sound-wav` pitch rows test the synth's rule (loudest partial at the firing rate) and run for the synth only.
+- Engine, exhaust and turbo `play` is 1 while starting and running (spec 7 `[code]`). The events play their own start
+  and run-down; the bus no longer follows `play`, and no one-shot copies of `start` and `stop` play beside them. Each
+  start (`play` rising from 0) starts the instances from the top: before, the engine event ended at its stop command
+  after the first engine stop and the truck stayed silent for the rest of the run (`tests/engine_event.rs`).
+- No pitch change in the cab (the 0.95 factor was ours; where stock applies `interior_sound_pitch` is unknown).
+- `truck_slots.rs`: the truck's `sound.sui` lists name each sound's bank event. The W900 now plays its own horn
+  (`horn_02`) and air horn (`air_horn_04`) as events (start, loop while held, tail), `effects/air_brake` (not `_2`),
+  set and release parking brake events, blinker and stalk clicks from its own soundrefs, and no air-gear hiss on a
+  shift (its transmission lists none).
+- `--sound-wav FILE` also writes `FILE.params.csv`: per frame the state's torque x and A and the engine event's rpm,
+  load, brake, turbo, play and cab mix.
+
+Checked: `ots play --job 9 --script --seconds 45 --hidden --mute --vsync --sound-wav` with `OTS_KEYS` engine off at
+20 s and on at 25 s, horn, air horn, parking brake: SOUND PASS, 0 clipped, 0 gaps; the WAV shows the run-down (-17 to
+-45 dBFS over 2 s), silence, the start, idle at -28 dBFS in the cab; horn in the cab about -20 dBFS, air horn outside
+-0.2 dBFS peak (the bank render's level). PLAY FAIL in that run is the job not delivered (the script stops the engine).
+Not checked: nobody listened; no stock capture of driving. Pre-existing, both modes: the audio callback's worst time
+is 326 to 352 ms with 100+ late callbacks on the loaded machine (dropouts).
