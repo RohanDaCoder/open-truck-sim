@@ -670,6 +670,9 @@ pub(crate) struct OneShots {
     /// The truck's own sound slots (`truck_slots`): when set, a slot the truck lists plays its bank event, a slot it
     /// does not list plays nothing (the sample path below stays for the synth and for sounds with no slot).
     pub slots: Option<SlotEvents>,
+    /// Set by the event player: the outside buses go through the mixer's cab path at bus level (no `CAB_OUTSIDE`),
+    /// and the cabin bus plays at this dry level of the cab reverb (`sound-rules` 2.4). None: the synth's own factor.
+    pub cab_route: Option<f32>,
     /// Time into the turn signal's blink, seconds (slot path: `blinker_on` at 0, `blinker_off` at half the period).
     blink_t: f32,
 }
@@ -698,11 +701,12 @@ impl OneShots {
             shots: ShotCounts::default(),
             engine_shots: true,
             slots: None,
+            cab_route: None,
             blink_t: 0.0,
         }
     }
 
-    fn shot(&mut self, audio: &mut Handle, real: Option<Sample>, synth: &Arc<Sound>, gain: f32) {
+    fn shot(&mut self, audio: &mut Handle, real: Option<Sample>, synth: &Arc<Sound>, gain: f32, cab: bool) {
         let (sound, level) = match &real {
             Some((s, g)) => {
                 self.shots.real += 1;
@@ -713,14 +717,24 @@ impl OneShots {
                 (synth, 1.0)
             }
         };
-        audio.play(sound, VoiceParams { gain: gain * level, ..VoiceParams::default() }, false);
+        audio.play(sound, VoiceParams { gain: gain * level, cab, ..VoiceParams::default() }, false);
     }
 
     pub fn update(&mut self, audio: &mut Handle, s: &TruckSoundState, dt: f32, cab: f32) {
         // Bus routing (`truck_buses`, spec section 2): `Interior` is the cabin bus (cab view only); the others are
-        // outside buses that reach the cab through the window returns, at `interior_sound_volume` 0.25 times them.
+        // outside buses. The event player routes them through the mixer's cab path (`cab_route`); the synth keeps
+        // its own 0.25 factor.
         let window = window_gain(s.cabin_out, s.wnd_left, s.wnd_right);
-        let bus = |b: Bus, event: &str| bus_gain(b, cab, peak::CAB_OUTSIDE, window) * event_rolloff(event, s.source_distance);
+        let route = self.cab_route;
+        let in_cab = f32::from(u8::from(s.in_cab));
+        let bus = |b: Bus, event: &str| {
+            let level = match (route, b) {
+                (Some(dry), Bus::Interior) => in_cab * dry,
+                (Some(_), _) => 1.0,
+                (None, _) => bus_gain(b, cab, peak::CAB_OUTSIDE, window),
+            };
+            level * event_rolloff(event, s.source_distance)
+        };
         if !self.started {
             self.started = true;
             (self.last_gear, self.last_parking, self.last_coupled, self.last_engine, self.last_cranking) = (s.gear, s.parking_brake, s.trailer_coupled, s.engine_on, s.cranking);
@@ -739,18 +753,24 @@ impl OneShots {
             self.variant = self.variant.wrapping_add(1);
             let real = self.real.get().and_then(|r| if r.gear.is_empty() { None } else { Some(r.gear[self.variant % r.gear.len()].clone()) });
             let clunk = self.bank.clunk.clone();
-            self.shot(audio, real, &clunk, bus(Bus::Effects, "effects/air_gear_3"));
+            self.shot(audio, real, &clunk, bus(Bus::Effects, "effects/air_gear_3"), true);
         }
         if s.parking_brake != self.last_parking && let Some(sl) = &mut self.slots {
             // Set and release are two events (audit F5).
             self.last_parking = s.parking_brake;
             sl.fire(if s.parking_brake { "stick_park_brake" } else { "stick_park_brake_off" });
+            if s.parking_brake && sl.has("air_brake") {
+                // `sound-rules` 3.3 `[measured]`: setting the park brake also starts `effects/air_brake` at full pressure.
+                sl.set("air_brake", "air_pressure", 1.0);
+                sl.fire("air_brake");
+                self.since_hiss = 0.0;
+            }
         }
         if s.parking_brake != self.last_parking {
             self.last_parking = s.parking_brake;
             let real = self.real.get().and_then(|r| r.parking.clone());
             let parking = self.bank.parking.clone();
-            self.shot(audio, real, &parking, bus(Bus::Interior, "interior/stick_park_brake"));
+            self.shot(audio, real, &parking, bus(Bus::Interior, "interior/stick_park_brake"), false);
         }
         let brake = s.brake.clamp(0.0, 1.0);
         self.brake_peak = if brake > 0.05 { self.brake_peak.max(brake) } else { self.brake_peak };
@@ -768,7 +788,7 @@ impl OneShots {
             let real = self.real.get().and_then(|r| r.air_pick(AIR_VARIANT, s.air_pressure, self.variant));
             let hiss = self.bank.hiss.clone();
             let event = if AIR_VARIANT == AirVariant::Two { "effects/air_brake_2" } else { "effects/air_brake_3" };
-            self.shot(audio, real, &hiss, gain * s.air_pressure.clamp(0.0, 1.0) * bus(Bus::Effects, event));
+            self.shot(audio, real, &hiss, gain * s.air_pressure.clamp(0.0, 1.0) * bus(Bus::Effects, event), true);
             self.since_hiss = 0.0;
         }
         if brake <= 0.05 {
@@ -854,7 +874,7 @@ impl OneShots {
             let pick = self.real.get().and_then(|r| if starting { r.engine_start.clone() } else { r.engine_stop.clone() });
             if let Some((sound, level)) = pick {
                 self.shots.real += 1;
-                audio.play(&sound, VoiceParams { gain: level * bus(Bus::Engine, "engine/engine"), ..VoiceParams::default() }, false);
+                audio.play(&sound, VoiceParams { gain: level * bus(Bus::Engine, "engine/engine"), cab: true, ..VoiceParams::default() }, false);
             }
         }
         // Wipers: the out stroke starts when the sweep leaves its park, the back stroke at the outer edge.
@@ -874,7 +894,7 @@ impl OneShots {
         match (s.gear < 0 && s.engine_on, self.reverse) {
             (true, None) => {
                 if let Some((sound, level)) = self.real.get().and_then(|r| r.reverse.clone()) {
-                    self.reverse = audio.play(&sound, VoiceParams { gain: level * reverse, ..VoiceParams::default() }, true);
+                    self.reverse = audio.play(&sound, VoiceParams { gain: level * reverse, cab: true, ..VoiceParams::default() }, true);
                     self.loop_level[1] = (level, reverse);
                 }
             }
@@ -901,7 +921,7 @@ impl OneShots {
             for (pick, event) in picks.into_iter().flatten().zip(events) {
                 if let Some((sound, level)) = pick {
                     self.shots.real += 1;
-                    audio.play(&sound, VoiceParams { gain: level * bus(Bus::Effects, event), ..VoiceParams::default() }, false);
+                    audio.play(&sound, VoiceParams { gain: level * bus(Bus::Effects, event), cab: true, ..VoiceParams::default() }, false);
                 }
             }
         }
@@ -913,8 +933,8 @@ impl OneShots {
             (true, None) => {
                 if let Some([start, looped, _]) = self.real.get().and_then(|r| r.air_horn.clone()) {
                     self.shots.real += 1;
-                    audio.play(&start.0, VoiceParams { gain: start.1 * air_horn, ..VoiceParams::default() }, false);
-                    self.air_horn = audio.play(&looped.0, VoiceParams { gain: looped.1 * air_horn, ..VoiceParams::default() }, true);
+                    audio.play(&start.0, VoiceParams { gain: start.1 * air_horn, cab: true, ..VoiceParams::default() }, false);
+                    self.air_horn = audio.play(&looped.0, VoiceParams { gain: looped.1 * air_horn, cab: true, ..VoiceParams::default() }, true);
                     self.loop_level[2] = (looped.1, air_horn);
                 }
             }
@@ -923,7 +943,7 @@ impl OneShots {
                 self.air_horn = None;
                 if let Some([_, _, stop]) = self.real.get().and_then(|r| r.air_horn.clone()) {
                     self.shots.real += 1;
-                    audio.play(&stop.0, VoiceParams { gain: stop.1 * air_horn, ..VoiceParams::default() }, false);
+                    audio.play(&stop.0, VoiceParams { gain: stop.1 * air_horn, cab: true, ..VoiceParams::default() }, false);
                 }
             }
             _ => {}
@@ -932,7 +952,7 @@ impl OneShots {
         match (s.horn && !horn_slots.1, self.horn) {
             (true, None) => {
                 let (sound, level) = self.real.get().and_then(|r| r.horn.clone()).unwrap_or_else(|| (self.bank.horn.clone(), 1.0));
-                self.horn = audio.play(&sound, VoiceParams { gain: level * horn, ..VoiceParams::default() }, true);
+                self.horn = audio.play(&sound, VoiceParams { gain: level * horn, cab: true, ..VoiceParams::default() }, true);
                 self.loop_level[3] = (level, horn);
             }
             (false, Some(id)) => {
@@ -949,7 +969,7 @@ impl OneShots {
         for (k, (id, gain)) in targets.into_iter().enumerate() {
             if let Some(id) = id
                 && (self.loop_level[k].1 - gain).abs() > 1e-4
-                && audio.set(id, VoiceParams { gain: self.loop_level[k].0 * gain, ..VoiceParams::default() }).is_ok()
+                && audio.set(id, VoiceParams { gain: self.loop_level[k].0 * gain, cab: k > 0, ..VoiceParams::default() }).is_ok()
             {
                 self.loop_level[k].1 = gain;
             }

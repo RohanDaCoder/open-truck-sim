@@ -177,7 +177,8 @@ impl SlotEvents {
             }
             i.inst.advance(dt);
             let g = gain(i.bus, &i.event);
-            i.inst.apply(audio, &|v, pitch| VoiceParams { gain: v * g, pitch, ..VoiceParams::default() });
+            let cab = i.bus != Bus::Interior;
+            i.inst.apply(audio, &|v, pitch| VoiceParams { gain: v * g, pitch, cab, ..VoiceParams::default() });
             // Ended: its stop command ran, or nothing sounds any more after the start (one-shots played out).
             if i.inst.finished() || (!i.held && i.inst.cursor() > 0.0 && i.inst.sounding().next().is_none()) {
                 i.running = false;
