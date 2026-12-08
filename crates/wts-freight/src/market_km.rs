@@ -210,6 +210,49 @@ pub fn scaled_between(graph: &Graph, cost: &[(f32, f32)], leaving: &Leaving, arr
     })
 }
 
+/// The lanes of the cheapest way from snap node `from` to snap node `to`, as [`scaled_between`] finds
+/// it (for tracing a km difference).
+pub fn path_between(graph: &Graph, cost: &[(f32, f32)], leaving: &Leaving, arriving: &Leaving, from: u32, to: u32) -> Vec<u32> {
+    let mut best = vec![f32::INFINITY; graph.edges.len()];
+    let mut prev = vec![u32::MAX; graph.edges.len()];
+    let mut heap = std::collections::BinaryHeap::new();
+    let blocked = |e: u32| graph.edges[e as usize].flags & (eflag::HIDDEN | eflag::TRUCK_CLOSED) != 0;
+    for &e in leaving.of(from) {
+        if !blocked(e) {
+            best[e as usize] = 0.0;
+            heap.push(Reverse((0f32.to_bits(), e)));
+        }
+    }
+    while let Some(Reverse((bits, e))) = heap.pop() {
+        let g = f32::from_bits(bits);
+        if g > best[e as usize] {
+            continue;
+        }
+        let edge = &graph.edges[e as usize];
+        for &v in &graph.succ[edge.succ_start as usize..edge.succ_start as usize + edge.succ_count as usize] {
+            let t = link::edge(v);
+            let ng = if link::kind(v) == link::CONTINUE { g + cost[e as usize].0 } else { g };
+            if ng < best[t as usize] {
+                best[t as usize] = ng;
+                prev[t as usize] = e;
+                if !blocked(t) {
+                    heap.push(Reverse((ng.to_bits(), t)));
+                }
+            }
+        }
+    }
+    let Some(mut e) = arriving.of(to).iter().copied().filter(|&e| best[e as usize].is_finite()).min_by(|&a, &b| (best[a as usize] + cost[a as usize].0).total_cmp(&(best[b as usize] + cost[b as usize].0))) else {
+        return Vec::new();
+    };
+    let mut out = vec![e];
+    while prev[e as usize] != u32::MAX && out.len() < 1_000_000 {
+        e = prev[e as usize];
+        out.push(e);
+    }
+    out.reverse();
+    out
+}
+
 /// The table for every yard, one search a yard on the pool: snap node to snap node (11.7 (3)). A graph
 /// without snap nodes (an old cache) falls back to gate-lane starts and arrive targets.
 pub fn build(graph: &Graph, cost: &[(f32, f32)], sites: &[Site], jobs: &Jobs) -> KmTable {
