@@ -75,6 +75,7 @@ mod pick;
 mod save;
 mod shot;
 mod sign_route;
+mod cost_hook;
 mod spikes;
 #[cfg(feature = "telemetry")]
 mod telemetry;
@@ -104,6 +105,14 @@ pub struct Common {
     pub cache: PathBuf,
     pub map: String,
     pub jobs: usize,
+}
+
+/// The drive after the menu runs in a new process: winit makes one event loop per process, and the menu has
+/// used it.
+fn start_drive(c: &Common, rest: Vec<String>) -> anyhow::Result<()> {
+    let status = std::process::Command::new(std::env::current_exe()?).arg("play").arg("--game").arg(&c.game).args(["--map", &c.map]).arg("--cache").arg(&c.cache).args(rest).status()?;
+    anyhow::ensure!(status.success(), "the drive ended with {status}");
+    Ok(())
 }
 
 /// Takes `--name value` out of `args`.
@@ -1085,6 +1094,7 @@ fn main() -> Result<()> {
         #[cfg(feature = "telemetry")]
         "telemetry" => telemetry::run(&c, args),
         "gpu-report" => gputimes::report(args),
+        "cost-diff" => cost_hook::cost_diff(args),
         "px" => compare::px(&args),
         "regions" => compare::regions(&args),
         "parity" => parity::parity(&c, args),
@@ -1122,7 +1132,7 @@ fn main() -> Result<()> {
                     if let Some((dir, slot)) = from {
                         rest.extend(["--profile".to_string(), dir.display().to_string(), "--save-slot".to_string(), slot]);
                     }
-                    fly::play::play(&c, rest)
+                    start_drive(&c, rest)
                 }
                 ui::front_end::Outcome::Quit => Ok(()),
             }
