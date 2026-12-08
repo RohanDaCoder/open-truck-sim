@@ -30,6 +30,7 @@ use crate::limits::Limits;
 use crate::params::TypeDefaults;
 use crate::signals::SignalSet;
 use crate::speed::{Drive, Env, LaneLimits, Mover, Plan, curve_speed, grip, lane_speed};
+use crate::zones::Zones;
 
 /// Size of the vehicle pool.
 pub const MAX_VEHICLES: usize = 32;
@@ -37,7 +38,7 @@ pub const MAX_VEHICLES: usize = 32;
 const PATH: usize = 8;
 /// Points of the lane ahead looked at per vehicle and step.
 const AHEAD_POINTS: usize = 40;
-const CANDIDATES: usize = 4096;
+const CANDIDATES: usize = 8192;
 
 /// Braking the spawn speed is chosen for (ours: the spawn rules are not stock yet), m/s2.
 const SPAWN_BRAKE: f32 = 2.5;
@@ -45,14 +46,10 @@ const SPAWN_BRAKE: f32 = 2.5;
 /// `ai_stop_distance`: the profile's `stop_distance`, 0.5 m in every stock
 /// profile (spec 11).
 const STOP_MARGIN: f32 = 0.5;
-/// Farther than this from the player a vehicle is taken out, meters.
-pub const DESPAWN: f64 = 500.0;
-/// Vehicles appear between these distances from the player, meters.
-pub const SPAWN_NEAR: f64 = 150.0;
-pub const SPAWN_FAR: f64 = 450.0;
-/// During the first seconds the roads are filled closer in.
-const FILL_NEAR: f64 = 40.0;
-const FILL_SECONDS: f64 = 2.0;
+/// Spawn candidates: lanes starting within this of the player, meters (the forward remove distance and a margin).
+const REACH: f64 = crate::params::REMOVE_DISTANCE_FORWARD as f64 + 150.0;
+/// The zones' update cycle, seconds (spec A 0).
+const ZONE_CYCLE: f32 = 0.1;
 /// Room kept between a vehicle's side and the player's vehicle, meters: used by
 /// both the swept oriented-box test and the long-range lane-entry check.
 const SIDE_ROOM: f32 = 0.05;
@@ -278,6 +275,11 @@ pub struct Sim {
     target: usize,
     candidates: Vec<u32>,
     candidates_at: [f64; 2],
+    /// Spawn and remove zones (spec A 1), updated every 0.1 s.
+    zones: Zones,
+    zone_clock: f32,
+    /// The active camera's ground position and forward; the truck's when never set.
+    camera: Option<([f64; 2], [f32; 2])>,
     time: f64,
     rng: u64,
     /// Name index of the `stop` traffic rule token, `u16::MAX` if the graph has none.
@@ -419,7 +421,7 @@ impl Sim {
         let (stop_time, stop_speed) = stop_params.unwrap_or((0.5, 0.5));
         let target = target.min(kinds.len()).min(MAX_VEHICLES);
         let slots = crate::lanes::lane_slots(&graph);
-        Sim { graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
+        Sim { graph, signals, kinds, cars: [NO_CAR; MAX_VEHICLES], target, candidates: Vec::with_capacity(CANDIDATES), candidates_at: [f64::NAN; 2], zones: Zones::new(), zone_clock: 0.0, camera: None, time: 0.0, rng: 0x9E37_79B9_7F4A_7C15, stop_rule, stop_time, stop_speed, ahead: [LanePoint::default(); AHEAD_POINTS], player_still: 0.0, touching: 0, slots, limits: None, stats: Stats { min_gap: f32::INFINITY, min_player_gap: f32::INFINITY, ..Stats::default() } }
     }
 
     pub fn set_signals(&mut self, signals: Arc<SignalSet>) {
@@ -427,6 +429,12 @@ impl Sim {
     }
 
     /// The country speed-limit tables (`Limits::load`): urban and max limits for the speed bands.
+    /// The active camera, once a frame: ground position and look direction. Without
+    /// it the camera zones follow the truck.
+    pub fn set_camera(&mut self, position: [f64; 3], forward: [f32; 3]) {
+        self.camera = Some(([position[0], position[2]], [forward[0], forward[2]]));
+    }
+
     pub fn set_limits(&mut self, limits: Limits) {
         self.limits = (!limits.is_empty()).then_some(limits);
     }
@@ -482,7 +490,7 @@ impl Sim {
         self.candidates_at = p;
         self.candidates.clear();
         let g = &*self.graph;
-        let reach = SPAWN_FAR + 150.0;
+        let reach = REACH;
         for (si, sector) in g.sectors.iter().enumerate() {
             let (x0, z0) = (f64::from(sector.x) * wts_nav::SECTOR_SIZE, f64::from(sector.z) * wts_nav::SECTOR_SIZE);
             if x0 > p[0] + reach || x0 + wts_nav::SECTOR_SIZE < p[0] - reach || z0 > p[1] + reach || z0 + wts_nav::SECTOR_SIZE < p[1] - reach {
@@ -507,7 +515,6 @@ impl Sim {
         if self.candidates.is_empty() {
             return;
         }
-        let near = if self.time < FILL_SECONDS { FILL_NEAR } else { SPAWN_NEAR };
         for _ in 0..8 {
             let alive = self.cars.iter().filter(|c| c.alive).count();
             if alive >= self.target {
@@ -519,7 +526,7 @@ impl Sim {
             let s = 2.0 + (self.random() % 1024) as f32 / 1024.0 * (length - 4.0);
             let (position, forward) = at(&self.graph, edge, s);
             let to_player = (position[0] - player.position[0]).hypot(position[2] - player.position[2]);
-            if to_player < near || to_player > SPAWN_FAR {
+            if !self.zones.accepts([position[0], position[2]], [forward[0], forward[2]]) {
                 continue;
             }
             if self.cars.iter().any(|c| c.alive && (c.position[0] - position[0]).hypot(c.position[2] - position[2]) < 25.0) {
@@ -575,6 +582,12 @@ impl Sim {
     /// Advances every vehicle by `dt` seconds and writes the pool's poses.
     pub fn step(&mut self, dt: f32, player: &Player, out: &mut [Pose; MAX_VEHICLES]) {
         wts_trace::zone!("traffic step");
+        self.zone_clock -= dt;
+        if self.zone_clock <= 0.0 {
+            self.zone_clock += ZONE_CYCLE;
+            let truck = ([player.position[0], player.position[2]], player.parts[0].forward);
+            self.zones.update(self.camera.unwrap_or(truck), truck, ZONE_CYCLE);
+        }
         self.refresh_candidates(player);
         self.spawn(player);
         let signals = self.signals.clone();
@@ -809,7 +822,9 @@ impl Sim {
                 c.path[PATH - 1] = NONE;
                 c.path_len -= 1;
             }
-            let far = (c.position[0] - player.position[0]).hypot(c.position[2] - player.position[2]) > DESPAWN;
+            // Stock removal (spec A 7): outside every zone's keep region, 30 s predicted. Not
+            // yet: the 4 s unseen timer (no draw signal) and the trailer-end test.
+            let far = !self.zones.keeps([c.position[0], c.position[2]], [c.forward[0] * speed, c.forward[2] * speed]);
             let ended = gone || (c.dead_end && c.path_len == 0 && g.edges[c.edge as usize].length - c.s - kind_i.front < 3.0 && speed < 0.5);
             if far || ended || c.still > STUCK {
                 c.alive = false;
