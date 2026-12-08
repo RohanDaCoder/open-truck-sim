@@ -473,14 +473,17 @@ fn needed(pos: [f64; 3], known: Option<&BTreeSet<SectorId>>) -> impl Iterator<It
 }
 
 /// The collision a tick may look at: up to four sectors (`REACH` is far less
-/// than a sector, so a position needs at most 2 by 2).
+/// than a sector, so a position needs at most 2 by 2), and the `coll` floors of up to four obstacle
+/// sectors ([`CollisionView::with_floors`]).
 #[derive(Clone, Default)]
 pub struct CollisionView {
     sectors: [Option<Arc<SectorCollision>>; 4],
+    floors: [Option<Arc<wts_world::collide::SectorCollide>>; 4],
 }
 
 impl CollisionView {
-    /// The nearest ground along a ray from a world position.
+    /// The nearest ground along a ray from a world position: the drawn ground, or a `coll` part's triangle
+    /// that is not `invis` (spec item-collision-and-curves 10: stock wheels stand on those, from either side).
     pub fn cast(&self, from: [f64; 3], dir: [f32; 3], max: f32) -> Option<Hit> {
         let mut best: Option<Hit> = None;
         for s in self.sectors.iter().flatten() {
@@ -490,7 +493,23 @@ impl CollisionView {
                 }
             }
         }
+        for s in self.floors.iter().flatten() {
+            if let Some((distance, normal)) = s.cast_ground(from, dir, best.map_or(max, |b| b.distance)) {
+                if best.is_none_or(|b| distance < b.distance) {
+                    best = Some(Hit { distance, normal });
+                }
+            }
+        }
         best
+    }
+
+    /// This view with the `coll` floors of `obstacles` as ground too. No allocation.
+    pub fn with_floors<'a>(&self, obstacles: impl IntoIterator<Item = &'a Arc<wts_world::collide::SectorCollide>>) -> CollisionView {
+        let mut v = CollisionView { sectors: self.sectors.clone(), floors: Default::default() };
+        for (slot, s) in v.floors.iter_mut().zip(obstacles) {
+            *slot = Some(s.clone());
+        }
+        v
     }
 
     /// A view of fixed sectors (tests and tools).
