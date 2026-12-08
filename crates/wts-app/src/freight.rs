@@ -31,6 +31,9 @@ use crate::ui::route as shown;
 use crate::ui::{DESIGN_HEIGHT, DESIGN_WIDTH};
 use crate::{Common, take};
 
+/// Speed (m/s) above which the truck counts as moving for the GPS yard start (gps-complete.md 7.8: the event is not
+/// read; the first measured moving frame was 0.39 m/s). An assumption, named in the done note.
+pub(super) const MOVING_MS: f64 = 0.1;
 /// The scripted run starts turning in to the unloading place this far before the route's end, metres.
 const TURN_IN_M: f64 = 12.0;
 /// A scripted run that stands this long against something gives up, seconds.
@@ -272,46 +275,64 @@ pub(super) struct GpsStrip {
     scratch: Arc<Mutex<wts_nav::gps::SearchScratch>>,
     pending: Option<Handle<Option<GpsRoute>>>,
     route: Option<GpsRoute>,
+    /// A search asked for, made on the next frame (the truck's item is known there).
+    want: Option<GpsStart>,
 }
 
 impl GpsStrip {
     /// None when the item graph does not build (the strip then shows the lane route's numbers).
     pub fn new(vfs: &Vfs, jobs: &Jobs, source: &Site, dest: &Site, target: GpsTarget) -> Option<Self> {
         let gps = wts_freight::route::gps_graph(vfs, jobs)?;
-        Some(Self { gps, sites: Arc::new(vec![source.clone(), dest.clone()]), target, scratch: Arc::default(), pending: None, route: None })
+        Some(Self { gps, sites: Arc::new(vec![source.clone(), dest.clone()]), target, scratch: Arc::default(), pending: None, route: None, want: None })
     }
 
-    /// A new search (3.2); the route in use stays until it is in.
-    pub fn search(&mut self, jobs: &Jobs, start: GpsStart) {
-        let (gps, sites, scratch) = (self.gps.clone(), self.sites.clone(), self.scratch.clone());
-        let req = GpsRequest { start, target: self.target };
-        self.pending = Some(jobs.spawn(move || {
-            let mut sc = scratch.lock().unwrap_or_else(|e| e.into_inner());
-            wts_freight::route::gps_search(&gps, &sites, &req, &mut sc)
-        }));
+    /// Asks for a new search (3.2), made on the next frame from where the truck is then; the route in use stays
+    /// until it is in.
+    pub fn search(&mut self, start: GpsStart) {
+        self.want = Some(start);
+    }
+
+    /// The item under the truck: its uid and whether it is a prefab (7.3).
+    fn item_under(graph: &Graph, pos: [f64; 3]) -> (u64, bool) {
+        graph.nearest(pos, 1.0).map_or((0, false), |h| {
+            let e = &graph.edges[h.edge as usize];
+            (graph.items[e.item as usize].uid, e.curve_flags != 0)
+        })
     }
 
     /// This frame's shown pair (game metres, seconds; 8.2), None until a route is in. A route the truck left
-    /// (7.3) is dropped and searched again from the truck.
-    pub fn frame(&mut self, jobs: &Jobs, graph: &Graph, pos: [f64; 3], lockstep: bool) -> Option<[f64; 2]> {
+    /// (7.3) is dropped and searched again from the truck. `moving`: the truck moved this frame (7.8).
+    pub fn frame(&mut self, jobs: &Jobs, graph: &Graph, pos: [f64; 3], moving: bool, lockstep: bool) -> Option<[f64; 2]> {
+        let (item, prefab) = Self::item_under(graph, pos);
+        if let Some(start) = self.want.take() {
+            let (gps, sites, scratch) = (self.gps.clone(), self.sites.clone(), self.scratch.clone());
+            let req = GpsRequest { start, target: self.target };
+            // 7.3: the request stores the item under the truck, a prefab's only (0 for none or a road).
+            let plan_item = if prefab { item } else { 0 };
+            self.pending = Some(jobs.spawn(move || {
+                let mut sc = scratch.lock().unwrap_or_else(|e| e.into_inner());
+                let mut r = wts_freight::route::gps_search(&gps, &sites, &req, &mut sc)?;
+                r.plan_item = plan_item;
+                Some(r)
+            }));
+        }
         if self.pending.as_ref().is_some_and(|h| lockstep || h.is_done()) {
             match self.pending.take().and_then(Handle::join) {
                 Some(r) => {
                     let all = wts_nav::gps::shown::shown(&r.entries, wts_nav::gps::shown::Arm::A { next: 0, d: 0.0 }, false);
-                    println!("job: GPS route of {:.2} km, {:.1} min over {} entries; searched on a worker in {:.1} ms ({} pops)", all[0] / 1000.0, all[1] / 60.0, r.entries.len(), r.search_ms, r.pops);
+                    println!("job: GPS route of {:.2} km, {:.1} min over {} entries; searched on a worker in {:.1} ms ({} pops); planned on item {:#x}", all[0] / 1000.0, all[1] / 60.0, r.entries.len(), r.search_ms, r.pops, r.plan_item);
                     self.route = Some(r);
                 }
                 None => println!("job: no GPS route to the destination"),
             }
         }
         let r = self.route.as_mut()?;
-        let item = graph.nearest(pos, 1.0).map_or(0, |h| graph.items[graph.edges[h.edge as usize].item as usize].uid);
-        let (pair, drop) = r.frame(pos, item);
+        let (pair, drop) = r.frame(pos, item, moving);
         if drop {
             self.route = None;
-            if self.pending.is_none() {
+            if self.pending.is_none() && self.want.is_none() {
                 println!("job: off the GPS route (7.3): searching again from here");
-                self.search(jobs, GpsStart::Truck(pos));
+                self.want = Some(GpsStart::Truck(pos));
             }
             return None;
         }
@@ -1131,7 +1152,7 @@ impl Job {
         };
         job.search(jobs, Some(o.from), start.0);
         if let Some(g) = job.gps.as_mut() {
-            g.search(jobs, GpsStart::Yard(0)); // 3.3: the job starts in the source yard
+            g.search(GpsStart::Yard(0)); // 3.3, 7.1: the job starts in the source yard
         }
         Ok(job)
     }
@@ -1801,7 +1822,7 @@ impl Job {
             let left_m = if self.stage == Stage::Driving { self.tracker.remaining(line) + self.yard_m } else { (truck.position[0] - self.dest_at[0]).hypot(truck.position[2] - self.dest_at[2]) };
             let left_km = left_m * self.scale / 1000.0;
             // The strip shows the GPS route's pair (gps-complete.md 8.2); the lane route's numbers until it is in.
-            let gps = self.gps.as_mut().and_then(|g| g.frame(jobs, &self.graph, truck.position, self.lockstep));
+            let gps = self.gps.as_mut().and_then(|g| g.frame(jobs, &self.graph, truck.position, truck.speed.abs() > MOVING_MS, self.lockstep));
             let [metres, seconds] = gps.unwrap_or([left_km * 1000.0, left_km / self.avg_kph * 3600.0]);
             shown::progress(self.tracker.segment, seconds, metres, !self.metric, &self.dest_name);
             let off = self.stage == Stage::Driving && self.tracker.off > OFF_ROUTE_M && (!self.script || self.leg == Leg::Road);

@@ -69,7 +69,7 @@ fn s11_1_barstow_to_gpw_san_diego() {
 
     let req = GpsRequest { start: GpsStart::Truck(truck), target: GpsTarget::Site(gpw, true) };
     let mut r = route::gps_search(&w.gps, &w.sites, &req, &mut SearchScratch::default()).expect("a route");
-    let pair = r.frame(w.gps.node_pos(start), 0).0;
+    let pair = r.frame(w.gps.node_pos(start), 0, false).0;
     let (dist_mi, min) = (shown::strip_distance(pair[0], true), shown::minutes(pair[1]));
     println!(
         "{} edges, cost {:.2}, {} pops, {:.0} ms; shown {:.1} m / {:.1} s; strip \"{} h {} min; {dist_mi} mi\"; panel {:?}",
@@ -103,7 +103,7 @@ fn s11_3_a_pickup_truck_to_trailer_in_the_yard() {
     let d = (0..3).map(|i| (w.gps.node_pos(node)[i] - truck[i]).powi(2)).sum::<f64>().sqrt();
     let req = GpsRequest { start: GpsStart::Yard(elegrid), target: GpsTarget::Site(elegrid, false) };
     let mut r = route::gps_search(&w.gps, &w.sites, &req, &mut SearchScratch::default()).expect("a route");
-    let pair = r.frame(truck, 0).0;
+    let pair = r.frame(truck, 0, false).0;
     println!("truck {d:.2} m from the node; shown {:.2} m / {:.1} s; panel {:?}", pair[0], pair[1], shown::panel_distance(pair[0], true));
     assert!((d - 85.40).abs() < 0.05, "truck to node {d}");
     assert!((pair[0] - 256.21).abs() < 0.05 && (pair[1] - 14.9).abs() < 0.05, "shown {pair:?}");
@@ -156,4 +156,38 @@ fn s9_offer_km_seven_pairs() {
         }
     }
     assert!(bad.is_empty(), "pairs off: {bad:?}");
+}
+
+/// 7.3, 7.8, 12 item 26: Barstow Elegrid yard, quick job to GPW San Diego, planned from the company node with the truck
+/// on the yard prefab. Standing: arm A from entry 0, 328,925.81 + 3 x 32.03 = 329,021.9. After the first move: arm A
+/// from the yard exit entry (exit node 0x5371F032E69A35AD, suffix 328,645.84, own 90.00): d 64.85 gives 328,840.40.
+/// The route is kept on the yard prefab at any distance and never searched again.
+#[test]
+#[ignore]
+fn s7_8_yard_start_keeps_the_route_and_moves_to_the_exit_entry() {
+    let Some(w) = world() else { return eprintln!("skipped: no install") };
+    let (elegrid, gpw) = (site(&w, "ele_epw_svc", "barstow"), site(&w, "gpw_rd_grg", "san_diego"));
+    let req = GpsRequest { start: GpsStart::Yard(elegrid), target: GpsTarget::Site(gpw, true) };
+    let mut r = route::gps_search(&w.gps, &w.sites, &req, &mut SearchScratch::default()).expect("a route");
+    let node = w.gps.node_pos(GpsGraph::node_of(r.entries[0].state));
+    assert_eq!(uid(&w, GpsGraph::node_of(r.entries[0].state)), 0x5371_F030_561A_35AC, "company node");
+    // The exit entry: node 0x5371F032E69A35AD, own 90.00, suffix 328,645.84.
+    let exit = r.entries.iter().position(|e| uid(&w, GpsGraph::node_of(e.state)) == 0x5371_F032_E69A_35AD).expect("exit entry");
+    println!("suffix(0) {:.2}, exit entry {exit}: own {:.2}, suffix {:.2}", r.entries[0].suffix[0], r.entries[exit].own[0], r.entries[exit].suffix[0]);
+    assert!((r.entries[0].suffix[0] - 328_925.81).abs() < 0.15, "suffix(0)");
+    assert!((r.entries[exit].own[0] - 90.00).abs() < 0.01 && (r.entries[exit].suffix[0] - 328_645.84).abs() < 0.15, "exit entry");
+    // 7.3: the request stored the yard prefab under the truck (3.3: node between road 0x5371F0304C1A11B9 and this prefab).
+    const YARD: u64 = 0x5381_91CC_52B6_0001;
+    r.plan_item = YARD;
+    // Standing 32.03 m from the company node: arm A from entry 0.
+    let at = [node[0] + 32.03, node[1], node[2]];
+    let (pair, drop) = r.frame(at, YARD, false);
+    println!("standing: {:.2}", pair[0]);
+    assert!(!drop && (pair[0] - 329_021.9).abs() < 0.2, "standing {pair:?}");
+    // Kept on the yard prefab at any distance (no drop, no search), still arm A from entry 0 while standing.
+    let far = [node[0] + 400.0, node[1], node[2]];
+    let (pair, drop) = r.frame(far, YARD, false);
+    assert!(!drop && (pair[0] - (r.entries[0].suffix[0] + 3.0 * 400.0)).abs() < 1e-6, "far {pair:?}");
+    // Off the planning item with no match and over 50 m from entry 0: the normal 7.3 drop.
+    assert!(r.frame(far, 0, false).1, "dropped off the yard prefab");
 }

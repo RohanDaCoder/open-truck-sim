@@ -342,20 +342,33 @@ pub struct GpsRoute {
     /// First entry not yet passed (7.7), and the last matched entry.
     pub front: usize,
     pub last: Option<usize>,
+    /// Prefab item under the truck when the route was asked for (0 for none or a road): while the truck is on it the
+    /// route is kept at any distance (7.3 planning-item exemption).
+    pub plan_item: u64,
+    /// The truck has moved since the route was planned (7.8: arm A from entry 0 until then).
+    pub moved: bool,
 }
 
 impl GpsRoute {
     /// The shown pair this frame (8.2) for the truck at `pos` on the map item `truck_item` (uid, 0 for none).
     /// Returns the pair and whether the route is to be dropped (7.3: no match, more than 50 m from the first entry).
-    pub fn frame(&mut self, pos: [f64; 3], truck_item: u64) -> ([f64; 2], bool) {
+    /// `moving`: the truck moved this frame (7.8).
+    pub fn frame(&mut self, pos: [f64; 3], truck_item: u64, moving: bool) -> ([f64; 2], bool) {
         if self.entries.is_empty() {
             return (shown::shown(&self.entries, Arm::Empty, false), false);
         }
         let n = self.entries.len();
+        let dist = |i: usize| (0..3).map(|k| (self.entries[i].pos[k] - pos[k]).powi(2)).sum::<f64>().sqrt();
+        self.moved |= moving;
+        // 7.3 planning-item exemption: on the prefab it was planned on, the route is on route before any match or 50 m
+        // test. 7.8: standing, arm A from entry 0; once moved, arm A from the front entry.
+        if self.plan_item != 0 && truck_item == self.plan_item {
+            let next = if self.moved { self.front } else { 0 };
+            return (shown::shown(&self.entries, Arm::A { next, d: dist(next) }, false), false);
+        }
         let at = self.last.unwrap_or(self.front);
         // Entry k (k >= 1) is reached over its item: on that item the truck is between entries k - 1 and k.
         let hit = (truck_item != 0).then(|| shown::rematch(|i| if i == 0 { 0 } else { self.uids[i] }, n, at, truck_item)).flatten();
-        let dist = |i: usize| (0..3).map(|k| (self.entries[i].pos[k] - pos[k]).powi(2)).sum::<f64>().sqrt();
         let arm = match hit {
             Some(k) => {
                 self.last = Some(k);
@@ -430,7 +443,7 @@ pub fn route_of(gps: &GpsGraph, path: &[GEdge], start: u32, start_item: u32, cos
             Some((c, along))
         }))
         .collect();
-    GpsRoute { entries, uids, curves, cost, pops, search_ms, front: 0, last: None }
+    GpsRoute { entries, uids, curves, cost, pops, search_ms, front: 0, last: None, plan_item: 0, moved: false }
 }
 
 /// Time compression of `item` as its edges at `state`'s node carry it (section 4); 20 when none is found.

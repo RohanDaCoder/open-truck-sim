@@ -19,6 +19,7 @@ pub mod ferry;
 pub mod graph;
 pub mod length;
 pub mod load;
+pub mod place;
 pub mod ppdnav;
 pub mod search;
 pub mod shown;
