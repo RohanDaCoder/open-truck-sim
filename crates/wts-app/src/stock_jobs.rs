@@ -16,12 +16,13 @@ pub(super) fn stock_wanted() -> bool {
 /// The stock generator (`wts_freight::market`, job-offers.md) at minute 600 of a new profile (one
 /// visited city, skills at rank 0, `seed` low 32 bits seeding it), and the offers of `city`'s
 /// companies as the job list shows them (job-offers-answers.md: company order then slot order,
-/// sorted by pay high to low, then destination city A-Z, then the soonest expiry), with the quick-job
+/// sorted by pay high to low, then destination city A-Z, then the soonest expiry; the third field marks
+/// `market::first_job`, the offer a new career in `city` starts with), with the quick-job
 /// pay of `wts_economy::pay` at level 0. Each offer carries a line saying what the generator drew.
 /// Destination km is the yard km table (`market_km`, tc x lane length). Ours, not stock: the drive
 /// starts from the source's first load place a 53 ft trailer fits (`offers::leave`, draw 0).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn stock_offers(vfs: &Vfs, jobs: &Jobs, graph: &wts_nav::Graph, fdefs: &Defs, fsites: &[sites::Site], nav_path: &Path, city: &str, seed: u64) -> anyhow::Result<Vec<(offers::Offer, String)>> {
+pub(super) fn stock_offers(vfs: &Vfs, jobs: &Jobs, graph: &wts_nav::Graph, fdefs: &Defs, fsites: &[sites::Site], nav_path: &Path, city: &str, seed: u64) -> anyhow::Result<Vec<(offers::Offer, String, bool)>> {
     use wts_freight::{market, market_input, market_km};
     let cost = wts_freight::mode0::costs(graph, &wts_freight::mode0::Limits::load(vfs), &wts_freight::mode0::lane_classes(vfs), &wts_freight::mode0::Params::default());
     let table = market_km::load_or_build(graph, &cost, fsites, jobs, &nav_path.with_extension("yardkm"))?;
@@ -42,7 +43,7 @@ pub(super) fn stock_offers(vfs: &Vfs, jobs: &Jobs, graph: &wts_nav::Graph, fdefs
     m.start(&world);
     let econ = wts_economy::EconomyDefs::load(vfs);
     let first = market::first_job(&world, &m, city);
-    let mut rows: Vec<(i64, String, u32, offers::Offer, String)> = Vec::new();
+    let mut rows: Vec<(i64, String, u32, offers::Offer, String, bool)> = Vec::new();
     for (c, comp) in companies.iter().enumerate().filter(|(_, c)| c.city == city) {
         for (s, slot) in m.slots[c].iter().enumerate() {
             let Some(o) = &slot.offer else { continue };
@@ -75,9 +76,9 @@ pub(super) fn stock_offers(vfs: &Vfs, jobs: &Jobs, graph: &wts_nav::Graph, fdefs
                 pay(wts_economy::JobKind::FreightMarket)
             );
             let offer = offers::Offer { cargo: cg.token.clone(), source: c, dest: o.target, trailer, units: o.units, cargo_kg: o.units as f32 * fc.mass, road_m, map_km: f64::from(o.km), pay: quick as f64, drawn: fdefs.drawable(trailer), from, to, pickup, unload };
-            rows.push((quick, target.city.clone(), o.expiry, offer, line));
+            rows.push((quick, target.city.clone(), o.expiry, offer, line, first == Some((c, s))));
         }
     }
     rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-    Ok(rows.into_iter().map(|r| (r.3, r.4)).collect())
+    Ok(rows.into_iter().map(|r| (r.3, r.4, r.5)).collect())
 }

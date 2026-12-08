@@ -1194,7 +1194,7 @@ fn stock_offers_env() -> anyhow::Result<()> {
     let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
     let list = super::stock_jobs::stock_offers(&vfs, &jobs, &graph, &fdefs, &fsites, &nav_path, &city, seed)?;
     println!("STOCK {city} seed {seed}: {} offers", list.len());
-    for (i, (o, line)) in list.iter().enumerate() {
+    for (i, (o, line, _)) in list.iter().enumerate() {
         println!("STOCK|{}|quick pay {:.0}|{line}", i + 1, o.pay);
     }
     jobs.shutdown();
