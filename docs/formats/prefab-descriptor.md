@@ -1,8 +1,9 @@
-# Prefab descriptor (.ppd), version 0x19 (game 1.62)
+# Prefab descriptor (.ppd), versions 0x16 (ETS2 1.48) and 0x19 (game 1.5x-1.6x)
 
 Confidence: **medium-high**. Field sizes and offsets cross-checked between W, TruckLib (read only) and
 Roadwright `rw-catalog/src/ppd.rs` (our code), which parses all stock 1.62 ATS prefabs. The sample
-checked locally has ppd 0x19, pmd 4, pmg 0x15.
+checked locally has ppd 0x19, pmd 4, pmg 0x15. The 0x16 layout (the BSN pack's prefabs) follows the
+same tables; only two record sizes differ (see "Version history").
 
 ## Sources and licenses
 
@@ -18,11 +19,11 @@ lanes, signs, spawn points. The prefab is registered by a unit in `/def/world/pr
 `model_desc` (the .ppd path), `prefab_desc`, `category`, etc.); the map item (map-sectors.md) picks it by
 token.
 
-## Header (96 bytes)
+## Header (96 bytes), both versions
 
 | Offset | Type | Field |
 |---|---|---|
-| 0 | u32 | version = 0x19 (25) |
+| 0 | u32 | version = 0x16 (22, ETS2 1.48) or 0x19 (25, game 1.5x-1.6x) |
 | 4 | u32 x 11 | counts: node_count, nav_curve_count, sign_count, semaphore_count, spawn_point_count, terrain_point_count, terrain_point_variant_count, map_point_count, trigger_point_count, intersection_count, nav_node_count |
 | 48 | u32 x 12 | table offsets, in this order: nodes, nav_curves, signs, semaphores, spawn_points, terrain_point_positions, terrain_point_normals, terrain_point_variants, map_points, trigger_points, intersections, nav_nodes |
 
@@ -50,10 +51,13 @@ etc. (open question 3).
 The sign model and sign definition live in
 `/def/world/sign.sii`.
 
-**Semaphore (84 bytes)**: float3 position; quaternion rotation; u32 type; f32 x 4 timing (cycle); u32
-x 4 id/profile; the rest unknown. Semaphore profiles in `/def/world/semaphore_profile.sii`.
+**Semaphore (84 bytes at 0x19; 68 at 0x16)**: float3 position; quaternion rotation; u32 type; u32
+semaphore_id; f32 x 4 timing (cycle); u32 x 4 id/profile; the rest unknown. Semaphore profiles in
+`/def/world/semaphore_profile.sii`. The first 68 bytes are laid out the same in both versions; the
+0x19 record ends with four unknown words.
 
-**Spawn point (36 bytes)**: float3 position; quaternion rotation; u32 type; u32 flags. Types 0-25:
+**Spawn point (36 bytes at 0x19 and 0x18; 32 at 0x16)**: float3 position; quaternion rotation;
+u32 type; u32 flags (the flag word is absent in 0x16, which ends after the type). Types 0-25:
 none, trailer, unload_easy, gas, service, truck_stop, weigh_station, truck_dealer, hotel, custom,
 parking, task, meet, company, garage, buy, recruitment, camera, bus_station, unload_medium, unload_hard,
 unload_rigid, weigh_cat, company_unload, trailer_spawn, long_trailer (T; the SCS wiki's list stops
@@ -67,9 +71,9 @@ Trigger/Trajectory items (open question 5).
 
 **Intersection (16 bytes)**: u32 id; f32 radius; u32 flags; u32 range.
 
-**Nav node (188 bytes)**: the lane graph vertices used for AI routing; contains position, rotation, two
-neighbor node sets with 4 entries each, and flags. R reads 188 bytes; semantics are documented only in
-T. Treated as opaque until the traffic AI is built.
+**Nav node (188 bytes at 0x17 and later; 96 at 0x16)**: the lane graph vertices used for AI routing;
+contains position, rotation, two neighbor node sets with 4 entries each, and flags. R reads the
+record as opaque until the traffic AI is built.
 
 **Terrain point variant (8 bytes)**: u32 start; u32 length; indexes the terrain point tables; a node
 picks one by `variant_idx`.
@@ -81,6 +85,24 @@ picks one by `variant_idx`.
 - Junction prefabs: the entry/exit lane counts of each node and the arm angles must fit the connecting
   roads (Roadwright rule D01: within 8 degrees).
 - A model's `terrain_point` positions drive terrain blending to neighboring items.
+
+## Version history (what a reader must know)
+
+The header, and the node, nav curve, sign, map point, trigger point, intersection and terrain point
+variant records, are laid out the same from 0x16 through 0x19 (ConverterPIX `structs/ppd_0x16.h` to
+`ppd_0x19.h`, LGPL-3.0, read for understanding; TruckLib tag `898-last` reads 0x16 with the same
+tables). What changed:
+
+- 0x15 (older than 1.48): nav curve 128 bytes, one word less.
+- 0x16 (ETS2 1.48, the BSN pack): nav curve grows to 132 bytes. Spawn point 32 bytes, semaphore 68,
+  nav node 96.
+- 0x17: the nav node record grows to 188 bytes.
+- 0x18: the spawn point gains a trailing u32 flag word (36 bytes).
+- 0x19 (game 1.5x-1.6x): the semaphore record gains four trailing unknown words (84 bytes).
+
+`rw-catalog/src/ppd.rs` reads 0x16 and 0x19 and rejects the rest; a 0x16 spawn point reports flag
+word 0 (the word does not exist there). 0x17 and 0x18 are known from ConverterPIX but nothing this
+project reads ships them; adding them is a two-line change in `layout()` when one shows up.
 
 ## Open questions
 
