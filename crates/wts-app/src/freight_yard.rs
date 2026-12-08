@@ -1169,3 +1169,26 @@ fn km_pairs_env() -> anyhow::Result<()> {
     jobs.shutdown();
     Ok(())
 }
+
+/// `OTS_STOCK_CITY=barstow OTS_STOCK_SEED=1`: `stock_jobs::stock_offers` of that city, one line an offer.
+#[test]
+#[ignore]
+fn stock_offers_env() -> anyhow::Result<()> {
+    let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let city = std::env::var("OTS_STOCK_CITY").unwrap_or_else(|_| "barstow".into());
+    let seed: u64 = std::env::var("OTS_STOCK_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let vfs = Arc::new(Vfs::open(Path::new(&game))?);
+    let jobs = Jobs::new(0);
+    let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
+    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
+    let fdefs = Defs::load(&vfs);
+    let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
+    let list = super::stock_jobs::stock_offers(&vfs, &jobs, &graph, &fdefs, &fsites, &nav_path, &city, seed)?;
+    println!("STOCK {city} seed {seed}: {} offers", list.len());
+    for (i, (o, line)) in list.iter().enumerate() {
+        println!("STOCK|{}|quick pay {:.0}|{line}", i + 1, o.pay);
+    }
+    jobs.shutdown();
+    Ok(())
+}
+
