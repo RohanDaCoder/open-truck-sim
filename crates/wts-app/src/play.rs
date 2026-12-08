@@ -1612,6 +1612,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let mut drivable_told = false;
     // Private bytes, MiB: after the first minute, the highest and the latest of the 5 s samples.
     let (mut ram_minute, mut ram_high, mut ram_now) = (0.0f64, 0.0f64, 0.0f64);
+    let mut ram_start = 0.0f64; // 5 s in: the start-up payloads must be freed by then (build.rs segment heap)
     // Sectors held when each memory reading was taken: memory steps up with every sector that
     // comes into range, so the growth check compares memory per held sector.
     let (mut held_minute, mut held_now) = (0u64, 0u64);
@@ -2088,6 +2089,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             ram_now = mib(private);
             ram_high = ram_high.max(ram_now);
             held_now = f.streamer.stats().loaded - f.streamer.stats().unloaded;
+            if ram_start == 0.0 && time_s >= 5.0 {
+                ram_start = ram_now;
+            }
             if ram_minute == 0.0 && time_s >= 60.0 {
                 ram_minute = ram_now;
                 held_minute = held_now;
@@ -2096,7 +2100,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
                 println!("  t {time_s:5.1} s  private memory {ram_now:.0} MiB  working set {:.0} MiB  GPU memory {:.0} MiB  streamer counts {:.0} MiB  sectors needed {} held {}  late frames {late_frames}  waited for ground {waits}  route lane {} of {}", mib(working), mib(f.renderer.gpu_bytes()), mib(f.streamer.used_bytes()), f.need.len(), held_now, autopilot.at + 1, autopilot.route.len());
             }
             #[cfg(feature = "mem-sites")]
-            crate::mem_sites::tick(time_s); // mem-sites hook 1 of 2
+            crate::mem_sites::tick(time_s, &f.mem_holders()); // mem-sites hook 1 of 2
             next_log += stall::log_every(); // progress hook: OTS_LOG_EVERY seconds, default 5
             println!("  t {time_s:5.1} s  at {:.1}, {:.1}, {:.1}  {:5.1} mph  gear {}  {:4.0} rpm  steer {:+.2}  throttle {:.2}  brake {:.2}  {:.2} m off the lane centre  driven {odometer:.0} m  lane {}", cur.position[0], cur.position[1], cur.position[2], f64::from(cur.speed) * MPH, cur.gear, cur.rpm, cur.steer, cur.throttle, cur.brake, autopilot.off, autopilot.edge);
             skip_frame = true;
@@ -2268,6 +2272,9 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
             let (per_minute, per_now) = (ram_minute / held_minute.max(1) as f64, ram_now / held_now.max(1) as f64);
             if ram_minute > 0.0 && per_now > 1.25 * per_minute {
                 failures.push(format!("private memory per held sector grew from {per_minute:.0} MiB after the first minute ({held_minute} held) to {per_now:.0} MiB ({held_now} held)"));
+            }
+            if ram_minute > 0.0 && ram_start > ram_minute + 2048.0 {
+                failures.push(format!("private memory 5 s in was {ram_start:.0} MiB, {:.0} MiB over the first minute: the start-up payloads were still being freed (the old process heap took 8 s)", ram_start - ram_minute));
             }
             if f.streamer.stats().failed > 0 {
                 failures.push(format!("{} sectors failed to load", f.streamer.stats().failed));

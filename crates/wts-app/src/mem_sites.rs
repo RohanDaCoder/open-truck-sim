@@ -183,14 +183,15 @@ pub fn report(label: &str, top: usize) {
     INSIDE.set(false);
 }
 
-static NEXT_FULL: AtomicI64 = AtomicI64::new(60);
+static NEXT_FULL: AtomicI64 = AtomicI64::new(0);
 
 /// Called on each 5 s log line: the live heap every time, the site table every 60 s.
-pub fn tick(time_s: f64) {
+pub fn tick(time_s: f64, holders: &str) {
     let (all, big) = live();
     let (_, private) = crate::fly::play::start::memory_bytes();
     let mib = |b: i64| b as f64 / 1048576.0;
     println!("  mem-sites t {time_s:5.1} s private {:.0} MiB = heap live {:.0} MiB (big {:.0}) + not heap {:.0} MiB", mib(private as i64), mib(all), mib(big), mib(private as i64 - all));
+    println!("  mem-sites holders: {holders}");
     if time_s as i64 >= NEXT_FULL.load(Ordering::Relaxed) {
         NEXT_FULL.fetch_add(60, Ordering::Relaxed);
         report(&format!("t {time_s:.0} s"), 20);
