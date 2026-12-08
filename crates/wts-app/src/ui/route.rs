@@ -322,12 +322,21 @@ pub struct JobCard {
 }
 
 static JOB: Mutex<Option<JobCard>> = Mutex::new(None);
+/// Counts [`set_job`] calls, so a painter rebuilds its card texts only when the card changed
+/// (cloning the card every frame allocates).
+static JOB_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// A job begins (or ends, with none).
 pub fn set_job(card: Option<JobCard>) {
     if let Ok(mut g) = JOB.lock() {
         *g = card;
+        JOB_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
+}
+
+/// Changes each time the job card is set; read it before [`job`].
+pub fn job_generation() -> u64 {
+    JOB_GEN.load(std::sync::atomic::Ordering::Acquire)
 }
 
 /// The job card, when a job is on.
@@ -341,9 +350,17 @@ pub fn eta() -> Option<(f64, f64, &'static str)> {
 }
 
 /// "5 h 21 min": hours omitted below one (the game's `hours_short` and `minutes_short`).
+#[cfg(test)]
 pub fn duration_text(hours: f64) -> String {
+    let mut s = String::new();
+    write_duration(&mut s, hours);
+    s
+}
+
+/// [`duration_text`] into any writer (a `TextBuf` in the frame: no allocation).
+pub fn write_duration<W: Write>(out: &mut W, hours: f64) {
     let minutes = (hours * 60.0).round().max(0.0) as u64;
-    if minutes >= 60 { format!("{} h {} min", minutes / 60, minutes % 60) } else { format!("{minutes} min") }
+    let _ = if minutes >= 60 { write!(out, "{} h {} min", minutes / 60, minutes % 60) } else { write!(out, "{minutes} min") };
 }
 
 /// A cargo token as a name: `clothes` to `Clothes`, `hay_bales` to `Hay bales`. PLACEHOLDER: the game's own display

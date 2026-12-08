@@ -745,7 +745,7 @@ impl Menu {
                 if self.building.is_some() {
                     let _ = write!(p, "Loading the trailer at {} ...", self.from_name.as_str());
                 } else if d < 0.6 {
-                    let _ = p.write_str("Couple the trailer: H");
+                    let _ = p.write_str("Couple the trailer: T");
                 } else if d < 40.0 {
                     let _ = write!(p, "Back under the trailer, then couple it (T)   {:.0} ft", d * 3.280_84);
                 } else {
@@ -757,7 +757,7 @@ impl Menu {
             Phase::Hauling => match c.job.as_ref().map(|j| j.progress().0) {
                 Some(Stage::Driving) => drop(write!(p, "Drive to {}", self.to_name.as_str())),
                 Some(Stage::Arrived) => drop(write!(p, "{}: back the trailer into the unloading place", self.to_name.as_str())),
-                Some(Stage::Parked) => drop(p.write_str("Parked. Uncouple the trailer: H")),
+                Some(Stage::Parked) => drop(p.write_str("Parked. Uncouple the trailer: T")),
                 _ => {}
             },
             Phase::Delivered => drop(p.write_str("J: job list")),

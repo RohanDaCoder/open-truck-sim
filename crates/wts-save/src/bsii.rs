@@ -4,6 +4,7 @@
 //! The model keeps every block in file order and every value with its exact bits, so
 //! [`Document::to_bytes`] gives back the input byte for byte.
 
+use std::collections::HashMap;
 use std::fmt;
 
 #[derive(Debug, thiserror::Error)]
@@ -270,8 +271,9 @@ impl Document {
             return Err(Error::Version(version));
         }
         let mut blocks = Vec::new();
-        // Structure id -> index into `blocks`.
-        let mut defs: Vec<Option<usize>> = Vec::new();
+        // Structure id -> index into `blocks`. A map, not a table indexed by id: the id is a u32
+        // from the file, and a table sized by a hostile id would need tens of gigabytes.
+        let mut defs: HashMap<u32, usize> = HashMap::new();
         loop {
             let at = r.at;
             let kind = r.u32()?;
@@ -295,13 +297,10 @@ impl Document {
                     };
                     fields.push(Field { ty, name: fname, ordinals });
                 }
-                if defs.len() <= id as usize {
-                    defs.resize(id as usize + 1, None);
-                }
-                defs[id as usize] = Some(blocks.len());
+                defs.insert(id, blocks.len());
                 blocks.push(Block::Struct(Struct { id, name, fields }));
             } else {
-                let di = defs.get(kind as usize).copied().flatten().ok_or(Error::NoStruct(kind, at))?;
+                let di = defs.get(&kind).copied().ok_or(Error::NoStruct(kind, at))?;
                 let Block::Struct(def) = &blocks[di] else { unreachable!() };
                 let uid = r.id()?;
                 let mut values = Vec::with_capacity(def.fields.len());
@@ -326,16 +325,9 @@ impl Document {
         self.blocks.iter().filter_map(|b| if let Block::Unit(u) = b { Some(u) } else { None })
     }
 
-    /// Structure definitions indexed by id.
-    pub fn def_table(&self) -> Vec<Option<&Struct>> {
-        let mut t: Vec<Option<&Struct>> = Vec::new();
-        for s in self.structs() {
-            if t.len() <= s.id as usize {
-                t.resize(s.id as usize + 1, None);
-            }
-            t[s.id as usize] = Some(s);
-        }
-        t
+    /// Structure definitions by id (a later definition of an id wins, as in [`Document::parse`]).
+    pub fn def_table(&self) -> HashMap<u32, &Struct> {
+        self.structs().map(|s| (s.id, s)).collect()
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
