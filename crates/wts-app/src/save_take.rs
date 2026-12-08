@@ -462,10 +462,23 @@ fn cargo_accessory(vfs: &Vfs, member: &[TextUnit], cargo: &TextUnit, units: u32,
 fn tank_size<'a>(vfs: &Vfs, paths: impl Iterator<Item = &'a str>) -> Option<f32> {
     paths.filter(|p| p.contains("/tank/")).find_map(|p| read_def(vfs, p).ok()?.iter().find_map(|d| num(d, "fuel_tank_size")))
 }
-/// The city's `country` (the plate state), from `/def/city.sii`.
+/// Every unit of `/def/city.sii` and the DLC `city.<dlc>.sii` files: the cities and their
+/// city-level `license_plate_data`.
+fn city_units(vfs: &Vfs) -> Vec<wts_formats::sii::Unit> {
+    let (files, _) = vfs.list("def");
+    let mut out = vec![];
+    for f in files {
+        if f.strip_prefix("city").is_some_and(|r| r.starts_with('.') && r.ends_with(".sii")) {
+            out.extend(wts_formats::defs::units(vfs, &format!("def/{f}")));
+        }
+    }
+    out
+}
+
+/// The city's `country` (the plate state). DLC cities live in `city.<dlc>.sii`, not `city.sii`.
 fn country_of(vfs: &Vfs, city: &str) -> Option<String> {
     let name = format!("city.{city}");
-    wts_formats::defs::units(vfs, "/def/city.sii").into_iter().find(|u| u.name == name).and_then(|u| u.get("country").map(|c| c.trim().to_string()))
+    city_units(vfs).into_iter().find(|u| u.name == name).and_then(|u| u.get("country").map(|c| c.trim().to_string()))
 }
 
 /// The program-wide plate generator (save-job-take.md 13.2): the 128-bit xorshift of traffic.md
@@ -521,9 +534,32 @@ impl PlateUnit {
     /// The first unit of `country` with `type` = `kind`, else the country's first unit.
     fn of(vfs: &Vfs, country: &str, kind: &str) -> Option<Self> {
         let units = wts_formats::defs::units(vfs, &format!("/def/country/{country}/license_plates.sii"));
-        let u = units.iter().find(|u| u.get("type").is_some_and(|t| t.trim().trim_matches('"') == kind)).or(units.first())?;
+        let u = units.iter().find(|u| is_type(u, kind)).or(units.first())?;
+        Some(Self::from_def(u))
+    }
+
+    /// save-dealer.md 5: the city-level unit of `kind` for `city`; else the country-level one of
+    /// `kind`; else the city's first; else the country's first.
+    fn for_city(vfs: &Vfs, city: &str, kind: &str) -> Option<Self> {
+        let all = city_units(vfs);
+        let name = format!("city.{city}");
+        let c = all.iter().find(|u| u.name == name)?;
+        let local: Vec<&wts_formats::sii::Unit> = c.all("license_plate").filter_map(|n| all.iter().find(|u| u.name == n.trim())).collect();
+        let country = c.get("country").map(|s| s.trim().to_string()).unwrap_or_default();
+        let national = wts_formats::defs::units(vfs, &format!("/def/country/{country}/license_plates.sii"));
+        let u = local
+            .iter()
+            .copied()
+            .find(|u| is_type(u, kind))
+            .or_else(|| national.iter().find(|u| is_type(u, kind)))
+            .or_else(|| local.first().copied())
+            .or_else(|| national.first())?;
+        Some(Self::from_def(u))
+    }
+
+    fn from_def(u: &wts_formats::sii::Unit) -> Self {
         let list = |k: &str| u.all(k).map(|s| s.trim().trim_matches('"').to_string()).collect::<Vec<_>>();
-        Some(Self { templates: list("templates"), defs: std::array::from_fn(|i| list(&format!("def{i}"))), blacklist: list("blacklist") })
+        Self { templates: list("templates"), defs: std::array::from_fn(|i| list(&format!("def{i}"))), blacklist: list("blacklist") }
     }
 
     /// 18.14.3 "Text from a unit": a template draw only with 2 or more; '0'..'5' draw from their list
@@ -561,6 +597,25 @@ impl PlateUnit {
 fn plate(vfs: &Vfs, country: &str, kind: &str, taken: impl Fn(&str) -> bool) -> String {
     let Some(unit) = PlateUnit::of(vfs, country, kind) else { return String::new() };
     with_plate_rng(|rng| plate_from(&unit, rng, taken))
+}
+
+fn is_type(u: &wts_formats::sii::Unit, kind: &str) -> bool {
+    u.get("type").is_some_and(|t| t.trim().trim_matches('"') == kind)
+}
+
+/// save-dealer.md 5: a bought vehicle's plate for its garage city, drawn from a second generator
+/// (stock keeps one apart from the job plates; how it is seeded is not in the spec, so this one is
+/// seeded like the job generator, from the clock at its first plate). Stored as `text|<country>`.
+fn dealer_plate(vfs: &Vfs, city: &str, kind: &str, taken: impl Fn(&str) -> bool) -> Option<String> {
+    static RNG: std::sync::Mutex<Option<PlateRng>> = std::sync::Mutex::new(None);
+    let unit = PlateUnit::for_city(vfs, city, kind)?;
+    let country = country_of(vfs, city)?;
+    let mut g = RNG.lock().unwrap_or_else(|e| e.into_inner());
+    let rng = g.get_or_insert_with(|| {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(0);
+        PlateRng::from_start_time(now)
+    });
+    Some(format!("{}|{country}", plate_from(&unit, rng, taken)))
 }
 
 fn plate_from(unit: &PlateUnit, rng: &mut PlateRng, taken: impl Fn(&str) -> bool) -> String {
@@ -621,6 +676,9 @@ fn rotate_xyzw([x, y, z, w]: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     let ut = cross(u, t);
     [v[0] + w * t[0] + ut[0], v[1] + w * t[1] + ut[1], v[2] + w * t[2] + ut[2]]
 }
+
+#[path = "save_buy.rs"]
+pub mod buy; // a dealer truck from a stock offer file (save-dealer.md)
 
 #[cfg(test)]
 mod tests {
