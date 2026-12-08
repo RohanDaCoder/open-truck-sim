@@ -2711,6 +2711,13 @@ impl Renderer {
         cascade_override().unwrap_or(self.view.cascades).min(CASCADES)
     }
 
+    /// The far shadow view is the view step's (high and ultra: it replaces the old 900 m fourth
+    /// cascade). On medium it cost 0.4 to 1.5 ms of GPU on the Barstow drive (shared GPU, 2026-12-08),
+    /// so medium and lower stop at the last cascade (200 m on medium).
+    fn far_shadow_on(&self) -> bool {
+        far_shadow_override().unwrap_or(self.view.far_shadow)
+    }
+
     fn light_axes(&self) -> (DVec3, DVec3, DVec3) {
         let l = self.sun;
         let right = Vec3::Y.cross(l).normalize();
@@ -2756,10 +2763,13 @@ impl Renderer {
         let valid = |k: usize| was >> k & 1 != 0;
         let odd = self.frame_no % 2 == 1;
         // The last cascade's bucket is shared with the far view when all four cascades are in use:
-        // on its turns it alternates between the two.
+        // on its turns it alternates between the two. Either way the far view is redrawn every fourth
+        // frame: it holds static distant casters (spec 1.4: only views 0 to 3 draw dynamic ones).
         let last = CASCADES as usize - 1;
-        let far_due = if near_n <= last {
-            !valid(FAR_VIEW) || !stagger || odd
+        let far_due = if !self.far_shadow_on() {
+            false
+        } else if near_n <= last {
+            !valid(FAR_VIEW) || !stagger || self.frame_no % 4 == 1
         } else if !valid(last) {
             false
         } else if !valid(FAR_VIEW) {
@@ -2810,7 +2820,7 @@ impl Renderer {
         let mut vps = [[[0.0f32; 4]; 4]; CASCADES as usize + 1];
         let mut info = [[0.0f32; 4]; CASCADES as usize + 1];
         let near_n = self.cascade_count() as usize;
-        let views = (0..near_n).chain((near_n > 0).then_some(FAR_VIEW));
+        let views = (0..near_n).chain((near_n > 0 && self.far_shadow_on()).then_some(FAR_VIEW));
         for k in views {
             let c = &self.casc[k];
             if self.casc_valid >> k & 1 == 0 {
@@ -2826,7 +2836,7 @@ impl Renderer {
             info[k] = [1.0 / r, c.texel, 0.0, 0.0];
         }
         info[FAR_VIEW][2] = near_n as f32;
-        info[FAR_VIEW][3] = f32::from(u8::from(near_n > 0 && self.casc_valid >> FAR_VIEW & 1 != 0));
+        info[FAR_VIEW][3] = f32::from(u8::from(near_n > 0 && self.far_shadow_on() && self.casc_valid >> FAR_VIEW & 1 != 0));
         (vps, info)
     }
 
@@ -3188,6 +3198,12 @@ fn sun_dir(azimuth: f32, elevation: f32) -> Vec3 {
 const DEFAULT_PREPASS: bool = false;
 
 /// Env `WTS_CASCADES` (0 turns sun shadows off), read once. Overrides the view step.
+/// Env `WTS_FAR_SHADOW=0/1` forces the far shadow view (spec 1.4 view 4) off or on.
+fn far_shadow_override() -> Option<bool> {
+    static ON: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WTS_FAR_SHADOW").ok().map(|v| v.trim() != "0"))
+}
+
 fn cascade_override() -> Option<u32> {
     static N: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     *N.get_or_init(|| std::env::var("WTS_CASCADES").ok().and_then(|v| v.parse().ok()))
