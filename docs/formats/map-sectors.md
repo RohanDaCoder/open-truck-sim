@@ -8,6 +8,9 @@ All numbers are little-endian. "Version" below is the map format version from th
 1.61 and 1.62). Field order is file order. Nothing in these files is length-prefixed at item level, so
 one wrong field breaks every item after it.
 
+Versions 898 to 907 are read; the 898 (ETS2 1.48, BSN) differences are marked inline and collected
+in [bsn-1.48.md](bsn-1.48.md).
+
 ## Sources and licenses
 
 | Tag | Source | License | Used for |
