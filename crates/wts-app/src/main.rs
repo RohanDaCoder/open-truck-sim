@@ -1092,7 +1092,7 @@ fn main() -> Result<()> {
                 if std::mem::take(&mut skip) {
                     continue;
                 }
-                if matches!(a.as_str(), "--shot" | "--profiles" | "--settings" | "--do" | "--pause" | "--size") {
+                if matches!(a.as_str(), "--shot" | "--profiles" | "--settings" | "--do" | "--pause" | "--size" | "--view") {
                     skip = true;
                 } else {
                     rest.push(a.clone());
@@ -1105,7 +1105,7 @@ fn main() -> Result<()> {
                     Ok(())
                 }
                 ui::front_end::Outcome::Drive(from, extra) => {
-                    rest.extend(extra);
+                    let mut rest = ui::settings_store::Settings::merge_args(rest, extra);
                     if let Some((dir, slot)) = from {
                         rest.extend(["--profile".to_string(), dir.display().to_string(), "--save-slot".to_string(), slot]);
                     }

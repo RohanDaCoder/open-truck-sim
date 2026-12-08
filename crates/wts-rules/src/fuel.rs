@@ -66,6 +66,22 @@ impl FuelDefs {
         }
         d
     }
+
+    /// The fitted tank accessories (spec 1.4): their `fuel_tank_size` sum replaces the chassis tank, and
+    /// their `adblue_tank_size` sum the AdBlue tank. `names` are `accessory/tank` unit file stems.
+    pub fn fit_tanks(&mut self, vfs: &Vfs, truck: &str, names: &[&str]) {
+        let found: Vec<_> = names.iter().flat_map(|n| units(vfs, &format!("/def/vehicle/truck/{truck}/accessory/tank/{n}.sii"))).collect();
+        self.set_tanks(&found);
+    }
+
+    fn set_tanks(&mut self, units: &[wts_formats::sii::Unit]) {
+        let sum = |key: &str| units.iter().filter_map(|u| u.get(key).and_then(|v| v.trim().parse::<f32>().ok())).sum::<f32>();
+        let (fuel, adblue) = (sum("fuel_tank_size"), sum("adblue_tank_size"));
+        if fuel > 0.0 {
+            self.tank_liters = fuel;
+            self.adblue_tank_liters = adblue;
+        }
+    }
 }
 
 /// The best-economy engine speed (spec 1.1): no definition field.
@@ -95,6 +111,24 @@ pub fn time_scale(speed_mps: f32, in_city: bool, on_road: bool) -> f32 {
     if speed_mps.abs() * 3.6 >= 0.1 && on_road && !in_city { 19.0 } else { 3.0 }
 }
 
+/// Ecodriving saving by rank 0..6 (`skill_percentage_decrease`, skills.md 2.5).
+const ECO_SAVING: [f32; 7] = [0.0, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35];
+
+/// The simple per-km fuel model, the stock default (fuel simulation off; skills.md 2.5): liters per km is
+/// `base * 0.01 * (1 - d[r]) / (1 - 0.35)`, with a base by fuel type and trailer state. It drains once per whole
+/// game km of odometer.
+pub fn simple_l_per_km(kind: EngineKind, trailer: bool, rank: usize) -> f32 {
+    let base = match (kind, trailer) {
+        (EngineKind::Diesel, false) => 23.0,
+        (EngineKind::Diesel, true) => 32.0,
+        (EngineKind::Petrol, false) => 9.3,
+        (EngineKind::Petrol, true) => 11.0,
+        (EngineKind::Electric, false) => 72.0,
+        (EngineKind::Electric, true) => 100.0,
+    };
+    base * 0.01 * (1.0 - ECO_SAVING[rank.min(6)]) / (1.0 - ECO_SAVING[6])
+}
+
 /// The tank (spec 1.4): a fraction of capacity plus a small pending amount.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fuel {
@@ -107,11 +141,18 @@ pub struct Fuel {
     pub trip_m: f64,
     pub trip_liters: f64,
     empty_told: bool,
+    /// Set for the simple model: liters per km, and the game km already counted.
+    simple: Option<(f32, f64)>,
 }
 
 impl Fuel {
+    /// Switches to the simple per-km model (fuel simulation off) at `l_per_km`; `None` returns to the engine rate.
+    pub fn set_simple(&mut self, l_per_km: Option<f32>) {
+        self.simple = l_per_km.map(|q| (q, self.simple.map_or(0.0, |s| s.1)));
+    }
+
     pub fn new(defs: FuelDefs, fraction: f32) -> Self {
-        Fuel { defs, fraction: fraction.clamp(0.0, 1.0), pending: 0.0, smoothed_lps: 0.0, trip_m: 0.0, trip_liters: 0.0, empty_told: false }
+        Fuel { defs, fraction: fraction.clamp(0.0, 1.0), pending: 0.0, smoothed_lps: 0.0, trip_m: 0.0, trip_liters: 0.0, empty_told: false, simple: None }
     }
 
     pub fn liters(&self) -> f32 {
@@ -132,6 +173,22 @@ impl Fuel {
     }
 
     pub fn step(&mut self, i: &RulesInput, events: &mut Vec<RulesEvent>) {
+        if let Some((q_km, km)) = self.simple {
+            let now = km + f64::from(i.speed_mps.abs() * i.dt * i.time_scale) / 1000.0;
+            let whole = now.floor() - km.floor();
+            self.simple = Some((q_km, now));
+            if whole >= 1.0 && self.defs.tank_liters > 0.0 {
+                let used = q_km * whole as f32;
+                self.fraction = (self.fraction - used / self.defs.tank_liters).max(0.0);
+                self.trip_liters += f64::from(used);
+                if self.liters() <= 0.0 && !self.empty_told {
+                    self.empty_told = true;
+                    events.push(RulesEvent::OutOfFuel);
+                }
+            }
+            self.trip_m += f64::from(i.speed_mps.abs() * i.dt * i.time_scale);
+            return;
+        }
         if !i.engine_running || self.defs.tank_liters <= 0.0 {
             self.smoothed_lps = 0.0;
             return;
@@ -171,6 +228,38 @@ impl Fuel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_simple_model_matches_the_listed_rates_and_drains_by_whole_km() {
+        let l100 = |r| simple_l_per_km(EngineKind::Diesel, false, r) * 100.0;
+        assert!((l100(0) - 35.38).abs() < 0.05 && (l100(6) - 23.0).abs() < 1e-3, "{} {}", l100(0), l100(6));
+        assert!((simple_l_per_km(EngineKind::Diesel, true, 0) * 100.0 - 49.2).abs() < 0.05);
+        let mut f = Fuel::new(FuelDefs { tank_liters: 500.0, ..FuelDefs::default() }, 1.0);
+        f.set_simple(Some(0.23));
+        let i = RulesInput { dt: 1.0, speed_mps: 125.0, time_scale: 1.0, ..Default::default() };
+        for _ in 0..7 {
+            f.step(&i, &mut Vec::new());
+        }
+        assert_eq!(f.liters(), 500.0);
+        f.step(&i, &mut Vec::new());
+        assert!((f.liters() - (500.0 - 0.23)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn tank_accessories_replace_the_chassis_tank() {
+        let u = crate::defs::fixture::parse("SiiNunit
+{
+accessory_addon_tank_data : long_chrome_240.x.tank {
+ fuel_tank_size: 908.5
+}
+}
+");
+        let mut d = w900();
+        d.set_tanks(&u);
+        assert_eq!((d.tank_liters, d.adblue_tank_liters), (908.5, 0.0));
+        d.set_tanks(&[]);
+        assert_eq!(d.tank_liters, 908.5);
+    }
 
     fn w900() -> FuelDefs {
         FuelDefs { rpm_limit: 2000.0, tank_liters: 833.0, adblue_tank_liters: 80.0, ..FuelDefs::default() }
