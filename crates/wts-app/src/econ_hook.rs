@@ -133,6 +133,20 @@ pub fn frame(ticket: Option<&mut Ticket>, delivered: bool, hours: Option<f32>) {
     let Some(r) = a.book(t, minute) else { return };
     // The balance as booked, over the job's own addition to the money row.
     crate::ui::status::set_balance(a.money.bank.balance);
+    // The save's delivery_log and profit_log take this at the next stock write (save-delivery.md 2).
+    let parking = match t.job.parked {
+        Some(wts_economy::delivery::Parked::Hard) => 3,
+        Some(wts_economy::delivery::Parked::Medium) => 2,
+        _ => 1,
+    };
+    crate::save::note_delivery(wts_save::game::DeliveryResult {
+        xp: r.xp.gained().max(0),
+        pay: r.payout,
+        pay_before: r.payout + r.late_deduction + r.damage_deduction,
+        cargo_damage: (wts_economy::delivery::counted_damage(t.job.cargo_damage_pct) / 100.0).clamp(0.0, 1.0),
+        parking,
+        teleported: false,
+    });
     println!(
         "econ: delivery paid ${}: bank {before} -> {} ({:+}), xp {xp_before} -> {} ({:+}), level {}",
         r.payout,
