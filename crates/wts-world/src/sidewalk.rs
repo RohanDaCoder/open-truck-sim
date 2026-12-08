@@ -61,7 +61,7 @@ use wts_formats::model::Model;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 
-use crate::build::{COPY_LENGTH, Built, Instance, ModelWant, Region, Section, Side, basis, bend_template, dpos, dquat, ground_uv, terrain_mat, terrain_profile};
+use crate::build::{Body, COPY_LENGTH, Built, Instance, ModelWant, Region, Section, Side, basis, bend_template, dpos, dquat, ground_uv, terrain_mat, terrain_profile};
 use crate::map::Loaded;
 
 /// A moved terrain vertex further than this from where the strip would put it is
@@ -649,9 +649,18 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
             // Where the game puts it (spec item-collision-and-curves 4): the model's origin on the first point of this
             // node's outline, and its second node on the last point. Used when the corner's own chord is as long as the
             // outline's (Barstow gore at -95937, 12855: `sh120crnrl` 4.29 m, outline 4.29 m); else the road-edge rule above.
+            // Spec item-collision-and-curves, job 35:3 answer (overnight 2026-12-08): the corner model's origin (0, 0, 0) goes on
+            // the first outline point and its local -z runs along the outline's chord, turned about up only, no lift. Which of
+            // the corner's own nodes sits at the origin differs per model (the bridge corners have node 1 there), so the corner's
+            // nodes are not used and no chord-length test gates it.
             let from_outline = desc.nodes.get(k).and_then(|n| n.terrain_points.get(variant).or(n.terrain_points.first())).filter(|pts| pts.len() >= 2).and_then(|pts| {
                 let (a, b) = (Vec3::from(pts[0].position).as_dvec3(), Vec3::from(pts[pts.len() - 1].position).as_dvec3());
-                let (oc, cc) = (DVec3::new(b.x - a.x, 0.0, b.z - a.z), DVec3::new(cp1.x, 0.0, cp1.z));
+                let oc = DVec3::new(b.x - a.x, 0.0, b.z - a.z);
+                // The corner's chord runs from the node at its origin to the other node (node 0 for most models, node 1 for the
+                // bridge corners); the origin goes on the outline's first point and that chord onto the outline's chord, turned
+                // about up only. Taken when the two chords are as long as each other (spec); else the road-edge rule below.
+                let (o, t) = if cp0.length() <= cp1.length() { (cp0, cp1) } else { (cp1, cp0) };
+                let cc = DVec3::new(t.x - o.x, 0.0, t.z - o.z);
                 ((oc.length() - cc.length()).abs() < 0.25 && cc.length() > 0.5).then(|| (a, DQuat::from_rotation_y(oc.x.atan2(oc.z) - cc.x.atan2(cc.z))))
             });
             if let Some((a, q)) = from_outline {
@@ -700,7 +709,7 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
                 parts: Vec::new(),
                 tints: Vec::new(),
                 hide,
-                free: false,
+                body: Body::Static,
                 instance: Instance { position: pos.to_array(), basis: basis(q.as_quat(), Vec3::ONE) },
             });
             out.corners += 1;
@@ -724,8 +733,28 @@ fn prefab_corners(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, corner_defs: &BTreeM
                     w.p.head.model, c.model, p0.x, p0.z, p1.x, p1.z, f0.x, f0.z, f1.x, f1.z, far.is_some(), quads.size_x, quads.size_y, quads.quads.len(), quads.offsets.len()
                 );
             }
-            let mut built = Built::new(crate::build::MeshClass::Sidewalk, p0);
             let (profile, coef) = w.p.nodes.get(i).map_or((None, 1.0), |n| (terrain_profile(defs, &n.terrain_profile.to_string()), n.terrain_profile_coef));
+            // Spec item-collision-and-curves 8 (overnight answer): a node with a corner model starts its ground's first
+            // column on the corner descriptor's own node-0 terrain outline for the shown variant, placed with the corner's
+            // transform, row k on point k; the prefab's outline is not used. Taken when the stored grid has one row per
+            // point; else the arc below stays.
+            let model_variant = models.get(cpmd).and_then(Option::as_ref).map_or(0, |m| m.variant_index(c.variant.0));
+            let corner_outline = cdesc.nodes.first().and_then(|n0| n0.terrain_points.get(model_variant).or(n0.terrain_points.first())).filter(|pts| pts.len() >= 2 && usize::from(quads.size_y) + 1 == pts.len());
+            if let Some(pts) = corner_outline {
+                let world: Vec<DVec3> = pts.iter().map(|p| pos + q * Vec3::from(p.position).as_dvec3()).collect();
+                let line: Vec<(DVec3, DVec3)> = (0..world.len()).map(|j| (world[j], outline_away(&world, j, q * Vec3::from(pts[j].normal).as_dvec3()))).collect();
+                let mut built = Built::new(crate::build::MeshClass::Sidewalk, line[0].0);
+                outline_ground(&line, size, Section { profile: profile.as_ref(), coef, from: None }, quads, first_node, &mats, &mut built);
+                if !built.is_empty() {
+                    if let Some(t) = w.data.node_terrain.get(i) {
+                        out.strips.push((out.builds.len(), crate::detail::Strip::along(&line, 0.0, [t.detail_vegetation_min, t.detail_vegetation_max])));
+                    }
+                    out.builds.push(built);
+                    out.corner_strips += 1;
+                }
+                continue;
+            }
+            let mut built = Built::new(crate::build::MeshClass::Sidewalk, p0);
             // The grid starts on the arc itself, under the corner model: the road strip next to it
             // starts its columns at the same point and both store the same fan vertex. Starting
             // past the model (as until 2026-12-06) left a sliver hole along the shared row.

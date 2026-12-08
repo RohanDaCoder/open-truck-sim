@@ -65,6 +65,7 @@ pub fn companies(defs: &Defs, sites: &[Site], km: &dyn Fn(usize, usize) -> Optio
             CompanyIn {
                 token: s.company.clone(),
                 city: s.city.clone(),
+                position: s.position,
                 nodes: s.spots.iter().map(|p| p.flags).collect(),
                 cargo_out: out_in[a].0.clone(),
                 cargo_in: out_in[a].1.clone(),
