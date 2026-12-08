@@ -704,6 +704,11 @@ impl Market {
     }
 }
 
+/// The company's id in a save: `<token>.<city>` (the unit is `company.volatile.<id>`).
+pub fn company_id(c: &CompanyIn) -> String {
+    format!("{}.{}", c.token, c.city)
+}
+
 /// The first job of a new career (`first-job.md` 2.2): of the live offers of the companies in
 /// `hq_city`, the one whose destination company stands nearest in a straight line
 /// (`first_job_preferred_radius` 0), an offer on a multi-trailer definition or from a source named
