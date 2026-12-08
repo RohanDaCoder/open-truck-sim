@@ -168,3 +168,17 @@ fn fuel_sample_on_the_stock_job() {
     assert_eq!(f(&g, job, "fuel_consumed"), used);
     assert!((f(&g, job, "last_reported_fuel") - 833.0).abs() < 1e-3);
 }
+
+/// A delivery unlocks Quick Jobs (first-job.md 4.3): `jobs.quick` leaves the locked-screen list and
+/// nothing else in it changes.
+#[test]
+fn delivery_unlocks_quick_jobs() {
+    let Ok(dir) = std::env::var("OTS_TEST_PROFILE") else { return };
+    let mut g: GameSave = Profile::open(std::path::Path::new(&dir)).unwrap().load_game("autosave").unwrap();
+    let list = |g: &GameSave| match g.get(g.first("economy").unwrap(), "screen_access_list").unwrap() { Value::StrArr(a) => a.clone(), v => panic!("{v:?}") };
+    let before = list(&g);
+    assert!(before.iter().any(|s| s == "jobs.quick"));
+    assert!(g.finish_delivered_job(false).unwrap());
+    let after = list(&g);
+    assert_eq!(after, before.into_iter().filter(|s| s != "jobs.quick").collect::<Vec<_>>());
+}
