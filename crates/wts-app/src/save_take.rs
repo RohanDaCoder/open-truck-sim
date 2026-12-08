@@ -485,6 +485,9 @@ mod tests {
         let Ok(g) = Profile::open(std::path::Path::new(&dir)).unwrap().load_game("1") else { return };
         let all = read_units(&wts_save::text::to_text(&g.doc)).unwrap();
         let unit = |n: &str| all.iter().find(|u| u.name == n).unwrap().clone();
+        // The summary ots loads from counts the whole chain's load: 8 x 3039.07 kg.
+        let kg = g.summary().unwrap().job.unwrap().cargo_mass_kg;
+        assert!((kg - 8.0 * 3039.07).abs() < 1.0, "chain load {kg}");
         let job = g.id(g.first("player").unwrap(), "current_job").unwrap().unwrap();
         let jb = g.block_of(&job).unwrap();
         let mut stock: Vec<Vec<TextUnit>> = vec![];
