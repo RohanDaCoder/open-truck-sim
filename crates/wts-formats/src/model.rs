@@ -145,10 +145,10 @@ pub struct Model {
     pub max: [f32; 3],
 }
 
-/// A part the game collides with and never draws (`coll`, `coll_*`).
+/// A part the game collides with and never draws: its name starts `coll` or `_col` (prefab-vegetation.md 2.5).
 fn is_collision_part(name: u64) -> bool {
     let n = crate::token_text(name);
-    n == "coll" || n.starts_with("coll_")
+    n.starts_with("coll") || n.starts_with("_col")
 }
 
 /// The game's collision mesh of a `.pmg`: every piece of every part whose name begins `coll`
