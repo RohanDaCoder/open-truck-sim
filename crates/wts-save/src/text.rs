@@ -123,7 +123,7 @@ pub fn to_text(doc: &Document) -> String {
     let mut o = String::with_capacity(doc.units().count() * 256);
     o.push_str("SiiNunit\r\n{\r\n");
     for u in doc.units() {
-        let def = defs[u.struct_id as usize].expect("parsed documents have every structure");
+        let def = defs.get(&u.struct_id).expect("parsed documents have every structure");
         let _ = write!(o, "{} : {} {{\r\n", def.name, u.id);
         for (f, v) in def.fields.iter().zip(&u.values) {
             let parts = scalar(v, &f.ordinals);
@@ -241,5 +241,7 @@ pub fn parse_id(s: &str) -> Option<Id> {
     if let Some(h) = s.strip_prefix("_nameless.") {
         return u64::from_str_radix(&h.replace('.', ""), 16).ok().map(Id::Nameless);
     }
-    s.split('.').map(bsii::token_from_str).collect::<Option<Vec<_>>>().map(Id::Named)
+    // BSII stores the part count in one byte and 0xff marks a nameless id, so 254 parts at most.
+    let parts = s.split('.').map(bsii::token_from_str).collect::<Option<Vec<_>>>()?;
+    (parts.len() < 0xff).then_some(Id::Named(parts))
 }

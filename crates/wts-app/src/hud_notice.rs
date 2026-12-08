@@ -45,11 +45,36 @@ fn step(v: f32, on: bool, dt: f32) -> f32 {
     if on { (v + dt / FADE_IN).min(1.0) } else { (v - dt / FADE_OUT).max(0.0) }
 }
 
+/// Lines a wrapped text has at most; the rest joins the last line.
+const MAX_LINES: usize = 8;
+
+/// Greedy word wrap of `text` (words split by single spaces) without allocation: the byte ranges
+/// of its lines and their count. `too_wide` says whether a candidate line overflows; a single
+/// word that overflows still gets its own line.
+fn wrap(text: &str, mut too_wide: impl FnMut(&str) -> bool) -> ([(usize, usize); MAX_LINES], usize) {
+    let mut lines = [(0, 0); MAX_LINES];
+    let (mut n, mut start, mut end) = (0, 0, 0);
+    let mut at = 0;
+    for word in text.split(' ') {
+        let word_end = at + word.len();
+        if end > start && n + 1 < MAX_LINES && too_wide(&text[start..word_end]) {
+            lines[n] = (start, end);
+            n += 1;
+            start = at;
+        }
+        end = word_end;
+        at = word_end + 1;
+    }
+    lines[n] = (start, end);
+    (lines, n + 1)
+}
+
 impl Notices {
     /// Advances the cards. `engine` is the engine running; the ignition hint is "engine off with a job active, once".
     pub fn update(&mut self, dt: f64, engine: bool) {
-        let hints = std::env::var_os("OTS_HINTS").is_none_or(|v| v != "0");
-        let notices = std::env::var_os("OTS_NOTICES").is_none_or(|v| v != "0");
+        // The two settings, read once: this runs every frame, and `var_os` allocates on Windows.
+        static SETTINGS: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
+        let (hints, notices) = *SETTINGS.get_or_init(|| (std::env::var_os("OTS_HINTS").is_none_or(|v| v != "0"), std::env::var_os("OTS_NOTICES").is_none_or(|v| v != "0")));
         if !self.used && !engine && hints && JOB_ON.load(Ordering::Relaxed) {
             self.active = true;
             self.used = true;
@@ -96,22 +121,35 @@ impl Notices {
             o.text(medium, 27.0 * u + (36.0 * u - iw) / 2.0, top + 15.0 * u + 4.0 * u, blend(BG_MAIN, k), "i");
             o.text(medium, 73.0 * u, top + 20.0 * u, blend(TEXT, k), "Start the ignition");
             // Body: wrapped to 336 design units.
-            let mut line = String::new();
             let mut y = top + 80.0 * u;
-            for word in "Use E to start the ignition.".split(' ') {
-                let trial = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-                if o.text_width(small, &trial) > 336.0 * u && !line.is_empty() {
-                    o.text(small, 27.0 * u, y, blend(TEXT, k), &line);
-                    y += 22.0 * u;
-                    line = word.to_string();
-                } else {
-                    line = trial;
-                }
+            const BODY: &str = "Use E to start the ignition.";
+            let (lines, n) = wrap(BODY, |s| o.text_width(small, s) > 336.0 * u);
+            for &(a, b) in &lines[..n] {
+                o.text(small, 27.0 * u, y, blend(TEXT, k), &BODY[a..b]);
+                y += 22.0 * u;
             }
-            o.text(small, 27.0 * u, y, blend(TEXT, k), &line);
             // Progress bar on the seam: fills over the fade-out delay (direction is a placeholder).
             let fill = self.done_for.map_or(0.0, |t| (t / LINGER) as f32).clamp(0.0, 1.0);
             o.rect(x, top + 65.0 * u, ww * fill, 2.0 * u, blend([255, 255, 255, 255], k));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrap;
+
+    fn lines(text: &str, width: usize) -> Vec<&str> {
+        let (l, n) = wrap(text, |s| s.len() > width);
+        l[..n].iter().map(|&(a, b)| &text[a..b]).collect()
+    }
+
+    /// The tutorial body wraps word by word into fixed ranges (it used to build Strings every frame).
+    #[test]
+    fn wrap_breaks_between_words() {
+        assert_eq!(lines("Use E to start the ignition.", 100), ["Use E to start the ignition."]);
+        assert_eq!(lines("Use E to start the ignition.", 12), ["Use E to", "start the", "ignition."]);
+        assert_eq!(lines("overlong word", 3), ["overlong", "word"]);
+        assert_eq!(lines("", 10), [""]);
     }
 }
