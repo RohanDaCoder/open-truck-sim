@@ -230,16 +230,26 @@ impl Profile {
         // The clock alone: a summary fails on any missing unit or field and would write 0.
         let game_time = game.game_time().map_err(|e| Error::Game(dir.join("game.sii"), e))?;
         let sum = game.summary().ok();
+        let mirrors = game.profile_mirrors().ok();
         info.set(ui, "name", &crate::text::quote_str(name));
         info.set(ui, "time", &game_time.to_string());
         info.set(ui, "file_time", &now_unix.to_string());
-        // The load list shows the bank and xp from info.sii (menus-and-autosave.md 4.13).
+        // The load list shows the bank and xp from info.sii (menus-and-autosave.md 4.13); the xp is
+        // truck plus bus xp (save-format.md 9.2).
         if let Some(s) = &sum {
             info.set(ui, "info_money_account", &s.money.to_string());
-            info.set(ui, "info_players_experience", &s.xp.to_string());
+            let xp = mirrors.as_ref().map_or(i64::from(s.xp), |m| m.experience + m.bus_experience);
+            info.set(ui, "info_players_experience", &xp.to_string());
         }
         write_atomic(&dir.join("game.sii"), &game.doc.to_bytes())?;
         write_atomic(&dir.join("info.sii"), info.to_string().as_bytes())?;
+        // Every game save refreshes the profile's mirror of the career (save-format.md 9.1 row 4, 9.2).
+        if let Some(m) = &mirrors {
+            let p = self.dir.join("profile.sii");
+            let d = read(&p)?;
+            let text = with_mirrors(&String::from_utf8_lossy(&d.bytes), m, now_unix).ok_or(Error::Missing(p.clone(), "user_profile"))?;
+            write_atomic(&p, text.as_bytes())?;
+        }
         Ok(())
     }
 
@@ -263,6 +273,41 @@ impl Profile {
 
 /// Slots in each rotating autosave set (menus-and-autosave.md 4.12).
 pub const ROTATING_SLOTS: usize = 10;
+
+/// `profile.sii` text with the career mirror fields of save-format.md 9.2 set from `m`; every other
+/// line stays as it was. Fields the file does not have are not added. `customization` keeps the larger
+/// of its old value and the game time. `None` without a `user_profile` unit.
+fn with_mirrors(text: &str, m: &crate::game::ProfileMirrors, now_unix: u64) -> Option<String> {
+    let mut doc = TextDoc::parse(text);
+    let ui = doc.units.iter().position(|u| u.kind == "user_profile")?;
+    let old_custom: i64 = doc.units[ui].get("customization").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut set = |k: &str, v: String| {
+        doc.set(ui, k, &v);
+    };
+    set("cached_experience", m.experience.to_string());
+    if let Some(v) = m.distance_km {
+        set("cached_distance", v.to_string());
+    }
+    set("customization", old_custom.max(m.game_time).to_string());
+    for (i, r) in m.relations.iter().enumerate() {
+        set(&format!("cached_stats[{i}]"), r.to_string());
+    }
+    if let Some(v) = m.jobs_done {
+        set("user_data[5]", v.to_string());
+    }
+    set("user_data[6]", m.trucks.to_string());
+    set("user_data[7]", m.small_garages.to_string());
+    set("user_data[8]", m.large_garages.to_string());
+    if let Some(v) = m.game_minutes {
+        set("user_data[9]", v.to_string());
+    }
+    if let Some(v) = m.real_minutes {
+        set("user_data[10]", v.to_string());
+    }
+    set("user_data[16]", m.trailers.to_string());
+    set("save_time", now_unix.to_string());
+    Some(doc.to_string())
+}
 
 /// `profile.sii` text with its `active_mods` array replaced. `None` without a `user_profile` unit.
 fn with_active_mods(text: &str, mods: &[(String, String)]) -> Option<String> {
@@ -364,6 +409,36 @@ pub fn folder_name(profile_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The mirror refresh changes only the mapped lines, keeps a counter the save lacks, and never
+    /// lowers `customization`.
+    #[test]
+    fn mirrors_change_only_their_lines() {
+        let text = new_profile_text(&NewProfile { name: "M".into(), face: 0, male: true, map_path: "/map/usa.mbd".into() }, 5);
+        let text = text.replace(" customization: 0", " customization: 900");
+        let m = crate::game::ProfileMirrors {
+            experience: 120,
+            distance_km: Some(44),
+            game_time: 700,
+            relations: vec![7; 20],
+            jobs_done: Some(1),
+            small_garages: 1,
+            game_minutes: None,
+            real_minutes: Some(3),
+            ..Default::default()
+        };
+        let out = with_mirrors(&text, &m, 1_796_000_000).unwrap();
+        let doc = TextDoc::parse(&out);
+        let u = doc.unit("user_profile").unwrap();
+        for (k, v) in [("cached_experience", "120"), ("cached_distance", "44"), ("customization", "900"), ("cached_stats[19]", "7"), ("user_data[5]", "1"), ("user_data[7]", "1"), ("user_data[10]", "3"), ("save_time", "1796000000")] {
+            assert_eq!(u.get(k), Some(v), "{k}");
+        }
+        let before = TextDoc::parse(&text);
+        assert_eq!(u.get("user_data[9]"), before.unit("user_profile").unwrap().get("user_data[9]"));
+        assert_eq!(out.lines().count(), text.lines().count());
+        let changed = out.lines().zip(text.lines()).filter(|(a, b)| a != b).count();
+        assert!(changed <= 30, "{changed} lines changed");
+    }
 
     #[test]
     fn new_profile_reads_back_and_refuses_a_second_one() {
