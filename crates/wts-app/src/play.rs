@@ -3495,6 +3495,7 @@ impl WheelHook {
 #[cfg(test)]
 mod tests {
     use crate::fly::play::start;
+    use wts_formats::vfs::Vfs;
     use wts_nav::query::Hit;
     use wts_nav::{Cell, Edge, Graph, SectorInfo, Seg, eflag, kind};
 
@@ -3573,14 +3574,10 @@ mod tests {
         let mut g = graph_with_one_road();
         // The only road sits 500 m below the city: another map's geometry,
         // not a place to stand (the BSN Sajek case).
-        for y in [
-            &mut g.points[0][1],
-            &mut g.points[1][1],
-            &mut g.segs[0].a[1],
-            &mut g.segs[0].b[1],
-        ] {
-            *y = -500.0;
-        }
+        g.points[0][1] = -500.0;
+        g.points[1][1] = -500.0;
+        g.segs[0].a[1] = -500.0;
+        g.segs[0].b[1] = -500.0;
         assert!(super::road_pose(&g, [110.0, 0.0, 155.0], "the test city").is_none());
     }
 
