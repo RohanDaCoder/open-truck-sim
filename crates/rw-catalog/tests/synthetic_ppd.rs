@@ -48,7 +48,7 @@ fn build(version: u32, spawn_size: usize, semaphore_size: usize) -> Vec<u8> {
     ));
     let newdata1 = match version {
         0x17 | 0x18 => {
-            let mut b = u32s(&[0x1234_5678; 47]);
+            let b = u32s(&[0x1234_5678; 47]);
             assert_eq!(b.len(), 188);
             b
         }
