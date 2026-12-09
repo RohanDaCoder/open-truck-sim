@@ -262,7 +262,6 @@ impl Profile {
     }
 
     /// Every profile folder under `<home>/profiles`.
-
     pub fn list(profiles: &Path) -> Vec<Profile> {
         let Ok(rd) = std::fs::read_dir(profiles) else {
             return vec![];

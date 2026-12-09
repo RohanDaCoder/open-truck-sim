@@ -68,7 +68,7 @@ pub fn nameless_text(v: u64) -> String {
     format!("_nameless.{}", groups.join("."))
 }
 
-const CHARSET: &[u8; 38] = b"\00123456789abcdefghijklmnopqrstuvwxyz_";
+const CHARSET: &[u8; 38] = b"\x000123456789abcdefghijklmnopqrstuvwxyz_";
 
 /// Base-38 token: the first character is the least significant digit.
 pub fn token_to_string(mut v: u64) -> String {
