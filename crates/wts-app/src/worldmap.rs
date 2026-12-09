@@ -517,7 +517,7 @@ fn load_game(
     list: bool,
 ) -> Result<(Game, Vfs)> {
     let vfs = Vfs::open(dir).with_context(|| dir.display().to_string())?;
-    let nav = wts_nav::cache::path_for(dir)?;
+    let nav = wts_nav::cache::path_for(dir, Some(map))?;
     let graph = wts_nav::cache::load(&nav).with_context(|| {
         format!(
             "{}: no lane graph; run `wts-nav build --game \"{}\"` first",

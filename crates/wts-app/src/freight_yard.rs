@@ -100,8 +100,8 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
     let mut ground = CollisionWorld::new();
     ground.set_known(builder_ground.sectors());
 
-    let nav_path = wts_nav::cache::path_for(&c.game)?;
-    let graph = Arc::new(wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?);
+    let nav_path = wts_nav::cache::path_for(&c.game, Some(&c.map))?;
+    let graph = Arc::new(wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path, Some(&c.map))?);
     let spec = TruckSpec::load(
         &vfs,
         &TruckChoice {
@@ -699,8 +699,8 @@ fn job_number(name: &str, seed: u64) -> anyhow::Result<usize> {
         .unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
     let vfs = Arc::new(Vfs::open(Path::new(&game))?);
     let jobs = Jobs::new(0);
-    let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
-    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
+    let nav_path = wts_nav::cache::path_for(Path::new(&game), Some("usa"))?;
+    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path, Some("usa"))?;
     let fdefs = Defs::load(&vfs);
     let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
     let list = offers::offers(&fdefs, &fsites, &graph, &jobs, "barstow", seed, 20.0);
@@ -1297,8 +1297,8 @@ fn arrive_env() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
     let vfs = Arc::new(Vfs::open(Path::new(&game))?);
     let jobs = Jobs::new(0);
-    let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
-    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
+    let nav_path = wts_nav::cache::path_for(Path::new(&game), Some("usa"))?;
+    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path, Some("usa"))?;
     let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
     let lane = |e: u32| {
         let ed = &graph.edges[e as usize];
@@ -1468,8 +1468,8 @@ fn offer_list_env() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
     let vfs = Arc::new(Vfs::open(Path::new(&game))?);
     let jobs = Jobs::new(0);
-    let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
-    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
+    let nav_path = wts_nav::cache::path_for(Path::new(&game), Some("usa"))?;
+    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path, Some("usa"))?;
     let fdefs = Defs::load(&vfs);
     let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
     for seed in std::env::var("OTS_SIM_SEEDS")
@@ -1900,8 +1900,8 @@ fn km_pairs_env() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
     let vfs = Arc::new(Vfs::open(Path::new(&game))?);
     let jobs = Jobs::new(0);
-    let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
-    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
+    let nav_path = wts_nav::cache::path_for(Path::new(&game), Some("usa"))?;
+    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path, Some("usa"))?;
     let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
     let t0 = std::time::Instant::now();
     let cost = wts_freight::mode0::costs(
@@ -2154,8 +2154,8 @@ fn stock_offers_env() -> anyhow::Result<()> {
         .unwrap_or(1);
     let vfs = Arc::new(Vfs::open(Path::new(&game))?);
     let jobs = Jobs::new(0);
-    let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
-    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
+    let nav_path = wts_nav::cache::path_for(Path::new(&game), Some("usa"))?;
+    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path, Some("usa"))?;
     let fdefs = Defs::load(&vfs);
     let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
     let list = super::stock_jobs::stock_offers(
@@ -2179,8 +2179,8 @@ fn stock_slots_env() -> anyhow::Result<()> {
     let city = std::env::var("OTS_STOCK_CITY").unwrap_or_else(|_| "barstow".into());
     let vfs = Arc::new(Vfs::open(Path::new(&game))?);
     let jobs = Jobs::new(0);
-    let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
-    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path)?;
+    let nav_path = wts_nav::cache::path_for(Path::new(&game), Some("usa"))?;
+    let graph = wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path, Some("usa"))?;
     let fdefs = Defs::load(&vfs);
     let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
     let mut s = super::stock_jobs::StockMarket::new_career(
