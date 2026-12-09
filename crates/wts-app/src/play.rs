@@ -1145,6 +1145,21 @@ fn lane_pose(graph: &Graph, p: [f64; 3], need: u16) -> Option<([f64; 3], [f64; 2
     pose_at(graph, graph.nearest_with(p, 1.0, need)?)
 }
 
+/// Builds the lane graph of `map` from the game's files and keeps it in the
+/// cache file the start city lists also live beside.
+fn build_graph(
+    vfs: &Arc<Vfs>,
+    jobs: &Jobs,
+    map: &str,
+    nav_path: &std::path::Path,
+) -> Result<Graph> {
+    let g = wts_nav::build::build(vfs, jobs, Some(map))?;
+    if let Err(e) = wts_nav::cache::save(&g, nav_path) {
+        eprintln!("lane graph not cached: {e:#}");
+    }
+    Ok(g)
+}
+
 /// The road to stand on when no lane of the drivable network is near `p`
 /// (a map whose roads are not joined to the map's largest drivable group,
 /// for instance a bus network mod): the nearest road lane, whatever network
@@ -1414,7 +1429,7 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
 
     // ---- where to start: the city list, and the picker when nothing was asked for
-    let nav_path = wts_nav::cache::path_for(&c.game)?;
+    let nav_path = wts_nav::cache::path_for(&c.game, Some(&c.map))?;
     let last_key = format!("last_city.{}", c.map);
     let mut opened: Option<(Arc<Vfs>, Jobs)> = None;
     let (cities, stations) = match (
@@ -1571,14 +1586,20 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     };
     phases.mark("truck data");
     let graph = match wts_nav::cache::load(&nav_path) {
-        Ok(g) => g,
+        Ok(g) if g.map == c.map => g,
+        Ok(g) => {
+            println!(
+                "ots play: lane graph cache holds map {}, building {} ...",
+                g.map, c.map
+            );
+            build_graph(&vfs, &jobs, &c.map, &nav_path)?
+        }
         Err(_) => {
-            println!("ots play: building the lane graph (once per game version) ...");
-            let g = wts_nav::build::build(&vfs, &jobs)?;
-            if let Err(e) = wts_nav::cache::save(&g, &nav_path) {
-                eprintln!("lane graph not cached: {e:#}");
-            }
-            g
+            println!(
+                "ots play: building the lane graph of {} (once per game version) ...",
+                c.map
+            );
+            build_graph(&vfs, &jobs, &c.map, &nav_path)?
         }
     };
     let graph = Arc::new(graph); // traffic hook (traffic.rs): the step job shares the lane graph

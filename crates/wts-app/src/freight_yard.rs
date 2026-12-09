@@ -100,7 +100,7 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
     let mut ground = CollisionWorld::new();
     ground.set_known(builder_ground.sectors());
 
-    let nav_path = wts_nav::cache::path_for(&c.game)?;
+    let nav_path = wts_nav::cache::path_for(&c.game, Some(&c.map))?;
     let graph = Arc::new(wts_nav::cache::load(&nav_path)?);
     let spec = TruckSpec::load(
         &vfs,
@@ -1270,7 +1270,7 @@ fn arrive_env() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
     let vfs = Arc::new(Vfs::open(Path::new(&game))?);
     let jobs = Jobs::new(0);
-    let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
+    let nav_path = wts_nav::cache::path_for(Path::new(&game), Some("usa"))?;
     let graph = wts_nav::cache::load(&nav_path)?;
     let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;
     let lane = |e: u32| {
@@ -1441,7 +1441,7 @@ fn offer_list_env() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
     let vfs = Arc::new(Vfs::open(Path::new(&game))?);
     let jobs = Jobs::new(0);
-    let nav_path = wts_nav::cache::path_for(Path::new(&game))?;
+    let nav_path = wts_nav::cache::path_for(Path::new(&game), Some("usa"))?;
     let graph = wts_nav::cache::load(&nav_path)?;
     let fdefs = Defs::load(&vfs);
     let fsites = sites::load(&vfs, &jobs, "usa", &nav_path)?;

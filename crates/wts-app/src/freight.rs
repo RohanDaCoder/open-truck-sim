@@ -91,7 +91,7 @@ pub(super) fn load(
 ) -> Result<Loaded> {
     let t = Instant::now();
     let defs = Defs::load(vfs);
-    let nav_path = wts_nav::cache::path_for(&c.game)?;
+    let nav_path = wts_nav::cache::path_for(&c.game, Some(&c.map))?;
     let fresh = sites::cached(&nav_path, &c.map).is_none();
     if fresh {
         println!("jobs: reading the map's companies (once per game version) ...");
