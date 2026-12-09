@@ -58,7 +58,7 @@ const STEP_S: f32 = 0.3;
 /// The first nine steps, liters; then the big step, or the small one for a tank under 100 l.
 const SLOW_L: f32 = 0.618_034;
 const FAST_L: f32 = 16.180_34;
-const FAST_SMALL_L: f32 = 1.618_034;
+const FAST_SMALL_L: f32 = std::f32::consts::GOLDEN_RATIO;
 
 /// One stop at a pump.
 #[derive(Clone, Copy, Debug, PartialEq)]
