@@ -60,23 +60,32 @@ an error stream, it is no stream: the reader first failed the whole archive. The
 (`crates/wts-formats/src/hashfs1.rs`): a zlib entry with an empty payload is an empty payload —
 accept it when the uncompressed size is also 0, and still reject it when a size is promised.
 
-### 3. Prefab descriptors at 0x16
+### 3. Prefab descriptors at 0x17
 
-1.48-era `.ppd` files are version 0x16; ours read only 0x19 (1.5x-1.6x). The version dispatch is in
-`crates/rw-catalog/src/ppd.rs` (`layout()`): between 0x16 and 0x19 only two record sizes differ —
-the spawn point is 32 bytes with no trailing flag word (0x18 added it), and the semaphore record is
-68 bytes (0x19 added four trailing words). The header and every other record are identical.
-A 0x16 spawn point reports flag word 0. Versions 0x17 and 0.18 exist (ConverterPIX reads them)
-but nothing this project needs ships them; they stay rejected until one shows up.
+1.48-era `.ppd` files are version **0x17** (verified on the pack's `prefab/bd/bus_stand/bd_bus_station_01.ppd`
+and on stock `prefab/administration/white_red.ppd`; the earlier "1.48 writes 0x16" reading of the
+pack was wrong). The version dispatch is in `crates/rw-catalog/src/ppd.rs` (`layout()`), which now
+lays out 0x16 through 0x19: the 0x16 records (spawn point 32 bytes, semaphore 68) plus the 0x17
+`newdata1` table of 188-byte nav-node records, validated but not exposed; 0x18 adds the spawn flag
+word; 0x19 grows the semaphore record by four words. A 0x16 or 0x17 spawn point reports flag word 0.
+The pack also ships orphaned 0x13 `_cross` descriptors that no definition references;
+`wts-cook check-map` names them (`ppd_orphans`) instead of failing the map.
 
-## The formats that did not change
+## The formats that did not change — and the ones that did
 
-Model and texture files of 1.48 are the versions we already read — the evidence: ConverterPIX
-(written for current games) reads at most pmg 0x15, pmd 4, pmc 6 and pma 3-5, ATS 1.62 stock is
-pmg 0x15 / pmd 4, and 1.48 predates both, so its files cannot be newer; no public source describes
-an older variant in 1.48. `.mat`, `.tobj` and `.dds` are the same text and image formats every
-game version uses. `.desc` files of 1.48 are version 2 (TruckLib tag `898-last` reads desc 2;
-version 3 came with 1.61), inside our accepted range. No reader was changed for these.
+`.pmd` stays version 4, `.pmc`, `.pma`, `.mat` and `.desc` (version 2) are unchanged. But the
+pack's `.pmg` files are NOT all 0x15: sampling the packs found 0x14 beside 0x15 (five
+`vehicle/ai/wheel/*` models at 0x14), and the cook at `ff70b22` counted 2,609 model failures at
+pmg 0x12/0x13/0x14. `wts-formats/src/model.rs` now lays out 0x14 (header 104 bytes: the 0x15
+pieces, parts, bones and pools with the header words moved after the skeleton hash was inserted;
+ConverterPIX `pmg_0x14.h`). 0x13 (header 116 bytes, separate static/dynamic vertex pools, piece
+104 bytes) and 0x12 are still rejected with a clear version error until real samples are read.
+
+The pack's loose `.dds` files are not all block-compressed 32-bit either: sampling found 24-bit
+RGB (7) and single-channel 8-bit alpha (1) beside DXT1/3/5, ATI1/2 and plain BGRA8; the reader
+(`wts-formats/src/texture.rs::dds`) now widens 24-bit and 8-bit pixels to RGBA8. One `.tobj` is
+cut short inside its path: the reader takes the bytes that are there instead of failing the
+texture.
 
 ## What the tests prove
 

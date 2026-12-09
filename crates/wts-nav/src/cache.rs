@@ -52,10 +52,10 @@ pub fn path_for(game: &Path, map: Option<&str>) -> Result<PathBuf> {
         mod_stamps.sort();
     }
     let mut text = format!("wts-nav {FORMAT_VERSION}\n");
-    let map = match map.map_or_else(|| std::env::var("OTS_MAP").ok(), |m| Some(m.to_string())) {
-        Some(map) => map,
-        None => String::new(),
-    };
+    let map = map
+        .map(str::to_string)
+        .or_else(|| std::env::var("OTS_MAP").ok())
+        .unwrap_or_default();
     if !map.is_empty() {
         text.push_str(&format!("map {map}\n"));
     }

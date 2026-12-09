@@ -13499,6 +13499,7 @@ dependencies = [
  "memmap2",
  "meshopt",
  "rayon",
+ "serde_json",
  "wts-formats",
  "wts-jobs",
  "wts-stream",

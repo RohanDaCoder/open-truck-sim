@@ -7,7 +7,7 @@
 //! reader (MIT). Written from Roadwright's `rw-prefab` reader, which follows
 //! the same sources.
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 
 use crate::vfs::Vfs;
 
@@ -185,16 +185,16 @@ pub fn collision_mesh(
     collision_mesh_materials(pmg, keep).map(|(p, t, _)| (p, t))
 }
 
-/// [`collision_mesh`] with each triangle's material: its piece's index into the `.pmd` material list, which
-/// gives the piece's substance (spec item-collision-and-curves section 10).
+/// [`collision_mesh`] plus each triangle's material: its piece's index into the `.pmd` part list, which
+/// gives the piece's substance (item-collision-and-curves section 10).
 #[allow(clippy::type_complexity)]
 pub fn collision_mesh_materials(
     pmg: &[u8],
     keep: &dyn Fn(usize) -> bool,
 ) -> Result<(Vec<[f32; 3]>, Vec<[u32; 3]>, Vec<u32>)> {
-    ensure!(u32_at(pmg, 0)? == PMG_MAGIC, "not a 0x15 pmg");
+    let h = pmg_header(pmg)?;
     let (piece_count, part_count) = (u32_at(pmg, 4)? as usize, u32_at(pmg, 8)? as usize);
-    let (part_off, piece_off) = (u32_at(pmg, 0x4c)? as usize, u32_at(pmg, 0x54)? as usize);
+    let (part_off, piece_off) = (h.part_off, h.piece_off);
     let (mut points, mut tris, mut mats) = (Vec::new(), Vec::new(), Vec::new());
     for i in 0..part_count {
         let p = part_off + i * PMG_PART;
@@ -245,15 +245,71 @@ pub fn collision_mesh_materials(
     Ok((points, tris, mats))
 }
 
-const PMG_MAGIC: u32 = u32::from_le_bytes([0x15, b'g', b'm', b'P']);
 const PMG_PART: usize = 24;
 const PMG_PIECE: usize = 100;
 const PMG_BONE: usize = 200;
+/// The first word of a 0x15 `.pmg` (tests build one from it).
+pub(crate) const PMG_MAGIC: u32 = u32::from_le_bytes([0x15, b'g', b'm', b'P']);
+
+/// Header field positions that differ between pmg versions 0x14 and 0x15:
+/// the 0x15 header inserted the skeleton hash, moving the words after it.
+/// Pieces (100 bytes), parts (24), bones (200) and the vertex/index pools
+/// are laid out the same in both (ConverterPIX `structs/pmg_0x14.h`,
+/// `pmg_0x15.h`, LGPL-3.0, read for understanding; 0x14 verified in the BSN
+/// pack, e.g. `vehicle/ai/wheel/712/wheel_front.pmg`). The `.pmd` stays
+/// version 4 for both.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PmgHeader {
+    min_at: usize,
+    max_at: usize,
+    bone_off: usize,
+    part_off: usize,
+    piece_off: usize,
+    index_off: usize,
+    index_size: usize,
+    /// Locators (locator.rs): the part and locator table positions.
+    pub(crate) locator_part_off: usize,
+    pub(crate) locator_off: usize,
+}
+
+/// Reads the version word and the header positions it decides.
+pub(crate) fn pmg_header(pmg: &[u8]) -> Result<PmgHeader> {
+    let word = u32_at(pmg, 0)?;
+    ensure!(
+        pmg.get(1..4) == Some(b"gmP"),
+        "not a pmg (magic {word:#010x})"
+    );
+    Ok(match word & 0xff {
+        0x14 => PmgHeader {
+            min_at: 0x28,
+            max_at: 0x34,
+            bone_off: 0x40,
+            part_off: 0x44,
+            piece_off: 0x4c,
+            index_off: 0x60,
+            index_size: 0x64,
+            locator_part_off: 0x44,
+            locator_off: 0x48,
+        },
+        0x15 => PmgHeader {
+            min_at: 0x30,
+            max_at: 0x3c,
+            bone_off: 0x48,
+            part_off: 0x4c,
+            piece_off: 0x54,
+            index_off: 0x68,
+            index_size: 0x6c,
+            locator_part_off: 0x4c,
+            locator_off: 0x50,
+        },
+        v => bail!("pmg version {v:#x} is not supported"),
+    })
+}
 
 /// The skeleton of a `.pmg` (empty for a rigid model).
 pub fn skeleton(pmg: &[u8]) -> Result<Vec<Bone>> {
-    ensure!(u32_at(pmg, 0)? == PMG_MAGIC, "not a 0x15 pmg");
-    let (count, off) = (u32_at(pmg, 0x0c)? as usize, u32_at(pmg, 0x48)? as usize);
+    let h = pmg_header(pmg)?;
+    let (count, off) = (u32_at(pmg, 0x0c)? as usize, h.bone_off);
     ensure!(
         count <= pmg.len() / PMG_BONE,
         "bone count {count} does not fit the file"
@@ -288,17 +344,13 @@ impl Model {
     /// Parses a `.pmg` (version 0x15) with its descriptor.
     pub fn parse(path: &str, pmd: &[u8], pmg: &[u8]) -> Result<Self> {
         let desc = Descriptor::parse(pmd).with_context(|| format!("{path} (pmd)"))?;
-        ensure!(
-            u32_at(pmg, 0)? == PMG_MAGIC,
-            "{path}: not a 0x15 pmg ({:#x})",
-            u32_at(pmg, 0)?
-        );
+        let h = pmg_header(pmg).with_context(|| path.to_string())?;
         let piece_count = u32_at(pmg, 4)? as usize;
         let part_count = u32_at(pmg, 8)? as usize;
-        let part_off = u32_at(pmg, 0x4c)? as usize;
-        let piece_off = u32_at(pmg, 0x54)? as usize;
-        let index_off = u32_at(pmg, 0x68)? as usize;
-        let index_size = u32_at(pmg, 0x6c)? as usize;
+        let part_off = h.part_off;
+        let piece_off = h.piece_off;
+        let index_off = h.index_off;
+        let index_size = h.index_size;
         ensure!(
             index_off + index_size <= pmg.len(),
             "{path}: index pool out of range"
@@ -306,8 +358,8 @@ impl Model {
         let mut m = Model {
             path: path.to_string(),
             desc,
-            min: f32x3(pmg, 0x30)?,
-            max: f32x3(pmg, 0x3c)?,
+            min: f32x3(pmg, h.min_at)?,
+            max: f32x3(pmg, h.max_at)?,
             bones: skeleton(pmg)?,
             ..Default::default()
         };
@@ -535,5 +587,143 @@ mod tests {
         let mut b = pmg(&[0, 1, 2]);
         put(&mut b, 0x0c, u32::MAX);
         assert!(skeleton(&b).is_err());
+    /// A one-part, one-piece, one-bone pmg laid out for `version` (0x14 or
+    /// 0x15): only the header word positions differ, so both parses must
+    /// agree on bones, parts and the collision mesh.
+    fn one_part_pmg(version: u8) -> Vec<u8> {
+        let bone_off = 128;
+        let part_off = bone_off + PMG_BONE;
+        let piece_off = part_off + PMG_PART;
+        let verts_off = piece_off + PMG_PIECE;
+        let index_off = verts_off + 3 * 44;
+        let mut b = vec![0u8; verts_off];
+        b[0] = version;
+        b[1..4].copy_from_slice(b"gmP");
+        let put = |b: &mut Vec<u8>, at: usize, v: u32| {
+            b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        };
+        let at = |what: &str| -> usize {
+            match (version, what) {
+                (0x15, "bone") => 0x48,
+                (0x15, "part") => 0x4c,
+                (0x15, "piece") => 0x54,
+                (0x15, "index") => 0x68,
+                (0x15, "index_size") => 0x6c,
+                (0x15, "min") => 0x30,
+                (0x15, "max") => 0x3c,
+                (_, "bone") => 0x40,
+                (_, "part") => 0x44,
+                (_, "piece") => 0x4c,
+                (_, "index") => 0x60,
+                (_, "index_size") => 0x64,
+                (_, "min") => 0x28,
+                (_, "max") => 0x34,
+                _ => unreachable!(),
+            }
+        };
+        put(&mut b, 0x0c, 1); // bones
+        put(&mut b, 0x04, 1); // pieces
+        put(&mut b, 0x08, 1); // parts
+        put(&mut b, at("bone"), bone_off as u32);
+        put(&mut b, at("part"), part_off as u32);
+        put(&mut b, at("piece"), piece_off as u32);
+        put(&mut b, at("index"), index_off as u32);
+        put(&mut b, at("index_size"), 6);
+        put(&mut b, at("min"), f32::to_bits(0.0));
+        put(&mut b, at("min") + 4, f32::to_bits(0.0));
+        put(&mut b, at("min") + 8, f32::to_bits(0.0));
+        put(&mut b, at("max"), f32::to_bits(1.0));
+        put(&mut b, at("max") + 4, f32::to_bits(2.0));
+        put(&mut b, at("max") + 8, f32::to_bits(3.0));
+        // Bone: name token, identity matrix, parent = own index (a root).
+        b.resize(bone_off + PMG_BONE, 0);
+        for i in 0..4 {
+            put(&mut b, bone_off + 8 + (i * 5) * 4, f32::to_bits(1.0));
+        }
+        // Part "coll": name token, 1 piece starting at 0.
+        b.resize(part_off + PMG_PART, 0);
+        b[part_off..part_off + 8].copy_from_slice(&crate::token("coll").to_le_bytes());
+        put(&mut b, part_off + 8, 1);
+        put(&mut b, part_off + 12, 0);
+        // Piece: 3 verts, 3 indices, one position stream at verts_off.
+        b.resize(piece_off + PMG_PIECE, 0);
+        put(&mut b, piece_off, 3); // edges (indices)
+        put(&mut b, piece_off + 4, 3); // verts
+        put(&mut b, piece_off + 12, 1); // uv channels
+        put(&mut b, piece_off + 0x3c, 44); // stride
+        for i in 0..3 {
+            put(
+                &mut b,
+                piece_off + 0x40 + i * 4,
+                (verts_off + i * 12) as u32,
+            );
+        }
+        for i in 3..8 {
+            put(&mut b, piece_off + 0x40 + i * 4, u32::MAX);
+        }
+        put(&mut b, piece_off + 0x60, index_off as u32);
+        // Vertices: position, normal, uv, stride 44.
+        b.resize(verts_off + 3 * 44, 0);
+        for (v, pos) in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+            .iter()
+            .enumerate()
+        {
+            for (k, c) in pos.iter().enumerate() {
+                put(&mut b, verts_off + v * 44 + k * 4, f32::to_bits(*c));
+            }
+            put(&mut b, verts_off + v * 44 + 24, f32::to_bits(0.5));
+            put(&mut b, verts_off + v * 44 + 28, f32::to_bits(0.5));
+        }
+        b.extend_from_slice(&0u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn a_0x14_pmg_parses_like_its_0x15_twin() {
+        for pmg in [&one_part_pmg(0x14), &one_part_pmg(0x15)] {
+            let bones = skeleton(pmg).unwrap();
+            assert_eq!(bones.len(), 1);
+            assert_eq!(bones[0].parent, None);
+            let (points, tris) = collision_mesh(pmg, &|_| true).unwrap();
+            assert_eq!(points.len(), 3, "collision vertices");
+            assert_eq!(tris.len(), 1, "collision triangles");
+        }
+    }
+
+    #[test]
+    fn an_unknown_pmg_version_names_itself() {
+        let mut pmg = one_part_pmg(0x14);
+        pmg[0] = 0x12;
+        assert!(pmg_header(&pmg).unwrap_err().to_string().contains("0x12"));
+    }
+
+    /// `OTS_PMG_SAMPLES=<dir>` names a folder of real `.pmd`/`.pmg` pairs
+    /// (e.g. the BSN pack's 0x14 models); every pair must parse. Skipped
+    /// without the variable.
+    #[test]
+    fn real_pmg_samples_parse() {
+        let Ok(dir) = std::env::var("OTS_PMG_SAMPLES") else {
+            return;
+        };
+        let mut any = false;
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            let Some(stem) = path.to_str().and_then(|s| s.strip_suffix(".pmd")) else {
+                continue;
+            };
+            let pmg = std::fs::read(format!("{stem}.pmg")).unwrap();
+            let m = Model::parse(stem, &std::fs::read(&path).unwrap(), &pmg).unwrap();
+            assert!(!m.part_names.is_empty(), "{stem}: no parts");
+            println!(
+                "{stem}: pmg {:#x}, {} parts",
+                u32_at(&pmg, 0).unwrap(),
+                m.part_names.len()
+            );
+            any = true;
+        }
+        assert!(any, "no .pmd files in {dir}");
+    }
     }
 }

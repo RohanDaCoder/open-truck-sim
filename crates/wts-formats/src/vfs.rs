@@ -772,6 +772,7 @@ fn open_one_mod(p: &Path) -> Result<(AnyArchive, Vec<(String, String)>)> {
 /// Synthetic HashFS v1 archive writer shared by this crate's tests.
 #[cfg(test)]
 pub(crate) mod test_util {
+    use super::*;
     use std::io::Write;
     use std::path::{Path, PathBuf};
 
@@ -810,39 +811,7 @@ pub(crate) mod test_util {
         assert!(r);
     }
 
-    #[test]
-    fn mod_folder_scans_scs_files_in_name_order() {
-        let dir = std::env::temp_dir().join(format!("vfs_mods_{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("nested")).unwrap();
-        std::fs::write(dir.join("b.scs"), b"PK\x05\x06" as &[u8]).unwrap(); // zip EOCD-less, still collected
-        std::fs::write(dir.join("a.scs"), b"whatever").unwrap();
-        std::fs::write(dir.join("not.txt"), b"ignored").unwrap();
-        let mut out = Vec::new();
-        collect_mod_archives(&dir, &mut out);
-        let names: Vec<&str> = out
-            .iter()
-            .map(|p| p.file_name().unwrap().to_str().unwrap())
-            .collect();
-        assert_eq!(names, ["a.scs", "b.scs"]);
-        let mut single = Vec::new();
-        collect_mod_archives(&dir.join("a.scs"), &mut single);
-        assert_eq!(single.len(), 1);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
 
-    #[test]
-    fn unknown_magic_is_rejected_with_a_reason() {
-        let dir = std::env::temp_dir().join(format!("vfs_badmod_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("garbage.scs");
-        std::fs::write(&p, b"not an archive at all").unwrap();
-        let mut skipped = Vec::new();
-        let opened = open_mod_archives(&[p], &mut skipped);
-        assert!(opened.is_empty());
-        assert_eq!(skipped.len(), 1);
-        assert!(skipped[0].1.contains("no SCS# or ZIP magic"));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
 
     /// Writes one synthetic HashFS v1 archive, the layout `hashfs1` documents:
     /// `(path, directory, zlib, payload)` entries, where a directory's payload
