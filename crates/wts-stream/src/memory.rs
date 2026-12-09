@@ -224,6 +224,7 @@ impl Drop for MemoryProbe {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)] // the one test and its imports are Windows-only
     use super::*;
 
     #[cfg(windows)]
