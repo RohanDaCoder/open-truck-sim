@@ -82,7 +82,7 @@ pub(crate) fn windows(mode: u8) -> [bool; 2] {
 /// The key: step the mode of the camera class in use.
 pub(crate) fn cycle() {
     let interior = PUBLISHED.lock().map_or(true, |p| p.interior);
-    let _ = SETUP.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |s| {
+    let _ = SETUP.try_update(Ordering::Relaxed, Ordering::Relaxed, |s| {
         Some(with_mode(s, interior, next_mode(mode_of(s, interior))))
     });
 }

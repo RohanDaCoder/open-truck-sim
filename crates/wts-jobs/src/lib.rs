@@ -578,7 +578,7 @@ impl ParState<'_> {
         loop {
             let take = self
                 .next
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
                     (n < self.end).then(|| n.saturating_add(self.chunk).min(self.end))
                 });
             let Ok(start) = take else { break };
