@@ -50,8 +50,22 @@ pub struct PrefabNav {
 pub struct LookLanes {
     pub right: Vec<String>,
     pub left: Vec<String>,
-    /// Lane variants (`lane_variants[]` → `road_template_variant`): `lane_variant` token → (right, left) lanes.
-    pub variants: HashMap<u64, (Vec<String>, Vec<String>)>,
+    /// The look has a `template_right` / `template_left` (14.6 step 3).
+    pub template_right: bool,
+    pub template_left: bool,
+    /// Variants in file order: `lane_variants[]`, `template_variants_right[]`, `template_variants_left[]` (14.6 step 1).
+    pub variants: Vec<Variant>,
+}
+
+/// A `road_template_variant` unit (14.6 step 1).
+#[derive(Debug, Clone, Default)]
+pub struct Variant {
+    /// `lane_variant` token, 0 when absent.
+    pub token: u64,
+    /// `variant_names[]` and `model_variants[]` as tokens.
+    pub names: Vec<u64>,
+    pub right: Vec<String>,
+    pub left: Vec<String>,
 }
 
 /// Truck speed limits (m/s) per country id.
@@ -252,12 +266,20 @@ pub fn load(vfs: &Vfs, jobs: &Jobs, map: &str, models: &[u64]) -> Defs {
         .iter()
         .filter(|(_, u)| u.kind == "road_look")
         .map(|(token, u)| {
-            let variants = u
-                .all("lane_variants")
+            let tok = |s: &str| wts_formats::token(s.trim().trim_matches('"'));
+            let variants = ["lane_variants", "template_variants_right", "template_variants_left"]
+                .iter()
+                .flat_map(|k| u.all(k))
                 .filter_map(|v| look_units.get(v.trim().trim_start_matches('.')))
-                .filter_map(|v| Some((wts_formats::token(v.get("lane_variant")?.trim().trim_matches('"')), (lanes(v, "lanes_right"), lanes(v, "lanes_left")))))
+                .map(|v| Variant {
+                    token: v.get("lane_variant").map_or(0, tok),
+                    names: v.all("variant_names").chain(v.all("model_variants")).map(tok).collect(),
+                    right: lanes(v, "lanes_right"),
+                    left: lanes(v, "lanes_left"),
+                })
                 .collect();
-            (wts_formats::token(token), LookLanes { right: lanes(u, "lanes_right"), left: lanes(u, "lanes_left"), variants })
+            let (template_right, template_left) = (u.get("template_right").is_some(), u.get("template_left").is_some());
+            (wts_formats::token(token), LookLanes { right: lanes(u, "lanes_right"), left: lanes(u, "lanes_left"), template_right, template_left, variants })
         })
         .collect();
     let classes = definitions(vfs, "def/world", "traffic_lane").into_values().filter_map(|u| Some((u.name.clone(), u.get("speed_class")?.trim().to_string()))).collect();

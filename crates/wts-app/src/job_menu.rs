@@ -591,7 +591,7 @@ impl Menu {
         // 3.4: a trailer in a company yard is that company, without its unloading spot; the truck is a bare position.
         self.gps = freight::GpsStrip::new(c.vfs, c.jobs, &l.sites[o.source], &l.sites[o.dest], wts_freight::route::GpsTarget::Site(0, false));
         if let Some(g) = self.gps.as_mut() {
-            g.search(c.jobs, wts_freight::route::GpsStart::Truck(c.truck.position));
+            g.search(wts_freight::route::GpsStart::Truck(c.truck.position));
         }
         println!("job menu: took offer {} (row {} of {}): {} from {} to {}", n + 1, row + 1, self.rows.len(), self.cargo_name.as_str(), self.from_name.as_str(), self.to_name.as_str());
         if let Some((company, slot)) = self.slots.get(n) {
@@ -757,7 +757,7 @@ impl Menu {
             self.tracker.update(line, c.truck.position[0], c.truck.position[2]);
             let left_km = self.tracker.remaining(line) * self.scale / 1000.0;
             // The strip shows the GPS route's pair (gps-complete.md 8.2); the lane route's numbers until it is in.
-            let gps = self.gps.as_mut().and_then(|g| g.frame(c.jobs, c.graph, c.truck.position, false));
+            let gps = self.gps.as_mut().and_then(|g| g.frame(c.jobs, c.graph, c.truck, false));
             let [metres, seconds] = gps.unwrap_or([left_km * 1000.0, left_km / self.avg_kph * 3600.0]);
             shown::progress(self.tracker.segment, seconds, metres, !self.metric, self.from_name.as_str());
             self.off_s = if self.tracker.off > 60.0 { self.off_s + c.dt } else { 0.0 };

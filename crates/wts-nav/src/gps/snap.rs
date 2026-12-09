@@ -24,6 +24,10 @@ pub struct Index {
     cells: HashMap<(i32, i32), Vec<(u32, u32)>>,
     /// "Closed to" mask per item (its first node, on the item's side).
     closed: Vec<u8>,
+    /// Navigation nodes of each item (`item_nodes[item_first[i]..item_first[i + 1]]`), and item index by uid.
+    item_first: Vec<u32>,
+    item_nodes: Vec<u32>,
+    by_uid: HashMap<u64, u32>,
 }
 
 fn cell(x: f64) -> i32 {
@@ -63,12 +67,25 @@ impl Index {
                 pairs.push((n, i as u32));
             }
         }
+        // `pairs` is grouped by item in item order.
+        let mut item_first = vec![0u32; g.items.len() + 1];
+        for &(_, i) in &pairs {
+            item_first[i as usize + 1] += 1;
+        }
+        for k in 0..g.items.len() {
+            item_first[k + 1] += item_first[k];
+        }
+        let item_nodes = pairs.iter().map(|p| p.0).collect();
+        let mut by_uid = HashMap::with_capacity(g.items.len());
+        for (i, it) in g.items.iter().enumerate() {
+            by_uid.entry(it.uid).or_insert(i as u32);
+        }
         let mut cells: HashMap<(i32, i32), Vec<(u32, u32)>> = HashMap::new();
         for (n, i) in pairs {
             let p = g.nodes[n as usize].pos;
             cells.entry((cell(p[0]), cell(p[2]))).or_default().push((n, i));
         }
-        Index { cells, closed }
+        Index { cells, closed, item_first, item_nodes, by_uid }
     }
 
     pub fn bytes(&self) -> usize {
@@ -80,12 +97,32 @@ impl Index {
         self.closed.get(item as usize).copied().unwrap_or(0)
     }
 
+    /// Navigation nodes of an item (map nodes and prefab vnodes), in the order its edges list them.
+    pub fn nodes_of(&self, item: u32) -> &[u32] {
+        match (self.item_first.get(item as usize), self.item_first.get(item as usize + 1)) {
+            (Some(&a), Some(&b)) => &self.item_nodes[a as usize..b as usize],
+            _ => &[],
+        }
+    }
+
+    pub fn item_by_uid(&self, uid: u64) -> Option<u32> {
+        self.by_uid.get(&uid).copied()
+    }
+
     pub fn query(&self, g: &GpsGraph, p: [f64; 3], half: f64, vehicle: u8) -> Option<(u32, u32)> {
+        self.query_by(g, p, half, vehicle, false)
+    }
+
+    /// [`Self::query`], over map nodes only when `map_only` (7.8 step 3 "nearest graph node").
+    pub fn query_by(&self, g: &GpsGraph, p: [f64; 3], half: f64, vehicle: u8, map_only: bool) -> Option<(u32, u32)> {
         let mut cand: Vec<(u32, u32)> = Vec::new();
         for cx in cell(p[0] - half)..=cell(p[0] + half) {
             for cz in cell(p[2] - half)..=cell(p[2] + half) {
                 let Some(list) = self.cells.get(&(cx, cz)) else { continue };
                 for &(n, i) in list {
+                    if map_only && n as usize >= g.map_nodes {
+                        continue;
+                    }
                     let q = g.nodes[n as usize].pos;
                     if (q[0] - p[0]).abs() <= half && (q[1] - p[1]).abs() <= half && (q[2] - p[2]).abs() <= half && self.closed(i) & (1 << vehicle) == 0 {
                         cand.push((i, n));
