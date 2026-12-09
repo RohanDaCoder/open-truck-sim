@@ -827,7 +827,7 @@ mod tests {
     }
 
     fn every_backend() -> Vec<Arc<dyn ReadBackend>> {
-        let mut v: Vec<Arc<dyn ReadBackend>> = vec![Arc::new(ThreadedReads)];
+        let v: Vec<Arc<dyn ReadBackend>> = vec![Arc::new(ThreadedReads)];
         #[cfg(windows)]
         {
             v.push(Arc::new(IocpReads::new().expect("completion port")));
