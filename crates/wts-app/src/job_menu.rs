@@ -757,7 +757,7 @@ impl Menu {
             self.tracker.update(line, c.truck.position[0], c.truck.position[2]);
             let left_km = self.tracker.remaining(line) * self.scale / 1000.0;
             // The strip shows the GPS route's pair (gps-complete.md 8.2); the lane route's numbers until it is in.
-            let gps = self.gps.as_mut().and_then(|g| g.frame(c.jobs, c.graph, c.truck.position, c.truck.speed.abs() > freight::MOVING_MS, false));
+            let gps = self.gps.as_mut().and_then(|g| g.frame(c.jobs, c.graph, c.truck, false));
             let [metres, seconds] = gps.unwrap_or([left_km * 1000.0, left_km / self.avg_kph * 3600.0]);
             shown::progress(self.tracker.segment, seconds, metres, !self.metric, self.from_name.as_str());
             self.off_s = if self.tracker.off > 60.0 { self.off_s + c.dt } else { 0.0 };

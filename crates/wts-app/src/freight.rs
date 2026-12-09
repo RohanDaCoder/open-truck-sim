@@ -20,6 +20,7 @@ use wts_freight::defs::Defs;
 use wts_freight::delivery::{Fit, Stage, TOLERANCE, step};
 use wts_freight::offers::{self, Offer};
 use wts_freight::route::{GpsRequest, GpsRoute, GpsStart, GpsTarget, Line, Route, Tracker};
+use wts_freight::gps_locate::{Lane, TruckIn, Under};
 use wts_freight::sites::{self, Site, Spot};
 use wts_input::Controls;
 use wts_jobs::{Handle, Jobs};
@@ -31,9 +32,10 @@ use crate::ui::route as shown;
 use crate::ui::{DESIGN_HEIGHT, DESIGN_WIDTH};
 use crate::{Common, take};
 
-/// Speed (m/s) above which the truck counts as moving for the GPS yard start (gps-complete.md 7.8: the event is not
-/// read; the first measured moving frame was 0.39 m/s). An assumption, named in the done note.
-pub(super) const MOVING_MS: f64 = 0.1;
+/// A lane this near the truck (metres from its centre line) puts its item under the truck for the GPS rematch: our
+/// stand-in for the map item under the truck (gps-complete.md 7.8 step 3), which the lane graph does not keep. An
+/// assumption: half a two-lane road plus its shoulder.
+const UNDER_M: f64 = 5.0;
 /// The scripted run starts turning in to the unloading place this far before the route's end, metres.
 const TURN_IN_M: f64 = 12.0;
 /// A scripted run that stands this long against something gives up, seconds.
@@ -292,18 +294,29 @@ impl GpsStrip {
         self.want = Some(start);
     }
 
-    /// The item under the truck: its uid and whether it is a prefab (7.3).
-    fn item_under(graph: &Graph, pos: [f64; 3]) -> (u64, bool) {
-        graph.nearest(pos, 1.0).map_or((0, false), |h| {
+    /// The truck as the GPS location rule reads it (7.8 step 3): the item and the lane under it from the lane graph
+    /// (its end point and the tangent over its length), the heading and the signed speed.
+    /// The item under the truck is the lane graph's nearest lane within [`UNDER_M`]; farther (a yard with no lanes, a
+    /// lot) there is none, and 7.8 step 4 keeps the route.
+    fn truck_in(graph: &Graph, truck: &TruckState) -> TruckIn {
+        let pos = truck.position;
+        let under = graph.nearest(pos, 1.0).filter(|h| f64::from(h.distance) <= UNDER_M).map(|h| {
             let e = &graph.edges[h.edge as usize];
-            (graph.items[e.item as usize].uid, e.curve_flags != 0)
-        })
+            let n = e.point_count as usize;
+            let (a, b) = (graph.point(h.edge, 0), graph.point(h.edge, n.saturating_sub(1)));
+            let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-9);
+            Under { uid: graph.items[e.item as usize].uid, prefab: e.curve_flags != 0, lane: Some(Lane { end: b, tangent: [d[0] / l, d[1] / l, d[2] / l] }) }
+        });
+        let f = Quat::from_array(truck.orientation) * Vec3::NEG_Z;
+        TruckIn { pos, heading: [f64::from(f.x), f64::from(f.y), f64::from(f.z)], speed: f64::from(truck.speed), under }
     }
 
     /// This frame's shown pair (game metres, seconds; 8.2), None until a route is in. A route the truck left
-    /// (7.3) is dropped and searched again from the truck. `moving`: the truck moved this frame (7.8).
-    pub fn frame(&mut self, jobs: &Jobs, graph: &Graph, pos: [f64; 3], moving: bool, lockstep: bool) -> Option<[f64; 2]> {
-        let (item, prefab) = Self::item_under(graph, pos);
+    /// (7.3) is dropped and searched again from the truck.
+    pub fn frame(&mut self, jobs: &Jobs, graph: &Graph, truck: &TruckState, lockstep: bool) -> Option<[f64; 2]> {
+        let (tin, pos) = (Self::truck_in(graph, truck), truck.position);
+        let (item, prefab) = tin.under.map_or((0, false), |u| (u.uid, u.prefab));
         if let Some(start) = self.want.take() {
             let (gps, sites, scratch) = (self.gps.clone(), self.sites.clone(), self.scratch.clone());
             let req = GpsRequest { start, target: self.target };
@@ -327,7 +340,7 @@ impl GpsStrip {
             }
         }
         let r = self.route.as_mut()?;
-        let (pair, drop) = r.frame(pos, item, moving);
+        let (pair, drop) = r.frame(&self.gps, &tin);
         if drop {
             self.route = None;
             if self.pending.is_none() && self.want.is_none() {
@@ -1822,7 +1835,7 @@ impl Job {
             let left_m = if self.stage == Stage::Driving { self.tracker.remaining(line) + self.yard_m } else { (truck.position[0] - self.dest_at[0]).hypot(truck.position[2] - self.dest_at[2]) };
             let left_km = left_m * self.scale / 1000.0;
             // The strip shows the GPS route's pair (gps-complete.md 8.2); the lane route's numbers until it is in.
-            let gps = self.gps.as_mut().and_then(|g| g.frame(jobs, &self.graph, truck.position, truck.speed.abs() > MOVING_MS, self.lockstep));
+            let gps = self.gps.as_mut().and_then(|g| g.frame(jobs, &self.graph, truck, self.lockstep));
             let [metres, seconds] = gps.unwrap_or([left_km * 1000.0, left_km / self.avg_kph * 3600.0]);
             shown::progress(self.tracker.segment, seconds, metres, !self.metric, &self.dest_name);
             let off = self.stage == Stage::Driving && self.tracker.off > OFF_ROUTE_M && (!self.script || self.leg == Leg::Road);

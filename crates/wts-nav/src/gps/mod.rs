@@ -193,6 +193,22 @@ impl GpsGraph {
         self.snap.query(self, p, half, vehicle)
     }
 
+    /// 7.8 step 3 "nearest graph node": the map node nearest `p` among the items meeting a box of half-size `half`,
+    /// not closed to `vehicle`; a strictly smaller squared 3D distance replaces the best (the first of equals wins).
+    pub fn nearest_map_node(&self, p: [f64; 3], half: f64, vehicle: u8) -> Option<u32> {
+        self.snap.query_by(self, p, half, vehicle, true).map(|(n, _)| n)
+    }
+
+    /// Index of the kept item with this uid.
+    pub fn item_by_uid(&self, uid: u64) -> Option<u32> {
+        self.snap.item_by_uid(uid)
+    }
+
+    /// Navigation nodes of an item (a prefab's vnodes and map nodes, a road's two ends).
+    pub fn item_nodes(&self, item: u32) -> &[u32] {
+        self.snap.nodes_of(item)
+    }
+
     /// Bezier control points of a road item (2.5), with the refined handle length.
     pub fn road_curve(&self, item: u32) -> Option<[[f64; 3]; 4]> {
         let it = self.items.get(item as usize)?;
