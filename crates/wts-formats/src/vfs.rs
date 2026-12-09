@@ -430,9 +430,7 @@ impl Vfs {
 
     /// One archive on its own (a mod's `.scs`).
     pub fn open_archive(path: &Path) -> Result<Self> {
-        let archive = Archive::open(path)
-            .and_then(|a| a.complete().map(|()| a))
-            .with_context(|| path.display().to_string())?;
+        let archive = open_hashfs(path)?;
         Ok(Vfs {
             skipped: Vec::new(),
             dirs: Vec::new(),
