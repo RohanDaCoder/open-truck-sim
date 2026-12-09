@@ -674,46 +674,6 @@ impl Vfs {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn archive(name: &str, edit: impl FnOnce(&mut Vec<u8>)) -> PathBuf {
-        let mut b = vec![0u8; 0x2c];
-        b[0..4].copy_from_slice(b"SCS#");
-        b[4..6].copy_from_slice(&2u16.to_le_bytes());
-        b[8..12].copy_from_slice(b"CITY");
-        edit(&mut b);
-        let p = std::env::temp_dir().join(format!("wts-vfs-{}-{name}.scs", std::process::id()));
-        std::fs::write(&p, &b).unwrap();
-        p
-    }
-
-    /// A table offset near `u64::MAX` must be an error (a skipped archive), not a slice panic.
-    #[test]
-    fn table_offset_overflow_is_an_error() {
-        let p = archive("offset", |b| {
-            b[0x10..0x14].copy_from_slice(&1u32.to_le_bytes());
-            b[0x1c..0x24].copy_from_slice(&u64::MAX.to_le_bytes());
-        });
-        let r = std::panic::catch_unwind(|| Archive::open(&p).is_err());
-        std::fs::remove_file(&p).ok();
-        assert_eq!(r.ok(), Some(true));
-    }
-
-    /// An entry count no archive could hold is an error, not a giant allocation.
-    #[test]
-    fn huge_entry_count_is_an_error() {
-        let p = archive("count", |b| {
-            b[0x0c..0x10].copy_from_slice(&u32::MAX.to_le_bytes());
-            b[0x14..0x18].copy_from_slice(&u32::MAX.to_le_bytes());
-        });
-        let r = Archive::open(&p).is_err();
-        std::fs::remove_file(&p).ok();
-        assert!(r);
-    }
-}
-
 /// Adds `path` (one archive file, or a folder of them) to `out`. A folder is
 /// scanned for `.scs` files in name order.
 fn collect_mod_archives(path: &Path, out: &mut Vec<PathBuf>) {
@@ -813,6 +773,41 @@ fn open_one_mod(p: &Path) -> Result<(AnyArchive, Vec<(String, String)>)> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    fn archive(name: &str, edit: impl FnOnce(&mut Vec<u8>)) -> PathBuf {
+        let mut b = vec![0u8; 0x2c];
+        b[0..4].copy_from_slice(b"SCS#");
+        b[4..6].copy_from_slice(&2u16.to_le_bytes());
+        b[8..12].copy_from_slice(b"CITY");
+        edit(&mut b);
+        let p = std::env::temp_dir().join(format!("wts-vfs-{}-{name}.scs", std::process::id()));
+        std::fs::write(&p, &b).unwrap();
+        p
+    }
+
+    /// A table offset near `u64::MAX` must be an error (a skipped archive), not a slice panic.
+    #[test]
+    fn table_offset_overflow_is_an_error() {
+        let p = archive("offset", |b| {
+            b[0x10..0x14].copy_from_slice(&1u32.to_le_bytes());
+            b[0x1c..0x24].copy_from_slice(&u64::MAX.to_le_bytes());
+        });
+        let r = std::panic::catch_unwind(|| Archive::open(&p).is_err());
+        std::fs::remove_file(&p).ok();
+        assert_eq!(r.ok(), Some(true));
+    }
+
+    /// An entry count no archive could hold is an error, not a giant allocation.
+    #[test]
+    fn huge_entry_count_is_an_error() {
+        let p = archive("count", |b| {
+            b[0x0c..0x10].copy_from_slice(&u32::MAX.to_le_bytes());
+            b[0x14..0x18].copy_from_slice(&u32::MAX.to_le_bytes());
+        });
+        let r = Archive::open(&p).is_err();
+        std::fs::remove_file(&p).ok();
+        assert!(r);
+    }
 
     #[test]
     fn mod_folder_scans_scs_files_in_name_order() {
