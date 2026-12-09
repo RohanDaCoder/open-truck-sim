@@ -3494,6 +3494,7 @@ impl WheelHook {
 
 #[cfg(test)]
 mod tests {
+    use crate::fly::play::start;
     use wts_nav::query::Hit;
     use wts_nav::{Cell, Edge, Graph, SectorInfo, Seg, eflag, kind};
 
