@@ -420,13 +420,13 @@ pub(super) fn start(
                 continue;
             }
             let key = (g.model.clone(), g.down.clone(), g.up.clone());
-            if !gate_models.contains_key(&key) {
+            gate_models.entry(key).or_insert_with(|| {
                 let baked = bake_gate(vfs, &g.model, &g.down, &g.up, &mut meshes, &mut kept);
                 if let Err(e) = &baked {
                     notes.push(format!("gate {}: {e:#}", g.model));
                 }
-                gate_models.insert(key, baked.ok());
-            }
+                baked.ok()
+            });
             if gate_models[&(g.model.clone(), g.down.clone(), g.up.clone())].is_some() {
                 placed_gates.push((ci, g));
             }

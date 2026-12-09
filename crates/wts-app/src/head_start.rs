@@ -59,7 +59,7 @@ enum Early {
     Running,
     /// The streamer has reported the sector: the job hands the chunk over itself, with this generation.
     Wanted(u32),
-    Done(SharedChunk),
+    Done(Box<SharedChunk>),
 }
 
 pub(super) struct HeadStart {
@@ -182,7 +182,7 @@ impl HeadStart {
                                 });
                         }
                         Some(Early::Running) => {
-                            chunks.insert(id, Early::Done(chunk));
+                            chunks.insert(id, Early::Done(Box::new(chunk)));
                         }
                         // Given up (`finish`), or prepared twice: not needed.
                         _ => {}
@@ -205,7 +205,7 @@ impl HeadStart {
                     .push(Prepared {
                         id,
                         generation,
-                        chunk,
+                        chunk: *chunk,
                     });
                 true
             }

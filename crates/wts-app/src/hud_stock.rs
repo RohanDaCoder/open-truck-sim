@@ -892,7 +892,7 @@ pub fn cvar<'a>(text: &'a str, name: &str) -> Option<&'a str> {
             (w.next()? == "uset" && w.next()? == name)
                 .then(|| w.next().map(|v| v.trim_matches('"')))?
         })
-        .last()
+        .next_back()
 }
 
 #[cfg(test)]

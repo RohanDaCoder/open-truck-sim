@@ -423,7 +423,7 @@ impl Adviser {
                             Vec::new(),
                         ),
                         Some(text) if !text.is_empty() => {
-                            Kind::Text(assets.compile(vfs, o, r, &text.to_string()), Vec::new())
+                            Kind::Text(assets.compile(vfs, o, r, text), Vec::new())
                         }
                         _ => continue,
                     },

@@ -494,7 +494,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 (F::Rgb9e5, _) => (67, false),
             };
             let top = t.mips.first().context("no levels")?;
-            let mut h = vec![0u32; 31];
+            let mut h = [0u32; 31];
             (h[0], h[1], h[2], h[3], h[6]) = (
                 124,
                 0x1007 | if block { 0x80000 } else { 0x8 },
