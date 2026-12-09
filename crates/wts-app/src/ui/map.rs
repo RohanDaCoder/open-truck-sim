@@ -482,3 +482,40 @@ impl WorldMap {
         }
     }
 }
+
+/// The world-map panel's trip text, "<distance> <unit> / <time>" (gps-complete.md 8.3): the distance by
+/// `wts_nav::gps::shown::panel_distance` (metres floored, then truncated in the unit; yards below one mile, metres
+/// below 999 m), the time as half-up minutes, hours from 60 minutes ("4 h 24"). Not drawn yet: no spec gives the
+/// panel's layout (asked of the coordinator 2026-12-08).
+#[allow(dead_code)] // drawn once the world-map panel is specified
+pub fn write_panel_trip<W: std::fmt::Write>(out: &mut W, metres: f64, seconds: f64, miles: bool) {
+    use wts_nav::gps::shown::{PanelUnit, minutes, panel_distance};
+    let (n, unit) = panel_distance(metres, miles);
+    let unit = match unit {
+        PanelUnit::Miles => "mi",
+        PanelUnit::Yards => "yd",
+        PanelUnit::Km => "km",
+        PanelUnit::Metres => "m",
+    };
+    let m = minutes(seconds);
+    let _ = if m >= 60 { write!(out, "{n} {unit} / {} h {}", m / 60, m % 60) } else { write!(out, "{n} {unit} / {m} min") };
+}
+
+#[cfg(test)]
+mod panel_tests {
+    /// gps-complete.md 8.3 and 8.4: 333 627.0 m / 15 837.7 s gives "207 mi / 4 h 24" (floor, then 207.30); slot 1
+    /// a_pickup 256.21 m / 14.9 s gives "279 yd / 0 min".
+    #[test]
+    fn s8_3_panel_distance_floors_then_truncates() {
+        let text = |m, s, miles| {
+            let mut t = String::new();
+            super::write_panel_trip(&mut t, m, s, miles);
+            t
+        };
+        assert_eq!(text(333_627.0, 15_837.7, true), "207 mi / 4 h 24");
+        assert_eq!(text(256.21, 14.9, true), "279 yd / 0 min");
+        assert_eq!(text(335_702.0, 15_958.4, true), "208 mi / 4 h 26");
+        assert_eq!(text(998.9, 30.0, false), "998 m / 1 min");
+        assert_eq!(text(333_627.0, 15_837.7, false), "333 km / 4 h 24");
+    }
+}
