@@ -240,7 +240,7 @@ fn make_chunk(sector: SectorId, center: [f64; 3], seed: u64) -> Flat {
     }];
     for i in 0..90 {
         let (x, z) = ((rng.next() - 0.5) * 64.0, (rng.next() - 0.5) * 64.0);
-        let (c, s) = ((rng.next() * 6.28).cos(), (rng.next() * 6.28).sin());
+        let (c, s) = ((rng.next() * std::f32::consts::TAU).cos(), (rng.next() * std::f32::consts::TAU).sin());
         let boxy = i < 40;
         let (w, h) = if boxy {
             (1.0 + rng.next() * 4.0, 1.0 + rng.next() * 7.0)
