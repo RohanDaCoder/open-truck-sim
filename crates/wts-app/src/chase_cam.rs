@@ -321,7 +321,7 @@ impl Chase {
             .abs()
             .max(b.d_el.abs())
             .to_radians()
-            .clamp(std::f32::consts::FRAC_PI_6, 1.3963);
+            .clamp(std::f64::consts::FRAC_PI_6, 1.3963);
         b.t = (b.t + dt * b.speed / span).min(1.0);
         let f = 1.0 - (1.0 - b.t).powi(2);
         let step = f - b.applied;
