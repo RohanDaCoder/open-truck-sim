@@ -110,7 +110,6 @@ pub fn rg16_as_it_is(t: &Texture) -> CookedTexture {
 /// normals BC5 came out at 44.3 to 49.0 dB against the 16-bit source, the BC7
 /// path at 46.5 to 50.8 dB, at the same size (docs/bench-cook.md). Neither is
 /// exact, so the cooker stores them as they are ([`rg16_as_it_is`]).
-
 pub fn cook_rg16_bc5(t: &Texture) -> CookedTexture {
     let mut mips = Vec::new();
     let (mut w, mut h) = (t.width, t.height);
