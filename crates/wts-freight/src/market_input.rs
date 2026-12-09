@@ -35,7 +35,7 @@ pub fn cargoes(defs: &Defs) -> Vec<CargoIn> {
                 .iter()
                 .enumerate()
                 .filter(|(_, t)| {
-                    t.chain_type == "single" && c.body_types.iter().any(|b| *b == t.body_type)
+                    t.chain_type == "single" && c.body_types.contains(&t.body_type)
                 })
                 .map(|(i, t)| TrailerOpt {
                     def: i,
