@@ -362,6 +362,10 @@ mod tests {
         );
     }
 
+    // Windows-only: the zone cost histogram counts own thread CPU cycles through
+    // QueryThreadCycleTime; the non-Windows thread_cycles stub reports 0, so a
+    // measured p50 over 0 would fail there.
+    #[cfg(windows)]
     #[test]
     fn zones_get_a_histogram_row() {
         let _l = threads::tests::LOCK
