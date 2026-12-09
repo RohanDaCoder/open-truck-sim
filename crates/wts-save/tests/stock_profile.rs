@@ -156,7 +156,7 @@ fn profit_entry_goes_to_the_hq_garage_and_driver() {
     let g = GameSave::new(wts_save::bsii::Document::parse(&g.doc.to_bytes()).unwrap());
     let after = profit_logs(&g);
     assert_eq!(before.len(), after.len());
-    let want = vec![
+    let want = [
         Value::I64(877),
         Value::I64(0),
         Value::I64(0),
