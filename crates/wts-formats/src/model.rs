@@ -243,7 +243,6 @@ pub fn collision_mesh_materials(
 }
 
 const PMG_PART: usize = 24;
-const PMG_PIECE: usize = 100;
 const PMG_BONE: usize = 200;
 /// The first word of a 0x15 `.pmg` (tests build one from it).
 pub(crate) const PMG_MAGIC: u32 = u32::from_le_bytes([0x15, b'g', b'm', b'P']);
@@ -690,7 +689,7 @@ mod tests {
     /// 0x15): only the header word positions differ, so both parses must
     /// agree on bones, parts and the collision mesh.
     fn one_part_pmg(version: u8) -> Vec<u8> {
-        let piece_size = if version == 0x13 { 104 } else { PMG_PIECE };
+        let piece_size = if version == 0x13 { 104 } else { 100 };
         let bone_off = 128;
         let part_off = bone_off + PMG_BONE;
         let piece_off = part_off + PMG_PART;
