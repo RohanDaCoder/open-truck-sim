@@ -38,7 +38,7 @@ fn f32_at(b: &[u8], at: usize) -> Result<f32> {
 /// Every locator of a `.pmg`, in file order.
 pub fn parse(pmg: &[u8]) -> Result<Vec<Locator>> {
     let h = crate::model::pmg_header(pmg)?;
-    let (part_count, count) = (u32_at(pmg, 8)?, u32_at(pmg, 0x14)?);
+    let (part_count, count) = (u32_at(pmg, 8)?, u32_at(pmg, h.locator_count_at)?);
     let (part_off, off) = (h.part_off, h.locator_off);
     ensure!(
         count <= pmg.len() / LOCATOR,
