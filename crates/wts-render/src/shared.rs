@@ -519,7 +519,7 @@ pub enum Garbage {
     Flat(Arc<Flat>),
     Mesh(Arc<dyn MeshData>),
     Texture(Arc<CookedTexture>),
-    Spent(SharedChunk),
+    Spent(Box<SharedChunk>),
     Tables(Vec<[u32; 5]>, Vec<u32>),
     Slots(Vec<u32>, Vec<u32>),
 }
@@ -1197,7 +1197,7 @@ impl Renderer {
                     continue;
                 }
             }
-            self.trash(Garbage::Spent(inc.payload));
+            self.trash(Garbage::Spent(Box::new(inc.payload)));
             if over() {
                 return;
             }

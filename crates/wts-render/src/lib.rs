@@ -2298,11 +2298,11 @@ impl Renderer {
             self.cancel_jobs(|j| j.chunk == slot);
             if let Some(i) = self.incoming.iter().position(|i| i.slot == slot) {
                 let inc = self.incoming.remove(i).unwrap();
-                self.trash(Garbage::Spent(inc.payload));
+                self.trash(Garbage::Spent(Box::new(inc.payload)));
             }
             if let Some(i) = self.parked.iter().position(|i| i.slot == slot) {
                 let inc = self.parked.swap_remove(i);
-                self.trash(Garbage::Spent(inc.payload));
+                self.trash(Garbage::Spent(Box::new(inc.payload)));
             }
         }
         let (first, n) = chunk.ranges[A_DRAW];
@@ -4361,10 +4361,8 @@ impl Renderer {
         let ms = |a: usize, b: usize| stamps[b].saturating_sub(stamps[a]) as f64 * period;
         let counts: [u32; 48] = bytemuck::pod_read_unaligned(&self.stats_buf.mapped()[..192]);
         self.tally_mirrors(&counts);
-        for b in 0..7 {
-            self.stats.draws[b] = counts[b];
-            self.stats.triangles[b] = counts[7 + b];
-        }
+        self.stats.draws.copy_from_slice(&counts[..7]);
+        self.stats.triangles.copy_from_slice(&counts[7..(7 + 7)]);
         self.stat_frames += 1;
         self.stat_camera_tris += self.stats.camera_triangles();
         self.stat_shadow_tris += self.stats.shadow_triangles();
