@@ -1250,11 +1250,11 @@ fn main() -> Result<()> {
                         let (mut seg, mut seen_terr, mut comb, mut strict, mut who) =
                             (u32::MAX, false, 0xffu8, 0xffu8, [u32::MAX; 2]);
                         let close = |v: &mut Vis,
-                                         seg: u32,
-                                         seen_terr: bool,
-                                         comb: u8,
-                                         strict: u8,
-                                         who: [u32; 2]| {
+                                     seg: u32,
+                                     seen_terr: bool,
+                                     comb: u8,
+                                     strict: u8,
+                                     who: [u32; 2]| {
                             let s = seg as usize;
                             v.seg_in[s] += 1;
                             if !seen_terr {
