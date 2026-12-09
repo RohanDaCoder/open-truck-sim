@@ -222,7 +222,7 @@ pub enum Command {
     Listener(Listener),
     MasterGain(f32),
     /// The cab path's three parallel filters (central return, left window, right window).
-    CabPaths([Filter; 3]),
+    CabPaths(Box<[Filter; 3]>),
 }
 
 /// What the mixer sends back.
@@ -389,7 +389,7 @@ impl Handle {
     /// Sets the cab path: voices with [`VoiceParams::cab`] are summed, the sum runs through each of the three
     /// filters, and the three results are added to the output. Starts as `[PASS, OFF, OFF]` (no change).
     pub fn cab_paths(&mut self, paths: [Filter; 3]) -> Result<(), QueueFull> {
-        self.send(Command::CabPaths(paths))
+        self.send(Command::CabPaths(Box::new(paths)))
     }
 
     fn send(&mut self, c: Command) -> Result<(), QueueFull> {
@@ -623,7 +623,7 @@ impl Mixer {
             }
             Command::Listener(l) => self.listener = l,
             Command::MasterGain(g) => self.master = if g.is_finite() { g.max(0.0) } else { 0.0 },
-            Command::CabPaths(p) => self.cab_paths = p,
+            Command::CabPaths(p) => self.cab_paths = *p,
         }
     }
 
