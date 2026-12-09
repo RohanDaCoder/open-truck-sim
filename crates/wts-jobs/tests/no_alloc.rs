@@ -106,7 +106,7 @@ fn submitting_jobs_does_not_allocate_in_steady_state() {
     // Reads with a follow-up job, buffers from a pool.
     let path = std::env::temp_dir().join(format!("wts-jobs-no-alloc-{}.bin", std::process::id()));
     std::fs::write(&path, vec![3u8; 1 << 20]).expect("write");
-    let mut backends: Vec<Arc<dyn ReadBackend>> =
+    let backends: Vec<Arc<dyn ReadBackend>> =
         vec![wts_jobs::io::default_backend(), Arc::new(ThreadedReads)];
     #[cfg(windows)]
     if let Ok(ring) = wts_jobs::io::IoRingReads::new() {

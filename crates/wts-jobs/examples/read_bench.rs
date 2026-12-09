@@ -255,7 +255,7 @@ fn write_file(path: &Path, mb: u64) {
 }
 
 fn backends() -> Vec<Arc<dyn ReadBackend>> {
-    let mut v: Vec<Arc<dyn ReadBackend>> = vec![Arc::new(ThreadedReads)];
+    let v: Vec<Arc<dyn ReadBackend>> = vec![Arc::new(ThreadedReads)];
     #[cfg(windows)]
     {
         use wts_jobs::io::{IoRingReads, IocpReads};
