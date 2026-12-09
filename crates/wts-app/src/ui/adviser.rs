@@ -458,15 +458,19 @@ impl Adviser {
         let red = "@@clr_red@@";
         let (fatigue_color, break_icon, break_text) = (if fatigue_red { red } else { "@@clr_white@@" }, if break_red { red } else { "@@clr_white@@" }, if break_red { red } else { "@@clr_txt@@" });
         // Damage: truck, trailer, cargo as truncated percents, with the bars' hit animation.
-        let damage = hs::feed::damage_now().unwrap_or([0.0; 3]);
+        // Until the rules hook hands the damage in (the save's wear), the cache and the widget do not start: a value that
+        // arrives late must not read as a hit.
+        let damage = hs::feed::damage_now();
         let mut percents: [TextBuf<8>; 3] = [TextBuf::new(), TextBuf::new(), TextBuf::new()];
         for i in 0..3 {
-            // 6.2: the player's cache sends event 12 0.7 s after a rise; the widget also polls every frame.
-            let v = hs::damage_percent(damage[i]);
-            if let Some((old, new)) = self.damage_cache[i].frame(v, dt_us) {
-                self.bars[i].event(old, new);
+            if let Some(damage) = damage {
+                // 6.2: the player's cache sends event 12 0.7 s after a rise; the widget also polls every frame.
+                let v = hs::damage_percent(damage[i]);
+                if let Some((old, new)) = self.damage_cache[i].frame(v, dt_us) {
+                    self.bars[i].event(old, new);
+                }
+                self.bars[i].frame(v, dt_us);
             }
-            self.bars[i].frame(v, dt_us);
             let _ = write!(percents[i], "{}%", self.bars[i].value());
         }
 

@@ -62,6 +62,7 @@ pub fn amount<W: std::fmt::Write>(out: &mut W, v: i64, sign: &str) {
 }
 
 /// The money row's text: the currency sign and the balance with its thousands grouped ("$12,340").
+#[cfg(test)] // the row draws the balance through `hud_stock::Finances` (hud-complete.md 6.1)
 pub fn money(out: &mut TextBuf<24>, metric: bool) {
     amount(out, BALANCE.load(Ordering::Relaxed), if metric { "\u{20ac}" } else { "$" });
 }
