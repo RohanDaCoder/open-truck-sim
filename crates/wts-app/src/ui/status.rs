@@ -18,6 +18,8 @@ use std::fmt::Write;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use wts_formats::vfs::Vfs;
+#[cfg(test)] // money() and the time-row text() are test-only writers
+use wts_render::overlay::TextBuf;
 
 /// The balance, whole units of the game's currency.
 static BALANCE: AtomicI64 = AtomicI64::new(0);
