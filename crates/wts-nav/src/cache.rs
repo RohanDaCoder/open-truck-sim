@@ -212,6 +212,8 @@ mod tests {
 
     #[test]
     fn two_maps_get_different_cache_files() {
+        // The environment is process-wide: other tests change OTS_MOD_SCS.
+        let _lock = crate::test_env::lock();
         let game = fake_game("two-maps");
         let amitbsn = path_for(&game, Some("amitbsn")).unwrap();
         let europe = path_for(&game, Some("europe")).unwrap();
