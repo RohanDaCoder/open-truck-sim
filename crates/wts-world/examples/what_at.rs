@@ -103,8 +103,8 @@ fn main() -> Result<()> {
             .flat_map(|x| (lo.z..=hi.z).map(move |z| SectorId::new(x, z)))
             .filter(|id| known.contains(id))
         {
-            if !packages.contains_key(&id) {
-                packages.insert(id, builder.build_cold(id)?);
+            if let std::collections::btree_map::Entry::Vacant(e) = packages.entry(id) {
+                e.insert(builder.build_cold(id)?);
             }
             let pkg = &packages[&id];
             let q = Vec3::new(

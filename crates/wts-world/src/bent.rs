@@ -1177,7 +1177,7 @@ mod tests {
         let id = b.add_params(params);
         b.add("/m/a.mat", id, &full, 0);
         let (mesh, _) = b.finish(DVec3::new(100.0, 5.0, 0.0), &mut |_| 0);
-        mesh.expand(&[full.clone()], &mut out);
+        mesh.expand(std::slice::from_ref(&full), &mut out);
         assert_eq!(
             (out.extras.len(), &out.extras_subs[..], out.extras[2].uv2),
             (6, &[[3u32, 0]][..], uv[2])
@@ -1188,7 +1188,7 @@ mod tests {
         b.add("/m/a.mat", id, &full, 0);
         b.add("/m/a.mat", id, &full, 1);
         let (mesh, _) = b.finish(DVec3::new(100.0, 5.0, 0.0), &mut |_| 0);
-        mesh.expand(&[full.clone()], &mut out);
+        mesh.expand(std::slice::from_ref(&full), &mut out);
         assert_eq!(
             (out.vertices.len(), out.extras.len(), &out.extras_subs[..]),
             (12, 8, &[[3 | EXTRAS_INDEXED, 0]][..])
@@ -1270,7 +1270,7 @@ mod tests {
         let (mesh, names) = b.finish(DVec3::new(100.0, 5.0, 0.0), &mut |_| 0);
         assert_eq!(names, ["/m/road.mat"]);
         let mut out = CookedMesh::default();
-        mesh.expand(&[piece.clone()], &mut out);
+        mesh.expand(std::slice::from_ref(&piece), &mut out);
         assert_eq!(
             (out.vertices.len(), out.indices.len(), out.submeshes.len()),
             (240, 480, 1)
