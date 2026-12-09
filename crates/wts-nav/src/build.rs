@@ -175,6 +175,10 @@ pub(crate) struct RawRoad {
     /// `right_lanes_variant` and `left_lanes_variant` tokens (0 = none); read by the GPS graph only.
     pub(crate) rvar: u64,
     pub(crate) lvar: u64,
+    /// Template variant tokens (0 = none) and the item's stored `length` (14.2).
+    pub(crate) rtv: u64,
+    pub(crate) ltv: u64,
+    pub(crate) length: f32,
 }
 pub(crate) struct RawPrefab {
     pub(crate) uid: u64,
@@ -207,7 +211,7 @@ fn collect(items: &[Item], nodes: &[Node], out: &mut Raw) {
     for item in items {
         let (uid, hflags) = (item.header.uid, item.header.flags);
         match &item.data {
-            ItemData::Road(r) => out.roads.push(RawRoad { uid, hflags, rflags: r.road_flags, look: r.road_look.0, n0: r.node0_uid, n1: r.node1_uid, rvar: r.right_lanes_variant.0, lvar: r.left_lanes_variant.0 }),
+            ItemData::Road(r) => out.roads.push(RawRoad { uid, hflags, rflags: r.road_flags, look: r.road_look.0, n0: r.node0_uid, n1: r.node1_uid, rvar: r.right_lanes_variant.0, lvar: r.left_lanes_variant.0, rtv: r.right_template_variant.0, ltv: r.left_template_variant.0, length: r.length }),
             ItemData::Prefab(p) => out.prefabs.push(RawPrefab { uid, hflags, model: p.head.model.0, nodes: p.head.node_uids.clone(), origin: p.head.origin_index, profile: p.semaphore_profile.0 }),
             ItemData::Ferry(f) => out.ferries.push(RawFerry { uid, hflags, port: f.port.0, prefab: f.prefab_uid, node: f.node_uid }),
             ItemData::City(c) => out.cities.push((c.city.0, c.node_uid)),

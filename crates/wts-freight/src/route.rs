@@ -257,6 +257,7 @@ use std::sync::{Arc, OnceLock};
 use wts_nav::gps::shown::{self, Arm, Entry};
 use wts_nav::gps::{GEdge, GpsGraph, SearchScratch, vehicle};
 
+use crate::gps_locate::{self, TruckIn};
 use crate::sites::Site;
 
 /// Box half-sizes of the snap (3.1): an item end (company, prefab exit), a bare position, a map pin.
@@ -332,45 +333,50 @@ pub enum GpsTarget {
 #[derive(Clone, Debug, Default)]
 pub struct GpsRoute {
     pub entries: Vec<Entry>,
-    /// Item uid of each entry, for the per-frame match (7.3).
+    /// Item uid of each entry's edge (the edge that reaches it), for arm B (8.2).
     pub uids: Vec<u64>,
     /// Road items: the Bezier controls and whether the entry's edge runs along the curve (8.2 arm B).
     pub curves: Vec<Option<([[f64; 3]; 4], bool)>>,
     pub cost: f64,
     pub pops: usize,
     pub search_ms: f64,
-    /// First entry not yet passed (7.7), and the last matched entry.
+    /// First entry of the list: the entry before the current one (the passed ones are behind it, 7.7).
     pub front: usize,
-    pub last: Option<usize>,
+    /// The current entry (7.8): entry 0 when the route is set, then whatever the rematch finds.
+    pub cur: Option<usize>,
+    /// Prefab item under the truck when the route was asked for (0 for none or a road): while the truck is on it the
+    /// route is kept at any distance (7.3 planning-item exemption).
+    pub plan_item: u64,
 }
 
 impl GpsRoute {
-    /// The shown pair this frame (8.2) for the truck at `pos` on the map item `truck_item` (uid, 0 for none).
-    /// Returns the pair and whether the route is to be dropped (7.3: no match, more than 50 m from the first entry).
-    pub fn frame(&mut self, pos: [f64; 3], truck_item: u64) -> ([f64; 2], bool) {
+    /// The shown pair this frame (8.2) and whether the route is to be dropped and searched again from the truck
+    /// (7.3, 7.8): the current entry follows the truck's graph location every update (rematch, then full locate).
+    pub fn frame(&mut self, gps: &GpsGraph, truck: &TruckIn) -> ([f64; 2], bool) {
         if self.entries.is_empty() {
             return (shown::shown(&self.entries, Arm::Empty, false), false);
         }
-        let n = self.entries.len();
-        let at = self.last.unwrap_or(self.front);
-        // Entry k (k >= 1) is reached over its item: on that item the truck is between entries k - 1 and k.
-        let hit = (truck_item != 0).then(|| shown::rematch(|i| if i == 0 { 0 } else { self.uids[i] }, n, at, truck_item)).flatten();
-        let dist = |i: usize| (0..3).map(|k| (self.entries[i].pos[k] - pos[k]).powi(2)).sum::<f64>().sqrt();
-        let arm = match hit {
-            Some(k) => {
-                self.last = Some(k);
-                self.front = self.front.max(k - 1);
-                let f = match self.curves[k] {
-                    Some((c, along)) => shown::road_fraction(curve_t(&c, pos), along),
-                    None => shown::fraction(dist(k - 1), dist(k)),
-                };
-                Arm::B { prev: k - 1, f }
-            }
-            None if self.last == Some(n - 1) => Arm::C { prev: n - 1, d: dist(n - 1) },
-            None => Arm::A { next: self.front, d: dist(self.front) },
+        let got = gps_locate::update(gps, &self.entries, self.cur, self.front, self.plan_item, truck);
+        self.cur = got.cur;
+        if got.drop {
+            return (shown::shown(&self.entries, Arm::Invalid, false), true);
+        }
+        let Some(c) = self.cur else { return (shown::shown(&self.entries, Arm::Empty, false), false) };
+        self.front = self.front.max(c.saturating_sub(1));
+        let (pos, dist) = (truck.pos, |i: usize| (0..3).map(|k| (self.entries[i].pos[k] - truck.pos[k]).powi(2)).sum::<f64>().sqrt());
+        // Arm B while the truck is on the edge that reaches the current entry (between the previous entry and it);
+        // arm A otherwise (equivalent: the spec's "stands at / between" is read as the item under the truck).
+        let on_edge = c >= 1 && truck.under.is_some_and(|u| u.uid == self.uids[c]);
+        let arm = if on_edge {
+            let f = match self.curves[c] {
+                Some((cv, along)) => shown::road_fraction(curve_t(&cv, pos), along),
+                None => shown::fraction(dist(c - 1), dist(c)),
+            };
+            Arm::B { prev: c - 1, f }
+        } else {
+            Arm::A { next: c, d: dist(c) }
         };
-        let drop = shown::drop_route(hit.is_some(), dist(self.front));
-        (shown::shown(&self.entries, arm, false), drop)
+        (shown::shown(&self.entries, arm, false), false)
     }
 }
 
@@ -430,7 +436,7 @@ pub fn route_of(gps: &GpsGraph, path: &[GEdge], start: u32, start_item: u32, cos
             Some((c, along))
         }))
         .collect();
-    GpsRoute { entries, uids, curves, cost, pops, search_ms, front: 0, last: None }
+    GpsRoute { entries, uids, curves, cost, pops, search_ms, front: 0, cur: Some(0), plan_item: 0 }
 }
 
 /// Time compression of `item` as its edges at `state`'s node carry it (section 4); 20 when none is found.

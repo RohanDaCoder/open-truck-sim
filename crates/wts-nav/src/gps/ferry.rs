@@ -11,24 +11,27 @@ use super::cost::{self, Params};
 use super::graph::{BACK, CLASS_UNKNOWN, FWD};
 use super::load::Defs;
 use super::{GEdge, GItem, GNode, NONE, ekind};
-use crate::build::{Raw, norm, sub};
+use super::place;
+use crate::build::Raw;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn add(edges: &mut Vec<GEdge>, nodes: &[GNode], ferries: &[GItem], first_item: u32, raw: &Raw, defs: &Defs, p: &Params, raw_node: &HashMap<u64, u32>, gnode: &[u32]) {
     let port_of: HashMap<String, usize> = ferries.iter().enumerate().map(|(i, it)| (wts_formats::token_text(raw.ferries[it.raw as usize].port), i)).collect();
     let prefab_nodes: HashMap<u64, &Vec<u64>> = raw.prefabs.iter().map(|q| (q.uid, &q.nodes)).collect();
-    let chord = |a: u32, b: u32| norm(sub(nodes[b as usize].pos, nodes[a as usize].pos)) as f32;
+    let chord = |a: u32, b: u32| place::chord(place::to_fixed(nodes[a as usize].pos), place::to_fixed(nodes[b as usize].pos));
     let blank = |from, to, item, kind, l: f32, c: f32| GEdge { from, to, item, kind, flags: 0, closed: 0, class: CLASS_UNKNOWN, country: 0, tc: 0.0, s: l, l, cost: c, t: 0.0, dist: 0.0, time: 0.0, ferry: false };
     for (i, it) in ferries.iter().enumerate() {
         let f = &raw.ferries[it.raw as usize];
         let g = it.node0;
         let item = first_item + i as u32;
+        // Section 4: tc of the land-side item that links to the ferry, the port prefab (its first node's flags).
+        let port_tc = prefab_nodes.get(&f.prefab).and_then(|ns| ns.first()).and_then(|u| raw_node.get(u)).map_or(p.tc_normal, |&r| p.tc(raw.nodes[r as usize].flags));
         // Land nodes: the map nodes of the port prefab.
         let land: Vec<u32> = prefab_nodes.get(&f.prefab).map_or(Vec::new(), |ns| ns.iter().filter_map(|u| raw_node.get(u)).map(|&r| gnode[r as usize]).filter(|&x| x != NONE && x != g).collect());
         for &x in &land {
             let n = &nodes[x as usize];
             let l = chord(g, x);
-            let tc = p.tc_normal;
+            let tc = port_tc;
             let c = cost::land_ferry(p, l, tc);
             let dist = tc * l;
             // Arriving from the ferry, the truck leaves along the land node's item; it boards from the
