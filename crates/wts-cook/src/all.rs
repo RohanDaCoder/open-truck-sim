@@ -1204,16 +1204,24 @@ pub fn write_report(cache: &Path, sum: &Summary) -> Result<()> {
             k.total, k.cooked, k.reused, k.hit, k.missing, k.failed, k.deferred
         );
     }
-    let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
-    for (_, why) in &sum.failures {
-        // Group by the reason without the path it starts with.
-        *reasons
+    let mut reasons: BTreeMap<String, (usize, Vec<&str>)> = BTreeMap::new();
+    for (p, why) in &sum.failures {
+        // Group by the reason without the path it starts with, and keep three
+        // example paths so the group can be acted on without another run.
+        let e = reasons
             .entry(why.rsplit(": ").next().unwrap_or(why).to_string())
-            .or_default() += 1;
+            .or_default();
+        e.0 += 1;
+        if e.1.len() < 3 {
+            e.1.push(p);
+        }
     }
     s += &format!("\nfailure reasons ({}):\n", sum.failures.len());
-    for (why, n) in &reasons {
+    for (why, (n, examples)) in &reasons {
         s += &format!("{n}\t{why}\n");
+        for p in examples {
+            s += &format!("\t{p}\n");
+        }
     }
     s += "\nfailed:\n";
     for (p, why) in &sum.failures {
@@ -1261,7 +1269,63 @@ archives not mounted ({}):
         );
     }
     let path = cache.join("report.txt");
-    std::fs::write(&path, s).with_context(|| path.display().to_string())
+    std::fs::write(&path, s).with_context(|| path.display().to_string())?;
+    write_report_json(cache, sum)
+}
+
+/// `<cache>/report.json`: the same report as a machine can read.
+fn write_report_json(cache: &Path, sum: &Summary) -> Result<()> {
+    let counts = |k: &KindStats| {
+        serde_json::json!({
+            "total": k.total, "cooked": k.cooked, "reused": k.reused, "hit": k.hit,
+            "missing": k.missing, "failed": k.failed, "deferred": k.deferred,
+        })
+    };
+    let mut groups: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for (p, why) in &sum.failures {
+        groups
+            .entry(why.rsplit(": ").next().unwrap_or(why).to_string())
+            .or_default()
+            .push(p);
+    }
+    let groups: serde_json::Map<String, serde_json::Value> = groups
+        .iter()
+        .map(|(why, paths)| {
+            (
+                why.clone(),
+                serde_json::json!({"count": paths.len(), "examples": paths}),
+            )
+        })
+        .collect();
+    let by_archive: serde_json::Map<String, serde_json::Value> = sum
+        .by_archive
+        .iter()
+        .map(|(name, a)| {
+            (
+                name.clone(),
+                serde_json::json!({
+                    "models": a.models, "materials": a.materials, "textures": a.textures,
+                    "missing": a.missing, "failed": a.failed,
+                }),
+            )
+        })
+        .collect();
+    let report = serde_json::json!({
+        "complete": sum.complete,
+        "models": counts(&sum.models),
+        "materials": counts(&sum.materials),
+        "textures": counts(&sum.textures),
+        "failures": sum.failures,
+        "failure_groups": groups,
+        "missing": sum.missing,
+        "missing_causes": sum.missing_causes,
+        "by_archive": by_archive,
+        "skipped_archives": sum.skipped_archives,
+    });
+    let path = cache.join("report.json");
+    let text =
+        serde_json::to_string_pretty(&report).map_err(|e| anyhow::anyhow!("report.json: {e}"))?;
+    std::fs::write(&path, text).with_context(|| path.display().to_string())
 }
 
 /// Texture formats in the cache: (source format, sRGB, cooked format) to count.

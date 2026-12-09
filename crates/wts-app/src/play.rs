@@ -1165,8 +1165,15 @@ fn build_graph(
 /// for instance a bus network mod): the nearest road lane, whatever network
 /// it belongs to, and the driving direction on it. `what` names the
 /// location in the note the start prints.
+/// A road further than this above or below a place is another map's geometry
+/// (the stock Europe graph under the BSN map's hills), not a place to stand.
+const ROAD_POSE_MAX_DY: f64 = 40.0;
+
 fn road_pose(graph: &Graph, p: [f64; 3], what: &str) -> Option<([f64; 3], [f64; 2], f32)> {
     let hit = graph.nearest_road(p, 1.0)?;
+    if (hit.position[1] - p[1]).abs() > ROAD_POSE_MAX_DY {
+        return None;
+    }
     println!(
         "ots play: no lane of the drivable network near {what}; the truck starts on the nearest road, {} m away",
         hit.distance.round()
@@ -1605,9 +1612,15 @@ pub fn play(c: &Common, mut args: Vec<String>) -> Result<()> {
     let graph = Arc::new(graph); // traffic hook (traffic.rs): the step job shares the lane graph
     phases.mark("lane graph");
     let (mut lane, mut heading, lane_distance) = match (city, at, save_hook.loaded.as_ref()) {
-        (Some(i), _, _) => start::city_pose(&graph, cities[i].position, 0)
-            .or_else(|| lane_pose(&graph, cities[i].position, wts_nav::eflag::MAIN))
-            .or_else(|| road_pose(&graph, cities[i].position, &cities[i].name))
+        (Some(i), _, _) => cities[i]
+            .areas
+            .iter()
+            .copied()
+            .find_map(|p| {
+                start::city_pose(&graph, p, 0)
+                    .or_else(|| lane_pose(&graph, p, wts_nav::eflag::MAIN))
+                    .or_else(|| road_pose(&graph, p, &cities[i].name))
+            })
             .or_else(|| station_pose(&graph, &stations, cities[i].position, &cities[i].name))
             .with_context(|| {
                 format!(
@@ -3552,6 +3565,100 @@ mod tests {
     /// One road lane: `graph_with_one_lane(kind::ROAD)`.
     fn graph_with_one_road() -> Graph {
         graph_with_one_lane(kind::ROAD)
+    }
+
+    #[test]
+    fn a_road_far_below_the_place_is_not_a_start() {
+        let mut g = graph_with_one_road();
+        // The only road sits 500 m below the city: another map's geometry,
+        // not a place to stand (the BSN Sajek case).
+        for y in [
+            &mut g.points[0][1],
+            &mut g.points[1][1],
+            &mut g.segs[0].a[1],
+            &mut g.segs[0].b[1],
+        ] {
+            *y = -500.0;
+        }
+        assert!(super::road_pose(&g, [110.0, 0.0, 155.0], "the test city").is_none());
+    }
+
+    #[test]
+    fn a_city_starts_from_its_second_area_when_the_first_has_no_road() {
+        let g = graph_with_one_road();
+        let city = start::City {
+            name: "hilltown".into(),
+            position: [4000.0, 0.0, 4000.0],
+            areas: vec![[4000.0, 0.0, 4000.0], [110.0, 0.0, 155.0]],
+        };
+        // The first area is kilometres from the road; the second is on it.
+        let (q, _, _) = city
+            .areas
+            .iter()
+            .copied()
+            .find_map(|p| super::road_pose(&g, p, &city.name))
+            .expect("the second area's road");
+        assert!((q[0] - 100.0).abs() < 1e-3 && (q[2] - 155.0).abs() < 1e-3);
+    }
+
+    /// `OTS_BSN_GAME` + `OTS_BSN_MODS` name an ETS2 1.48 install with the 15
+    /// BSN mods; without them this test skips. Verifies the spawns on the real
+    /// pack: Sajek must start on the BSN map's ground (y around 553), not the
+    /// stock Europe road 542 m below it; Dhaka (no lanes of its own) on the
+    /// road or station lane near y 24.
+    #[test]
+    fn bsn_spawns_on_the_bsn_map() {
+        let (Some(game), Some(mods)) = (
+            std::env::var_os("OTS_BSN_GAME"),
+            std::env::var_os("OTS_BSN_MODS"),
+        ) else {
+            eprintln!("no OTS_BSN_GAME/OTS_BSN_MODS: skipping");
+            return;
+        };
+        // SAFETY: test-only, before any thread starts.
+        unsafe { std::env::set_var("OTS_MOD_SCS", mods) };
+        let game = std::path::PathBuf::from(game);
+        let nav = wts_nav::cache::path_for(&game, Some("amitbsn")).unwrap();
+        let graph = wts_nav::cache::load(&nav).unwrap_or_else(|_| {
+            let vfs = Vfs::open(&game).unwrap();
+            let g = wts_nav::build::build(&vfs, &wts_jobs::Jobs::new(0), Some("amitbsn")).unwrap();
+            wts_nav::cache::save(&g, &nav).unwrap();
+            g
+        });
+        let cities = start::read_places(
+            &Vfs::open(&game).unwrap(),
+            &wts_jobs::Jobs::new(0),
+            "amitbsn",
+            &nav,
+        )
+        .unwrap()
+        .0;
+        let stations = start::cached_stations(&nav, "amitbsn").unwrap_or_default();
+        for (name, want) in [
+            ("sajek", [12927.0, 553.0, -41222.0]),
+            ("dhaka", [-41921.0, 24.0, -113596.0]),
+        ] {
+            let i = start::find(&cities, name).unwrap();
+            let p = cities[i].position;
+            let (q, _, _) = cities[i]
+                .areas
+                .iter()
+                .copied()
+                .find_map(|p| {
+                    start::city_pose(&graph, p, 0)
+                        .or_else(|| super::lane_pose(&graph, p, wts_nav::eflag::MAIN))
+                        .or_else(|| super::road_pose(&graph, p, name))
+                })
+                .or_else(|| super::station_pose(&graph, &stations, p, name))
+                .unwrap_or_else(|| panic!("no start for {name}"));
+            let d = (q[0] - want[0]).hypot(q[2] - want[2]);
+            assert!(d < 200.0, "{name} starts {d:.0} m from {want:?}, at {q:?}");
+            assert!(
+                (q[1] - want[1]).abs() < 50.0,
+                "{name} starts at y {:.0}, {want:?} expected",
+                q[1]
+            );
+        }
     }
 
     #[test]

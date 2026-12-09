@@ -1,4 +1,4 @@
-//! Locators of a `.pmg` (version 0x15): named attachment points with a
+//! Locators of a `.pmg` (versions 0x14 and 0x15): named attachment points with a
 //! position, a rotation and a scale, each owned by one part of the model.
 //!
 //! Source (public): mwl4's ConverterPIX, `structs/pmg_0x15.h`
@@ -10,7 +10,6 @@ use anyhow::{Context, Result, ensure};
 
 use crate::vfs::Vfs;
 
-const PMG_MAGIC: u32 = u32::from_le_bytes([0x15, b'g', b'm', b'P']);
 const PART: usize = 24;
 const LOCATOR: usize = 44;
 
@@ -38,9 +37,9 @@ fn f32_at(b: &[u8], at: usize) -> Result<f32> {
 
 /// Every locator of a `.pmg`, in file order.
 pub fn parse(pmg: &[u8]) -> Result<Vec<Locator>> {
-    ensure!(u32_at(pmg, 0)? == PMG_MAGIC as usize, "not a 0x15 pmg");
+    let h = crate::model::pmg_header(pmg)?;
     let (part_count, count) = (u32_at(pmg, 8)?, u32_at(pmg, 0x14)?);
-    let (part_off, off) = (u32_at(pmg, 0x4c)?, u32_at(pmg, 0x50)?);
+    let (part_off, off) = (h.locator_part_off, h.locator_off);
     let mut owner = vec![0usize; count];
     for part in 0..part_count {
         let p = part_off + part * PART;
@@ -82,7 +81,6 @@ pub fn load(vfs: &Vfs, pmd: &str) -> Result<Vec<Locator>> {
 /// an `i32` offset into the file's string pool (-1 = none), and the header
 /// holds the pool's offset at 0x58 and its size at 0x5c.
 pub fn hookups(pmg: &[u8]) -> Result<Vec<Option<String>>> {
-    ensure!(u32_at(pmg, 0)? == PMG_MAGIC as usize, "not a 0x15 pmg");
     let (count, off) = (u32_at(pmg, 0x14)?, u32_at(pmg, 0x50)?);
     let (pool, pool_size) = (u32_at(pmg, 0x58)?, u32_at(pmg, 0x5c)?);
     let pool = pmg.get(pool..pool + pool_size).context("pmg cut short")?;

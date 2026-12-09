@@ -29,13 +29,20 @@ use wts_world::map::{self, MapIndex};
 pub struct City {
     /// The game's token of the city (`barstow`, `las_vegas`).
     pub name: String,
+    /// The largest area's position: where the city is as a whole.
     pub position: [f64; 3],
+    /// Every area of the city, largest first (a city is many City items;
+    /// Chicago has 40, some a strip of one street, some out of town). The
+    /// start tries each area before it gives up on the city.
+    pub areas: Vec<[f64; 3]>,
 }
 
 // ---- the city and fuel station lists ----------------------------------------------
 
 fn list_path(nav_cache: &Path, map: &str) -> PathBuf {
-    nav_cache.with_extension(format!("{map}.cities2"))
+    // The third extension: earlier lists kept one position per city, these
+    // keep every area.
+    nav_cache.with_extension(format!("{map}.cities3"))
 }
 
 fn fuel_path(nav_cache: &Path, map: &str) -> PathBuf {
@@ -45,7 +52,7 @@ fn fuel_path(nav_cache: &Path, map: &str) -> PathBuf {
 /// The city list kept from an earlier start, if there is one for this game version and map.
 pub fn cached_cities(nav_cache: &Path, map: &str) -> Option<Vec<City>> {
     let text = std::fs::read_to_string(list_path(nav_cache, map)).ok()?;
-    let mut out = Vec::new();
+    let mut out: Vec<City> = Vec::new();
     for line in text.lines() {
         let mut parts = line.split('\t');
         let name = parts.next()?.to_string();
@@ -53,7 +60,15 @@ pub fn cached_cities(nav_cache: &Path, map: &str) -> Option<Vec<City>> {
         for v in &mut p {
             *v = parts.next()?.parse().ok()?;
         }
-        out.push(City { name, position: p });
+        // Areas of one city follow each other, largest first.
+        match out.last_mut() {
+            Some(c) if c.name == name => c.areas.push(p),
+            _ => out.push(City {
+                name,
+                position: p,
+                areas: vec![p],
+            }),
+        }
     }
     (!out.is_empty()).then_some(out)
 }
@@ -113,17 +128,23 @@ pub fn read_places(
         }
     }
     areas.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
-    areas.dedup_by(|b, a| a.0 == b.0);
-    let out: Vec<City> = areas
-        .into_iter()
-        .map(|(name, _, position)| City { name, position })
-        .collect();
+    // One City per name with every area kept, largest first.
+    let mut out: Vec<City> = Vec::new();
+    for (name, _, position) in areas {
+        match out.last_mut() {
+            Some(c) if c.name == name => c.areas.push(position),
+            _ => out.push(City {
+                name,
+                position,
+                areas: vec![position],
+            }),
+        }
+    }
     let mut text = String::new();
     for c in &out {
-        text.push_str(&format!(
-            "{}\t{}\t{}\t{}\n",
-            c.name, c.position[0], c.position[1], c.position[2]
-        ));
+        for p in &c.areas {
+            text.push_str(&format!("{}\t{}\t{}\t{}\n", c.name, p[0], p[1], p[2]));
+        }
     }
     let path = list_path(nav_cache, map_name);
     if let Some(dir) = path.parent() {
