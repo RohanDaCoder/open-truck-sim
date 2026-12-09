@@ -55,7 +55,11 @@ pub fn lane_speed(l: &LaneLimits, rule: Option<f32>, vmax: f32, p: f32) -> f32 {
     let cap = (c_hi * m).min(vmax);
     if cap < top {
         top = cap;
-        low = if l.k >= l.n || !spread { m.min(vmax) } else { cap };
+        low = if l.k >= l.n || !spread {
+            m.min(vmax)
+        } else {
+            cap
+        };
     }
     top + p * (low - top)
 }
@@ -71,10 +75,21 @@ pub struct Env {
 }
 
 impl Env {
-    pub const DAY: Env = Env { light: 1.0, wet: 0.0, rain: 0.0, fog: 0.0 };
+    pub const DAY: Env = Env {
+        light: 1.0,
+        wet: 0.0,
+        rain: 0.0,
+        fog: 0.0,
+    };
 
     /// From sky illuminance (lux), wetness, rain, fog density and the world fog offset.
-    pub fn from_weather(lux: f32, wetness: f32, rain: f32, fog_density: f32, fog_offset: f32) -> Env {
+    pub fn from_weather(
+        lux: f32,
+        wetness: f32,
+        rain: f32,
+        fog_density: f32,
+        fog_offset: f32,
+    ) -> Env {
         let [l0, l1] = k::ENV_FACTOR_SUNLIGHT.map(f32::log2);
         let [w0, w1] = k::ENV_FACTOR_WETNESS;
         let [r0, r1] = k::ENV_FACTOR_RAIN;
@@ -84,19 +99,29 @@ impl Env {
             light: ((lux.max(1e-6).log2() - l0) / (l1 - l0)).clamp(0.0, 1.0),
             wet: ((wetness - w0) / (w1 - w0)).clamp(0.0, 1.0),
             rain: ((rain - r0) / (r1 - r0)).clamp(0.0, 1.0),
-            fog: ((fog_density - f0) / (f1 - f0)).clamp(0.0, 1.0) * ((off - fog_offset) / off).clamp(0.0, 1.0),
+            fog: ((fog_density - f0) / (f1 - f0)).clamp(0.0, 1.0)
+                * ((off - fog_offset) / off).clamp(0.0, 1.0),
         }
     }
 
     /// `E_env` for one driver: below 1 slows it down. Rain does not enter.
     pub fn coef(&self, c: &Character) -> f32 {
         let sun = c.sunlight_coef();
-        (1.0 + (c.wetness_coef() - 1.0) * self.wet) * (sun + (1.0 - sun) * self.light) * (1.0 + (c.fog_coef() - 1.0) * self.fog)
+        (1.0 + (c.wetness_coef() - 1.0) * self.wet)
+            * (sun + (1.0 - sun) * self.light)
+            * (1.0 + (c.fog_coef() - 1.0) * self.fog)
     }
 }
 
 /// The environment's immediate request, if it slows this driver (spec 5.3).
-pub fn env_speed(env: &Env, c: &Character, posted_own: f32, cap_own: f32, rule: Option<f32>, vmax: f32) -> Option<f32> {
+pub fn env_speed(
+    env: &Env,
+    c: &Character,
+    posted_own: f32,
+    cap_own: f32,
+    rule: Option<f32>,
+    vmax: f32,
+) -> Option<f32> {
     let e = env.coef(c);
     if e >= 1.0 {
         return None;
@@ -148,7 +173,12 @@ impl Plan {
     /// `ls` the lane speed, `v` the current speed.
     pub fn new(ls: f32, v: f32, c: &Character, deceleration_limit: f32) -> Plan {
         let acc = if ls >= v { 10.0 * (ls - v) } else { -1.0 };
-        Plan { ts: ls, acc, v, b: c.deceleration_coef() * deceleration_limit }
+        Plan {
+            ts: ls,
+            acc,
+            v,
+            b: c.deceleration_coef() * deceleration_limit,
+        }
     }
 
     pub fn speed(&self) -> f32 {
@@ -174,7 +204,11 @@ impl Plan {
         if d > 2.0 * s {
             return;
         }
-        let (ts, acc) = if d <= 1.1 * s { (vt, -(v * v - vt * vt) / (2.0 * d)) } else { (v, 0.0) };
+        let (ts, acc) = if d <= 1.1 * s {
+            (vt, -(v * v - vt * vt) / (2.0 * d))
+        } else {
+            (v, 0.0)
+        };
         if acc <= self.acc {
             self.ts = self.ts.min(ts);
             self.acc = acc;
@@ -228,7 +262,11 @@ impl Mover {
             if self.a > 0.0 {
                 self.a = 0.0;
             }
-            self.a = plan.acc.max(-drive.deceleration_limit).max(self.a - 9.0 * dt).min(-0.001);
+            self.a = plan
+                .acc
+                .max(-drive.deceleration_limit)
+                .max(self.a - 9.0 * dt)
+                .min(-0.001);
             self.v += self.a * dt;
             if self.v < ts + 0.001 {
                 self.v = ts;
@@ -248,7 +286,16 @@ mod tests {
     fn ca_freeway(k: u8, truck: bool) -> LaneLimits {
         let car = 70.0 * MPH;
         let own = if truck { 55.0 * MPH } else { car };
-        LaneLimits { posted_default: car, cap_default: f32::INFINITY, posted_own: own, cap_own: if truck { own } else { f32::INFINITY }, urban: false, k, n: 2, no_speed_class: false }
+        LaneLimits {
+            posted_default: car,
+            cap_default: f32::INFINITY,
+            posted_own: own,
+            cap_own: if truck { own } else { f32::INFINITY },
+            urban: false,
+            k,
+            n: 2,
+            no_speed_class: false,
+        }
     }
 
     #[test]
@@ -265,16 +312,31 @@ mod tests {
 
     #[test]
     fn slow_urban_lanes_share_one_band() {
-        let l = LaneLimits { posted_default: 30.0 * MPH, cap_default: f32::INFINITY, posted_own: 30.0 * MPH, cap_own: f32::INFINITY, urban: true, k: 2, n: 2, no_speed_class: false };
+        let l = LaneLimits {
+            posted_default: 30.0 * MPH,
+            cap_default: f32::INFINITY,
+            posted_own: 30.0 * MPH,
+            cap_own: f32::INFINITY,
+            urban: true,
+            k: 2,
+            n: 2,
+            no_speed_class: false,
+        };
         let one = LaneLimits { k: 1, ..l };
-        assert_eq!(lane_speed(&l, None, 60.0, 0.3), lane_speed(&one, None, 60.0, 0.3));
+        assert_eq!(
+            lane_speed(&l, None, 60.0, 0.3),
+            lane_speed(&one, None, 60.0, 0.3)
+        );
     }
 
     #[test]
     fn vehicle_max_speed_caps_the_band() {
         let ls = lane_speed(&ca_freeway(1, false), None, 25.0, 0.0);
         assert_eq!(ls, 25.0);
-        let free = LaneLimits { no_speed_class: true, ..ca_freeway(1, false) };
+        let free = LaneLimits {
+            no_speed_class: true,
+            ..ca_freeway(1, false)
+        };
         assert_eq!(lane_speed(&free, None, 25.0, 0.5), 25.0);
     }
 
@@ -287,11 +349,17 @@ mod tests {
     #[test]
     fn night_slows_with_a_50_kph_floor() {
         let c = Character { s: 1.0, p: 0.0 };
-        let night = Env { light: 0.0, ..Env::DAY };
+        let night = Env {
+            light: 0.0,
+            ..Env::DAY
+        };
         assert!(env_speed(&Env::DAY, &c, 30.0, f32::INFINITY, None, 60.0).is_none());
         let v = env_speed(&night, &c, 30.0, f32::INFINITY, None, 60.0).unwrap();
         assert!((v - 1.1 * 30.0 * 0.9).abs() < 1e-4);
-        assert_eq!(env_speed(&night, &c, 10.0, f32::INFINITY, None, 60.0).unwrap(), k::SPEED_FLOOR);
+        assert_eq!(
+            env_speed(&night, &c, 10.0, f32::INFINITY, None, 60.0).unwrap(),
+            k::SPEED_FLOOR
+        );
     }
 
     #[test]
@@ -307,7 +375,18 @@ mod tests {
         let c = Character { s: 0.0, p: 0.0 };
         let mu = grip(&Env::DAY, false, false);
         assert!((curve_speed(mu, 0.01, &c) - (0.8f32 * 9.81 / 0.01).sqrt() * 1.1).abs() < 1e-3);
-        assert!((grip(&Env { wet: 1.0, ..Env::DAY }, false, true) - 0.56 * 0.4).abs() < 1e-6);
+        assert!(
+            (grip(
+                &Env {
+                    wet: 1.0,
+                    ..Env::DAY
+                },
+                false,
+                true
+            ) - 0.56 * 0.4)
+                .abs()
+                < 1e-6
+        );
         assert!((grip(&Env::DAY, true, true) - 0.96).abs() < 1e-6);
         assert!(curve_speed(mu, 0.0, &c).is_infinite());
     }
@@ -339,7 +418,11 @@ mod tests {
     #[test]
     fn mover_jerk_limits_and_snaps() {
         let c = Character { s: 0.5, p: 0.5 };
-        let drive = Drive { engine_power: 150.0, mass: 1500.0, deceleration_limit: 6.0 };
+        let drive = Drive {
+            engine_power: 150.0,
+            mass: 1500.0,
+            deceleration_limit: 6.0,
+        };
         let mut m = Mover::default();
         let plan = Plan::new(10.0, 0.0, &c, 6.0);
         m.step(&plan, &drive, 0.0, 0.1);
@@ -362,7 +445,11 @@ mod tests {
     #[test]
     fn mover_guarantees_creep_below_5_mps_uphill() {
         let c = Character { s: 0.5, p: 0.5 };
-        let weak = Drive { engine_power: 10.0, mass: 40_000.0, deceleration_limit: 6.0 };
+        let weak = Drive {
+            engine_power: 10.0,
+            mass: 40_000.0,
+            deceleration_limit: 6.0,
+        };
         let mut m = Mover { v: 0.0, a: 0.0 };
         for _ in 0..10 {
             let plan = Plan::new(20.0, m.v, &c, 6.0);

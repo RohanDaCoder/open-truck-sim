@@ -124,7 +124,12 @@ pub struct StopArea {
 
 impl StopArea {
     pub fn holds(&self, x: f64, z: f64) -> bool {
-        if self.range > 0.0 && self.poly.iter().any(|p| (p[0] - x).hypot(p[1] - z) <= self.range) {
+        if self.range > 0.0
+            && self
+                .poly
+                .iter()
+                .any(|p| (p[0] - x).hypot(p[1] - z) <= self.range)
+        {
             return true;
         }
         let n = self.poly.len();
@@ -187,7 +192,13 @@ pub struct Intervals {
 impl Default for Intervals {
     /// The stock `crossing` profile: `interval[] = (50, 550, 350, 20)`, `cycle[] = 4`.
     fn default() -> Self {
-        Intervals { green_clear: 50.0, orange_to_red: 550.0, red: 350.0, orange_to_green: 20.0, hold_s: 4.0 }
+        Intervals {
+            green_clear: 50.0,
+            orange_to_red: 550.0,
+            red: 350.0,
+            orange_to_green: 20.0,
+            hold_s: 4.0,
+        }
     }
 }
 
@@ -215,7 +226,11 @@ pub struct CrossState {
 
 impl CrossState {
     pub fn green() -> Self {
-        CrossState { gate: GateState::Green, since: f64::NEG_INFINITY, clear_since: None }
+        CrossState {
+            gate: GateState::Green,
+            since: f64::NEG_INFINITY,
+            clear_since: None,
+        }
     }
 
     /// Whether the warning lights flash.
@@ -241,8 +256,15 @@ pub fn next_gate(cur: CrossState, now: f64, trains: &[Approach], iv: &Intervals)
     // A train counts while its rear has not cleared the orange-to-green distance.
     let live = |a: &&Approach| a.rear > -iv.orange_to_green;
     let near_red = trains.iter().filter(live).any(|a| a.front <= iv.red);
-    let near_orange = trains.iter().filter(live).any(|a| a.front <= iv.orange_to_red);
-    let go = |gate| CrossState { gate, since: now, clear_since: None };
+    let near_orange = trains
+        .iter()
+        .filter(live)
+        .any(|a| a.front <= iv.orange_to_red);
+    let go = |gate| CrossState {
+        gate,
+        since: now,
+        clear_since: None,
+    };
     match cur.gate {
         GateState::Green => {
             if near_red {
@@ -264,13 +286,19 @@ pub fn next_gate(cur: CrossState, now: f64, trains: &[Approach], iv: &Intervals)
         }
         GateState::Red => {
             if near_red || near_orange {
-                return CrossState { clear_since: None, ..cur };
+                return CrossState {
+                    clear_since: None,
+                    ..cur
+                };
             }
             let clear = cur.clear_since.unwrap_or(now);
             if now - clear >= iv.hold_s && now - cur.since >= GATE_ANIM_S {
                 go(GateState::OrangeToGreen)
             } else {
-                CrossState { clear_since: Some(clear), ..cur }
+                CrossState {
+                    clear_since: Some(clear),
+                    ..cur
+                }
             }
         }
         GateState::OrangeToGreen => {
@@ -278,7 +306,9 @@ pub fn next_gate(cur: CrossState, now: f64, trains: &[Approach], iv: &Intervals)
                 go(GateState::Red)
             } else if near_orange {
                 go(GateState::OrangeToRed)
-            } else if now - cur.since >= GATE_ANIM_S && trains.iter().all(|a| a.rear <= -iv.green_clear) {
+            } else if now - cur.since >= GATE_ANIM_S
+                && trains.iter().all(|a| a.rear <= -iv.green_clear)
+            {
                 go(GateState::Green)
             } else {
                 cur
@@ -310,7 +340,13 @@ pub struct TrainMap {
 }
 
 fn dquat(q: [f32; 4]) -> glam::DQuat {
-    glam::DQuat::from_xyzw(f64::from(q[1]), f64::from(q[2]), f64::from(q[3]), f64::from(q[0])).normalize()
+    glam::DQuat::from_xyzw(
+        f64::from(q[1]),
+        f64::from(q[2]),
+        f64::from(q[3]),
+        f64::from(q[0]),
+    )
+    .normalize()
 }
 
 fn stop_seconds(rule: &str) -> Option<f64> {
@@ -326,16 +362,34 @@ fn stop_seconds(rule: &str) -> Option<f64> {
 impl TrainMap {
     /// Reads the map within `radius` of `center`: stop spots, crossings (with the rail curves of `graph`
     /// that run through them) and `train_only` trajectories. Allocates and reads files: start-up or a job.
-    pub fn build(vfs: &Vfs, defs: &WorldDefs, jobs: &Jobs, graph: &Graph, map_name: &str, center: [f64; 2], radius: f64) -> Result<TrainMap> {
+    pub fn build(
+        vfs: &Vfs,
+        defs: &WorldDefs,
+        jobs: &Jobs,
+        graph: &Graph,
+        map_name: &str,
+        center: [f64; 2],
+        radius: f64,
+    ) -> Result<TrainMap> {
         wts_trace::zone!("train map build");
         let index = MapIndex::open(vfs, map_name);
-        let sectors = index.sectors_in([center[0] - radius, center[1] - radius, center[0] + radius, center[1] + radius]);
+        let sectors = index.sectors_in([
+            center[0] - radius,
+            center[1] - radius,
+            center[0] + radius,
+            center[1] + radius,
+        ]);
         let loaded = map::load(vfs, jobs, map_name, &sectors)?;
         let cities = map::city_states(vfs, &loaded);
         let mut out = TrainMap::default();
         let in_range = |p: [f64; 3]| (p[0] - center[0]).hypot(p[2] - center[1]) <= radius;
         // Prefab edges by item uid, for the crossings.
-        let uid_index: HashMap<u64, u32> = graph.items.iter().enumerate().map(|(i, it)| (it.uid, i as u32)).collect();
+        let uid_index: HashMap<u64, u32> = graph
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| (it.uid, i as u32))
+            .collect();
         let mut prefab_edges: HashMap<u32, Vec<u32>> = HashMap::new();
         for (i, e) in graph.edges.iter().enumerate() {
             if e.kind == kind::PREFAB {
@@ -347,28 +401,44 @@ impl TrainMap {
             match &item.data {
                 ItemData::TrafficArea(t) => {
                     let rule = t.rule.to_string();
-                    let Some(seconds) = stop_seconds(&rule) else { continue };
-                    let poly: Vec<[f64; 2]> = t.node_uids.iter().filter_map(|u| loaded.node(*u)).map(|n| {
-                        let p = node_position(n);
-                        [p[0], p[2]]
-                    }).collect();
+                    let Some(seconds) = stop_seconds(&rule) else {
+                        continue;
+                    };
+                    let poly: Vec<[f64; 2]> = t
+                        .node_uids
+                        .iter()
+                        .filter_map(|u| loaded.node(*u))
+                        .map(|n| {
+                            let p = node_position(n);
+                            [p[0], p[2]]
+                        })
+                        .collect();
                     if poly.is_empty() || !poly.iter().any(|p| in_range([p[0], 0.0, p[1]])) {
                         continue;
                     }
                     *out.stop_rules.entry(rule.clone()).or_default() += 1;
-                    out.stops.push(StopArea { poly, range: f64::from(t.range), seconds, name: rule });
+                    out.stops.push(StopArea {
+                        poly,
+                        range: f64::from(t.range),
+                        seconds,
+                        name: rule,
+                    });
                 }
                 ItemData::Trajectory(t) => {
                     if t.access_rule.to_string() != "train_only" {
                         continue;
                     }
-                    let nodes: Vec<_> = t.node_uids.iter().filter_map(|u| loaded.node(*u)).collect();
+                    let nodes: Vec<_> =
+                        t.node_uids.iter().filter_map(|u| loaded.node(*u)).collect();
                     if nodes.len() < 2 || !in_range(node_position(nodes[0])) {
                         continue;
                     }
                     let mut pts: Vec<DVec3> = Vec::new();
                     for w in nodes.windows(2) {
-                        let (p0, p1) = (DVec3::from(node_position(w[0])), DVec3::from(node_position(w[1])));
+                        let (p0, p1) = (
+                            DVec3::from(node_position(w[0])),
+                            DVec3::from(node_position(w[1])),
+                        );
                         let chord = p1 - p0;
                         let len = chord.length();
                         let tangent = |n: &wts_formats::map::Node| {
@@ -380,7 +450,10 @@ impl TrainMap {
                         for s in 0..=k {
                             let t = s as f64 / k as f64;
                             let (t2, t3) = (t * t, t * t * t);
-                            let p = p0 * (2.0 * t3 - 3.0 * t2 + 1.0) + m0 * (t3 - 2.0 * t2 + t) + p1 * (-2.0 * t3 + 3.0 * t2) + m1 * (t3 - t2);
+                            let p = p0 * (2.0 * t3 - 3.0 * t2 + 1.0)
+                                + m0 * (t3 - 2.0 * t2 + t)
+                                + p1 * (-2.0 * t3 + 3.0 * t2)
+                                + m1 * (t3 - t2);
                             if s > 0 || pts.is_empty() {
                                 pts.push(p);
                             }
@@ -389,18 +462,35 @@ impl TrainMap {
                     out.trajectories.push(pts);
                 }
                 ItemData::Prefab(p) => {
-                    let Some(node) = p.head.node_uids.first().and_then(|u| loaded.node(*u)) else { continue };
+                    let Some(node) = p.head.node_uids.first().and_then(|u| loaded.node(*u)) else {
+                        continue;
+                    };
                     let np = node_position(node);
                     if !in_range(np) {
                         continue;
                     }
-                    let Some(ppd) = defs.prefabs.get(&p.head.model.to_string()).and_then(|u| u.get("prefab_desc")) else { continue };
-                    let desc = descs.entry(ppd.to_string()).or_insert_with(|| wts_formats::ppd::parse(&vfs.read(ppd).ok()?).ok());
+                    let Some(ppd) = defs
+                        .prefabs
+                        .get(&p.head.model.to_string())
+                        .and_then(|u| u.get("prefab_desc"))
+                    else {
+                        continue;
+                    };
+                    let desc = descs
+                        .entry(ppd.to_string())
+                        .or_insert_with(|| wts_formats::ppd::parse(&vfs.read(ppd).ok()?).ok());
                     let Some(desc) = desc else { continue };
-                    if !desc.semaphores.iter().any(|s| s.profile.contains("crossing")) && !p.semaphore_profile.to_string().contains("crossing") {
+                    if !desc
+                        .semaphores
+                        .iter()
+                        .any(|s| s.profile.contains("crossing"))
+                        && !p.semaphore_profile.to_string().contains("crossing")
+                    {
                         continue;
                     }
-                    let Some(origin) = desc.nodes.get(usize::from(p.head.origin_index)) else { continue };
+                    let Some(origin) = desc.nodes.get(usize::from(p.head.origin_index)) else {
+                        continue;
+                    };
                     let dir = Vec3::from(origin.direction);
                     let ppd_yaw = f64::from((-dir.x).atan2(-dir.z));
                     let rot = dquat(node.rotation) * glam::DQuat::from_rotation_y(-ppd_yaw);
@@ -410,20 +500,43 @@ impl TrainMap {
                     let mut controller: Option<(u32, [f64; 3], Intervals)> = None;
                     let mut gates = Vec::new();
                     for s in &desc.semaphores {
-                        let base = if own.is_empty() { s.profile.as_str() } else { own.as_str() };
+                        let base = if own.is_empty() {
+                            s.profile.as_str()
+                        } else {
+                            own.as_str()
+                        };
                         let resolved = defs.semaphore_variant(base, &state_here);
                         let position = at + rot * Vec3::from(s.position).as_dvec3();
                         if std::env::var_os("WTS_TRAIN_DEBUG").is_some() {
-                            eprintln!("crossing signal id {} profile '{resolved}' state '{state_here}' unit {:?}", s.id, defs.semaphore_unit_exact(&resolved, s.id, &state_here).map(|u| u.name.clone()));
+                            eprintln!(
+                                "crossing signal id {} profile '{resolved}' state '{state_here}' unit {:?}",
+                                s.id,
+                                defs.semaphore_unit_exact(&resolved, s.id, &state_here)
+                                    .map(|u| u.name.clone())
+                            );
                         }
                         let types = crate::signals::inherited_list(defs, &resolved, "type");
-                        let ty = types.get(s.id as usize).or(types.last()).map_or("", |t| t.trim());
+                        let ty = types
+                            .get(s.id as usize)
+                            .or(types.last())
+                            .map_or("", |t| t.trim());
                         if ty == "barrier_distance" && controller.is_none() {
-                            let iv = crate::signals::inherited_list(defs, &resolved, "interval").first().map(|l| crate::signals::floats(l)).filter(|v| v.len() == 4);
-                            let hold = crate::signals::inherited_list(defs, &resolved, "cycle").first().and_then(|c| c.trim().parse::<f64>().ok());
+                            let iv = crate::signals::inherited_list(defs, &resolved, "interval")
+                                .first()
+                                .map(|l| crate::signals::floats(l))
+                                .filter(|v| v.len() == 4);
+                            let hold = crate::signals::inherited_list(defs, &resolved, "cycle")
+                                .first()
+                                .and_then(|c| c.trim().parse::<f64>().ok());
                             let def = Intervals::default();
                             let intervals = match iv {
-                                Some(v) => Intervals { green_clear: f64::from(v[0]), orange_to_red: f64::from(v[1]), red: f64::from(v[2]), orange_to_green: f64::from(v[3]), hold_s: hold.unwrap_or(def.hold_s) },
+                                Some(v) => Intervals {
+                                    green_clear: f64::from(v[0]),
+                                    orange_to_red: f64::from(v[1]),
+                                    red: f64::from(v[2]),
+                                    orange_to_green: f64::from(v[3]),
+                                    hold_s: hold.unwrap_or(def.hold_s),
+                                },
                                 None => def,
                             };
                             controller = Some((s.id, position.to_array(), intervals));
@@ -433,23 +546,51 @@ impl TrainMap {
                         {
                             // The clips in state order: red (the barriers come down), then orange to green (they go up). The
                             // sii reader drops array indices and may drop empty entries, so they are taken by file name.
-                            let clips: Vec<String> = unit.all("state_anim").map(|a| a.trim().trim_matches('"').trim_start_matches('/').to_string()).filter(|a| a.ends_with(".pma")).collect();
+                            let clips: Vec<String> = unit
+                                .all("state_anim")
+                                .map(|a| {
+                                    a.trim()
+                                        .trim_matches('"')
+                                        .trim_start_matches('/')
+                                        .to_string()
+                                })
+                                .filter(|a| a.ends_with(".pma"))
+                                .collect();
                             let clean = |a: Option<&String>| a.cloned().unwrap_or_default();
-                            gates.push(Gate { model: model.trim_start_matches('/').to_string(), down: clean(clips.first()), up: clean(clips.get(1)), position: position.to_array(), rotation: (rot * dquat(s.rotation)).as_quat().to_array() });
+                            gates.push(Gate {
+                                model: model.trim_start_matches('/').to_string(),
+                                down: clean(clips.first()),
+                                up: clean(clips.get(1)),
+                                position: position.to_array(),
+                                rotation: (rot * dquat(s.rotation)).as_quat().to_array(),
+                            });
                         }
                     }
-                    let Some((_, position, intervals)) = controller else { continue };
+                    let Some((_, position, intervals)) = controller else {
+                        continue;
+                    };
                     let mut edges = Vec::new();
-                    if let Some(list) = uid_index.get(&item.header.uid).and_then(|i| prefab_edges.get(i)) {
+                    if let Some(list) = uid_index
+                        .get(&item.header.uid)
+                        .and_then(|i| prefab_edges.get(i))
+                    {
                         for &e in list {
                             // Distance along the curve at its point nearest the controlling signal.
                             let n = usize::from(graph.edges[e as usize].point_count);
                             let (mut best, mut run, mut at_s) = (f64::MAX, 0.0, 0.0);
                             for i in 0..n.saturating_sub(1) {
-                                let (a, b) = (DVec3::from(graph.point(e, i)), DVec3::from(graph.point(e, i + 1)));
+                                let (a, b) = (
+                                    DVec3::from(graph.point(e, i)),
+                                    DVec3::from(graph.point(e, i + 1)),
+                                );
                                 let ab = b - a;
                                 let l2 = ab.x * ab.x + ab.z * ab.z;
-                                let t = if l2 > 1e-9 { (((position[0] - a.x) * ab.x + (position[2] - a.z) * ab.z) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                                let t = if l2 > 1e-9 {
+                                    (((position[0] - a.x) * ab.x + (position[2] - a.z) * ab.z) / l2)
+                                        .clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                };
                                 let d = (a + ab * t - DVec3::from(position)).truncate_y().length();
                                 if d < best {
                                     best = d;
@@ -460,7 +601,13 @@ impl TrainMap {
                             edges.push((e, at_s));
                         }
                     }
-                    out.crossings.push(Crossing { item: item.header.uid, position, gates, edges, intervals });
+                    out.crossings.push(Crossing {
+                        item: item.header.uid,
+                        position,
+                        gates,
+                        edges,
+                        intervals,
+                    });
                 }
                 _ => {}
             }
@@ -576,7 +723,10 @@ impl TrainSim {
                 continue;
             }
             if let Some(spawns) = rail_spawns(graph.name(u32::from(e.lane_type))) {
-                rails.push(RailEdge { id: i as u32, spawns });
+                rails.push(RailEdge {
+                    id: i as u32,
+                    spawns,
+                });
             }
         }
         // Trajectories join the rails whose end lies at their start.
@@ -588,7 +738,10 @@ impl TrainSim {
             let (first, last) = (pts[0], *pts.last().unwrap());
             for r in &rails {
                 let n = usize::from(graph.edges[r.id as usize].point_count);
-                let (rs, re) = (DVec3::from(graph.point(r.id, 0)), DVec3::from(graph.point(r.id, n - 1)));
+                let (rs, re) = (
+                    DVec3::from(graph.point(r.id, 0)),
+                    DVec3::from(graph.point(r.id, n - 1)),
+                );
                 if (re - first).length() < 6.0 {
                     to_extra.entry(r.id).or_default().push(base + k as u32);
                 }
@@ -604,7 +757,24 @@ impl TrainSim {
             }
         }
         let states = vec![CrossState::green(); map.crossings.len()];
-        let mut sim = TrainSim { graph, rails, map, extra, extra_next, to_extra, trains: Vec::with_capacity(MAX_TRAINS), states, cross_edge, time: 0.0, timer: 0.0, rng: seed | 1, next_id: 0, stats: TrainStats::default(), scratch: Vec::with_capacity(MAX_TRAINS), keep_within: None };
+        let mut sim = TrainSim {
+            graph,
+            rails,
+            map,
+            extra,
+            extra_next,
+            to_extra,
+            trains: Vec::with_capacity(MAX_TRAINS),
+            states,
+            cross_edge,
+            time: 0.0,
+            timer: 0.0,
+            rng: seed | 1,
+            next_id: 0,
+            stats: TrainStats::default(),
+            scratch: Vec::with_capacity(MAX_TRAINS),
+            keep_within: None,
+        };
         sim.timer = sim.draw_timer();
         sim
     }
@@ -637,15 +807,25 @@ impl TrainSim {
     // ---- geometry of an edge id
 
     fn n_points(&self, id: EdgeId) -> usize {
-        if (id as usize) < self.graph.edges.len() { usize::from(self.graph.edges[id as usize].point_count) } else { self.extra[id as usize - self.graph.edges.len()].len() }
+        if (id as usize) < self.graph.edges.len() {
+            usize::from(self.graph.edges[id as usize].point_count)
+        } else {
+            self.extra[id as usize - self.graph.edges.len()].len()
+        }
     }
 
     fn point(&self, id: EdgeId, i: usize) -> DVec3 {
-        if (id as usize) < self.graph.edges.len() { DVec3::from(self.graph.point(id, i)) } else { self.extra[id as usize - self.graph.edges.len()][i] }
+        if (id as usize) < self.graph.edges.len() {
+            DVec3::from(self.graph.point(id, i))
+        } else {
+            self.extra[id as usize - self.graph.edges.len()][i]
+        }
     }
 
     fn edge_len(&self, id: EdgeId) -> f64 {
-        (0..self.n_points(id).saturating_sub(1)).map(|i| (self.point(id, i + 1) - self.point(id, i)).length()).sum()
+        (0..self.n_points(id).saturating_sub(1))
+            .map(|i| (self.point(id, i + 1) - self.point(id, i)).length())
+            .sum()
     }
 
     /// Point and unit direction at path distance `d`. `None` before the path's first point.
@@ -689,7 +869,10 @@ impl TrainSim {
             let e = &self.graph.edges[t as usize];
             let ok = match e.kind {
                 kind::PREFAB => true,
-                kind::ROAD => e.lane_type != u16::MAX && rail_spawns(self.graph.name(u32::from(e.lane_type))).is_some(),
+                kind::ROAD => {
+                    e.lane_type != u16::MAX
+                        && rail_spawns(self.graph.name(u32::from(e.lane_type))).is_some()
+                }
                 _ => false,
             };
             if ok {
@@ -738,10 +921,17 @@ impl TrainSim {
             let n = usize::from(self.graph.edges[r.id as usize].point_count);
             let mut run = 0.0;
             for i in 0..n - 1 {
-                let (a, b) = (DVec3::from(self.graph.point(r.id, i)), DVec3::from(self.graph.point(r.id, i + 1)));
+                let (a, b) = (
+                    DVec3::from(self.graph.point(r.id, i)),
+                    DVec3::from(self.graph.point(r.id, i + 1)),
+                );
                 let ab = b - a;
                 let l2 = ab.x * ab.x + ab.z * ab.z;
-                let t = if l2 > 1e-9 { (((x - a.x) * ab.x + (z - a.z) * ab.z) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                let t = if l2 > 1e-9 {
+                    (((x - a.x) * ab.x + (z - a.z) * ab.z) / l2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
                 let d = (a.x + ab.x * t - x).hypot(a.z + ab.z * t - z);
                 if d < within && best.is_none_or(|b| d < b.2) {
                     best = Some((r.id, run + ab.length() * t, d));
@@ -755,7 +945,11 @@ impl TrainSim {
     /// Whether a path from `id` meets a crossing within `limit` meters (`crossing_distance_min`).
     fn crossing_within(&self, id: EdgeId, limit: f64) -> bool {
         let mut t = Train::empty();
-        t.path.push(PathEdge { id, start: 0.0, len: self.edge_len(id) });
+        t.path.push(PathEdge {
+            id,
+            start: 0.0,
+            len: self.edge_len(id),
+        });
         let mut tmp = Vec::new();
         for _ in 0..40 {
             let end = self.end_of(&t);
@@ -775,7 +969,15 @@ impl TrainSim {
 
     /// Places a new train: its front at the start of `edge` (so the consist comes in from there), going full
     /// speed. The caller built a consist of `len` meters whose fastest speed is `max_speed_ms`.
-    pub fn spawn(&mut self, edge: u32, s: f64, req: &SpawnRequest, consist: u32, len: f64, max_speed_ms: f64) -> bool {
+    pub fn spawn(
+        &mut self,
+        edge: u32,
+        s: f64,
+        req: &SpawnRequest,
+        consist: u32,
+        len: f64,
+        max_speed_ms: f64,
+    ) -> bool {
         if self.trains.iter().filter(|t| t.alive).count() >= MAX_TRAINS {
             return false;
         }
@@ -789,13 +991,20 @@ impl TrainSim {
         t.len = len;
         t.max_speed = max_speed_ms;
         t.speed = max_speed_ms;
-        t.path.push(PathEdge { id: edge, start: -s, len: self.edge_len(edge) });
+        t.path.push(PathEdge {
+            id: edge,
+            start: -s,
+            len: self.edge_len(edge),
+        });
         t.head = 0.0;
         self.trains.push(t);
         let ti = self.trains.len() - 1;
         self.extend(ti);
         self.stats.spawned += 1;
-        self.stats.max_alive = self.stats.max_alive.max(self.trains.iter().filter(|t| t.alive).count() as u32);
+        self.stats.max_alive = self
+            .stats
+            .max_alive
+            .max(self.trains.iter().filter(|t| t.alive).count() as u32);
         true
     }
 
@@ -839,7 +1048,11 @@ impl TrainSim {
             let (dx, dz) = (p[0] - player[0], p[2] - player[2]);
             let d = dx.hypot(dz);
             let ahead = dx * forward[0] + dz * forward[1] > 0.0;
-            let ok = if ahead { (SPAWN_AHEAD_NEAR..SPAWN_AHEAD_NEAR + SPAWN_RING_WIDTH).contains(&d) } else { (SPAWN_BEHIND_NEAR..SPAWN_BEHIND_NEAR + 50.0).contains(&d) };
+            let ok = if ahead {
+                (SPAWN_AHEAD_NEAR..SPAWN_AHEAD_NEAR + SPAWN_RING_WIDTH).contains(&d)
+            } else {
+                (SPAWN_BEHIND_NEAR..SPAWN_BEHIND_NEAR + 50.0).contains(&d)
+            };
             if ok {
                 cands.push((r.id, r.spawns));
             }
@@ -856,7 +1069,12 @@ impl TrainSim {
             if self.type_busy(wire) || self.crossing_within(edge, CROSSING_DISTANCE_MIN) {
                 continue;
             }
-            return Some(SpawnRequest { edge, passenger, wire, seed: (self.rng >> 8) ^ u64::from(edge) });
+            return Some(SpawnRequest {
+                edge,
+                passenger,
+                wire,
+                seed: (self.rng >> 8) ^ u64::from(edge),
+            });
         }
         None
     }
@@ -895,14 +1113,19 @@ impl TrainSim {
             && entry - t.head < STOP_FRONT_MARGIN + 3.0
         {
             let secs = self.map.stops[area as usize].seconds;
-            t.stopping = Stopping::Standing { area, until: time + secs };
+            t.stopping = Stopping::Standing {
+                area,
+                until: time + secs,
+            };
             self.stats.stops_served += 1;
         }
         let t = &mut self.trains[ti];
         if let Stopping::Standing { area, until } = t.stopping
             && time >= until
         {
-            t.stopping = Stopping::No { released: Some(area) };
+            t.stopping = Stopping::No {
+                released: Some(area),
+            };
         }
         t.head += t.speed * dt;
         if t.speed < 0.05 && !matches!(t.stopping, Stopping::Standing { .. }) {
@@ -943,10 +1166,16 @@ impl TrainSim {
         let n = 12;
         for k in 0..=n {
             let d = t.head - t.len * k as f64 / n as f64;
-            let Some((p, _)) = self.point_at(t, d) else { continue };
+            let Some((p, _)) = self.point_at(t, d) else {
+                continue;
+            };
             let (dx, dz) = (p.x - player[0], p.z - player[2]);
             let ahead = dx * forward[0] + dz * forward[1] > 0.0;
-            if dx.hypot(dz) <= self.keep_within.unwrap_or(if ahead { DESPAWN_AHEAD } else { DESPAWN_BEHIND }) {
+            if dx.hypot(dz)
+                <= self
+                    .keep_within
+                    .unwrap_or(if ahead { DESPAWN_AHEAD } else { DESPAWN_BEHIND })
+            {
                 return true;
             }
         }
@@ -982,7 +1211,10 @@ impl TrainSim {
                 let t = &self.trains[ti];
                 let mut found: Option<(u32, f64)> = None;
                 let mut d = head;
-                let inside_released = released.is_some_and(|a| self.point_at(t, head).is_some_and(|(p, _)| self.map.stops[a as usize].holds(p.x, p.z)));
+                let inside_released = released.is_some_and(|a| {
+                    self.point_at(t, head)
+                        .is_some_and(|(p, _)| self.map.stops[a as usize].holds(p.x, p.z))
+                });
                 while d <= head + scan {
                     if let Some((p, _)) = self.point_at(t, d) {
                         for (i, a) in self.map.stops.iter().enumerate() {
@@ -1015,30 +1247,60 @@ impl TrainSim {
             let &(c, s) = self.cross_edge.get(&pe.id)?;
             (c == ci).then(|| {
                 let at = pe.start + s;
-                Approach { front: at - t.head, rear: at - (t.head - t.len) }
+                Approach {
+                    front: at - t.head,
+                    rear: at - (t.head - t.len),
+                }
             })
         })
     }
 
     /// One line per planned edge of a train, for reports: id, kind, start distance and length.
     pub fn describe_path(&self, t: &Train) -> String {
-        let mut out = format!("head {:.0} m speed {:.1} m/s len {:.0} m path:", t.head, t.speed, t.len);
+        let mut out = format!(
+            "head {:.0} m speed {:.1} m/s len {:.0} m path:",
+            t.head, t.speed, t.len
+        );
         for pe in &t.path {
-            let k = if (pe.id as usize) < self.graph.edges.len() { self.graph.edges[pe.id as usize].kind } else { 9 };
-            out.push_str(&format!(" [{} k{} @{:.0}+{:.0}{}]", pe.id, k, pe.start, pe.len, if self.cross_edge.contains_key(&pe.id) { " X" } else { "" }));
+            let k = if (pe.id as usize) < self.graph.edges.len() {
+                self.graph.edges[pe.id as usize].kind
+            } else {
+                9
+            };
+            out.push_str(&format!(
+                " [{} k{} @{:.0}+{:.0}{}]",
+                pe.id,
+                k,
+                pe.start,
+                pe.len,
+                if self.cross_edge.contains_key(&pe.id) {
+                    " X"
+                } else {
+                    ""
+                }
+            ));
         }
         out
     }
 
     /// The first crossing on the train's planned way.
     pub fn crossing_ahead(&self, t: &Train) -> Option<usize> {
-        t.path.iter().find_map(|pe| self.cross_edge.get(&pe.id).map(|c| c.0))
+        t.path
+            .iter()
+            .find_map(|pe| self.cross_edge.get(&pe.id).map(|c| c.0))
     }
 
     /// Position of crossing `ci` on its rail curve and the curve's unit direction there.
     pub fn crossing_axis(&self, ci: usize) -> Option<(DVec3, DVec3)> {
         let &(e, s) = self.map.crossings.get(ci)?.edges.first()?;
-        let t = Train { path: vec![PathEdge { id: e, start: 0.0, len: self.edge_len(e) }], ..Train::empty() };
+        let t = Train {
+            path: vec![PathEdge {
+                id: e,
+                start: 0.0,
+                len: self.edge_len(e),
+            }],
+            ..Train::empty()
+        };
         self.point_at(&t, s)
     }
 
@@ -1051,7 +1313,12 @@ impl TrainSim {
                     self.scratch.push(a);
                 }
             }
-            let next = next_gate(self.states[ci], now, &self.scratch, &self.map.crossings[ci].intervals);
+            let next = next_gate(
+                self.states[ci],
+                now,
+                &self.scratch,
+                &self.map.crossings[ci].intervals,
+            );
             if next.gate == GateState::Red && self.states[ci].gate != GateState::Red {
                 self.stats.crossings_closed += 1;
             }
@@ -1073,7 +1340,22 @@ impl TrainSim {
 
 impl Train {
     fn empty() -> Train {
-        Train { id: 0, alive: false, consist: 0, passenger: false, wire: false, path: Vec::new(), head: 0.0, speed: 0.0, len: 0.0, max_speed: 0.0, stopping: Stopping::No { released: None }, standing_for: 0.0, horn: false, age: 0.0 }
+        Train {
+            id: 0,
+            alive: false,
+            consist: 0,
+            passenger: false,
+            wire: false,
+            path: Vec::new(),
+            head: 0.0,
+            speed: 0.0,
+            len: 0.0,
+            max_speed: 0.0,
+            stopping: Stopping::No { released: None },
+            standing_for: 0.0,
+            horn: false,
+            age: 0.0,
+        }
     }
 
     pub fn standing(&self) -> bool {
@@ -1110,14 +1392,29 @@ mod tests {
         }
         let r = run(&script, &iv);
         let first = |g: GateState| r.iter().find(|(_, s)| *s == g).map(|x| x.0).unwrap();
-        assert!((first(GateState::OrangeToRed) - 7.5).abs() < 0.3, "orange at {}", first(GateState::OrangeToRed));
+        assert!(
+            (first(GateState::OrangeToRed) - 7.5).abs() < 0.3,
+            "orange at {}",
+            first(GateState::OrangeToRed)
+        );
         assert!((first(GateState::Red) - 17.5).abs() < 0.3);
         // rear passes at front = -200 -> t = 45; 20 m past -> front -220 -> t = 46; plus the hold of 4 s -> 50 s, but the down
         // animation (7.5 s) is long done.
-        assert!((first(GateState::OrangeToGreen) - 50.0).abs() < 0.5, "up at {}", first(GateState::OrangeToGreen));
+        assert!(
+            (first(GateState::OrangeToGreen) - 50.0).abs() < 0.5,
+            "up at {}",
+            first(GateState::OrangeToGreen)
+        );
         let up = first(GateState::OrangeToGreen);
-        let green_after = r.iter().find(|(t, s)| *t > up && *s == GateState::Green).map(|x| x.0).unwrap();
-        assert!(green_after >= up + GATE_ANIM_S - 0.3, "green at {green_after}");
+        let green_after = r
+            .iter()
+            .find(|(t, s)| *t > up && *s == GateState::Green)
+            .map(|x| x.0)
+            .unwrap();
+        assert!(
+            green_after >= up + GATE_ANIM_S - 0.3,
+            "green at {green_after}"
+        );
         // Never raised while the train is on the crossing.
         for ((t, s), (_, front, rear)) in r.iter().zip(&script) {
             if *front < 0.0 && *rear > 0.0 {
@@ -1130,14 +1427,31 @@ mod tests {
     #[test]
     fn a_second_train_closes_the_gates_again() {
         let iv = Intervals::default();
-        let mut s = CrossState { gate: GateState::OrangeToGreen, since: 0.0, clear_since: None };
-        s = next_gate(s, 1.0, &[Approach { front: 300.0, rear: 500.0 }], &iv);
+        let mut s = CrossState {
+            gate: GateState::OrangeToGreen,
+            since: 0.0,
+            clear_since: None,
+        };
+        s = next_gate(
+            s,
+            1.0,
+            &[Approach {
+                front: 300.0,
+                rear: 500.0,
+            }],
+            &iv,
+        );
         assert_eq!(s.gate, GateState::Red);
     }
 
     #[test]
     fn stop_area_polygon_and_range() {
-        let a = StopArea { poly: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]], range: 0.0, seconds: 4.0, name: "train_stop_v".into() };
+        let a = StopArea {
+            poly: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            range: 0.0,
+            seconds: 4.0,
+            name: "train_stop_v".into(),
+        };
         assert!(a.holds(5.0, 5.0));
         assert!(!a.holds(15.0, 5.0));
         let b = StopArea { range: 8.0, ..a };

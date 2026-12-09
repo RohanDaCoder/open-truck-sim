@@ -11,7 +11,9 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 
-use crate::fev::{Bank, Curve, Event, Guid, InstrumentKind, Mapping, autopitch_factor, db_to_gain, eval_curve};
+use crate::fev::{
+    Bank, Curve, Event, Guid, InstrumentKind, Mapping, autopitch_factor, db_to_gain, eval_curve,
+};
 use crate::mixer::{Handle, Sound, VoiceId, VoiceParams};
 
 /// Timeline positions are in samples at this rate.
@@ -138,14 +140,20 @@ pub struct EventInstance {
 }
 
 fn eval_mapping(m: &Mapping, x: f32) -> f32 {
-    let Some(first) = m.points.first() else { return x };
+    let Some(first) = m.points.first() else {
+        return x;
+    };
     if x <= first.0 {
         return first.1;
     }
     for w in m.points.windows(2) {
         if x <= w[1].0 {
             let span = w[1].0 - w[0].0;
-            return if span > 0.0 { w[0].1 + (w[1].1 - w[0].1) * (x - w[0].0) / span } else { w[1].1 };
+            return if span > 0.0 {
+                w[0].1 + (w[1].1 - w[0].1) * (x - w[0].0) / span
+            } else {
+                w[1].1
+            };
         }
     }
     m.points.last().unwrap().1
@@ -155,8 +163,14 @@ impl EventInstance {
     /// Lays the event out for playing. `sound` returns the decoded sample with
     /// the given FSB5 index of the same bank; instruments whose sample it does
     /// not return are left silent.
-    pub fn new(bank: &Bank, event: &Event, sound: &mut dyn FnMut(u32) -> Option<Arc<Sound>>) -> Result<EventInstance> {
-        let Some(timeline) = bank.timelines.get(&event.timeline) else { bail!("the event's timeline is not in the bank") };
+    pub fn new(
+        bank: &Bank,
+        event: &Event,
+        sound: &mut dyn FnMut(u32) -> Option<Arc<Sound>>,
+    ) -> Result<EventInstance> {
+        let Some(timeline) = bank.timelines.get(&event.timeline) else {
+            bail!("the event's timeline is not in the bank")
+        };
         let mut params: Vec<Param> = Vec::new();
         let mut param = |g: &Guid| -> usize {
             if let Some(i) = params.iter().position(|p| p.guid == *g) {
@@ -173,10 +187,16 @@ impl EventInstance {
             params.len() - 1
         };
         // Which driver each controller has: the timeline or the sheet that lists it.
-        let mut drivers: Vec<(Guid, Driver)> = timeline.controllers.iter().map(|c| (*c, Driver::Timeline)).collect();
+        let mut drivers: Vec<(Guid, Driver)> = timeline
+            .controllers
+            .iter()
+            .map(|c| (*c, Driver::Timeline))
+            .collect();
         let mut sheet_instruments: Vec<Guid> = Vec::new();
         for l in &event.layouts {
-            let Some(l) = bank.layouts.get(l) else { continue };
+            let Some(l) = bank.layouts.get(l) else {
+                continue;
+            };
             let p = param(&l.parameter);
             drivers.extend(l.controllers.iter().map(|c| (*c, Driver::Parameter(p))));
             sheet_instruments.extend(l.instruments.iter().copied());
@@ -188,26 +208,59 @@ impl EventInstance {
                 .filter_map(|(c, driver)| {
                     let c = bank.controllers.get(c)?;
                     (c.target == *target && c.property == property).then_some(())?;
-                    Some(Auto { driver: *driver, curve: bank.curves.get(&c.curve)?.clone(), mapping: mapping.and_then(|m| bank.mappings.get(&m).cloned()) })
+                    Some(Auto {
+                        driver: *driver,
+                        curve: bank.curves.get(&c.curve)?.clone(),
+                        mapping: mapping.and_then(|m| bank.mappings.get(&m).cloned()),
+                    })
                 })
                 .collect()
         };
         let track_of = |g: &Guid| -> Track {
             let bus = bank.buses.get(g);
-            let map = bus.and_then(|b| b.properties.iter().find(|p| p.id == 0)).map(|p| p.mapping);
-            Track { volume_db: bus.map_or(0.0, |b| b.volume_db), volume: autos(g, 0, map), gain: 1.0 }
+            let map = bus
+                .and_then(|b| b.properties.iter().find(|p| p.id == 0))
+                .map(|p| p.mapping);
+            Track {
+                volume_db: bus.map_or(0.0, |b| b.volume_db),
+                volume: autos(g, 0, map),
+                gain: 1.0,
+            }
         };
         let tracks: Vec<Track> = event.tracks.iter().map(track_of).collect();
         let master = track_of(&event.master_bus);
 
-        let tests_of = |conds: &[crate::fev::Condition], param: &mut dyn FnMut(&Guid) -> usize| -> Vec<Test> {
-            conds.iter().map(|c| Test { parameter: param(&c.parameter), min: c.min, max: c.max, max_exclusive: c.flags & 0x200 != 0 }).collect()
-        };
+        let tests_of =
+            |conds: &[crate::fev::Condition], param: &mut dyn FnMut(&Guid) -> usize| -> Vec<Test> {
+                conds
+                    .iter()
+                    .map(|c| Test {
+                        parameter: param(&c.parameter),
+                        min: c.min,
+                        max: c.max,
+                        max_exclusive: c.flags & 0x200 != 0,
+                    })
+                    .collect()
+            };
 
         let mut players = Vec::new();
-        let placed = timeline.boxes.iter().map(|b| (b.instrument, Trigger::Timeline { start: b.start, length: b.length })).chain(sheet_instruments.iter().map(|g| (*g, Trigger::Sheet)));
+        let placed = timeline
+            .boxes
+            .iter()
+            .map(|b| {
+                (
+                    b.instrument,
+                    Trigger::Timeline {
+                        start: b.start,
+                        length: b.length,
+                    },
+                )
+            })
+            .chain(sheet_instruments.iter().map(|g| (*g, Trigger::Sheet)));
         for (g, trigger) in placed {
-            let Some(ins) = bank.instruments.get(&g) else { continue };
+            let Some(ins) = bank.instruments.get(&g) else {
+                continue;
+            };
             let b = &ins.body;
             let mut sounds = Vec::new();
             let mut pick = Vec::new();
@@ -225,7 +278,11 @@ impl EventInstance {
                         let at = if let Some(i) = bank.sample_of(e)
                             && let Some(s) = sound(i)
                         {
-                            sounds.push((i, s, bank.instruments.get(e).map_or(0.0, |x| x.body.volume_db)));
+                            sounds.push((
+                                i,
+                                s,
+                                bank.instruments.get(e).map_or(0.0, |x| x.body.volume_db),
+                            ));
                             Some(sounds.len() - 1)
                         } else {
                             None
@@ -233,17 +290,28 @@ impl EventInstance {
                         pick.push((*percent, at));
                     }
                 }
-                InstrumentKind::Command { kind: 0, target } if *target == event.guid => stops_event = true,
+                InstrumentKind::Command { kind: 0, target } if *target == event.guid => {
+                    stops_event = true
+                }
                 _ => {}
             }
-            let prop = |id: u32| ins.properties.iter().find(|p| p.id == id).map(|p| p.mapping);
+            let prop = |id: u32| {
+                ins.properties
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.mapping)
+            };
             players.push(Player {
                 sounds,
                 pick,
                 looping: b.loop_count == -1,
                 gain_db: b.volume_db,
                 pitch_semitones: b.pitch_semitones,
-                autopitch: (!b.autopitch_parameter.is_zero()).then(|| AutoPitch { parameter: param(&b.autopitch_parameter), root: b.autopitch_root, at_min: b.autopitch_at_min }),
+                autopitch: (!b.autopitch_parameter.is_zero()).then(|| AutoPitch {
+                    parameter: param(&b.autopitch_parameter),
+                    root: b.autopitch_root,
+                    at_min: b.autopitch_at_min,
+                }),
                 tests: tests_of(&b.conditions, &mut param),
                 fades: autos(&g, 4, prop(4)),
                 volume: autos(&g, 0, prop(0)),
@@ -262,11 +330,28 @@ impl EventInstance {
         }
         let mut jumps = Vec::new();
         for t in &timeline.transitions {
-            let Some(region) = timeline.regions.iter().find(|r| r.guid == t.region) else { continue };
-            jumps.push(Jump { at: t.destination[0], to: region.start, tests: tests_of(&t.conditions, &mut param) });
+            let Some(region) = timeline.regions.iter().find(|r| r.guid == t.region) else {
+                continue;
+            };
+            jumps.push(Jump {
+                at: t.destination[0],
+                to: region.start,
+                tests: tests_of(&t.conditions, &mut param),
+            });
         }
         jumps.sort_by_key(|j| j.at);
-        Ok(EventInstance { params, players, tracks, master, jumps, cursor: 0.0, finished: false, seed: 0x9e37_79b9_7f4a_7c15, min_distance: event.min_distance, max_distance: event.max_distance })
+        Ok(EventInstance {
+            params,
+            players,
+            tracks,
+            master,
+            jumps,
+            cursor: 0.0,
+            finished: false,
+            seed: 0x9e37_79b9_7f4a_7c15,
+            min_distance: event.min_distance,
+            max_distance: event.max_distance,
+        })
     }
 
     /// Sets a parameter by its name inside the event (`rpm`, `load`, `play`, ...). False when the event has no such parameter.
@@ -281,7 +366,9 @@ impl EventInstance {
 
     /// The parameters the event reads: name, min, max, current value.
     pub fn parameters(&self) -> impl Iterator<Item = (&str, f32, f32, f32)> {
-        self.params.iter().map(|p| (p.name.as_str(), p.min, p.max, p.value))
+        self.params
+            .iter()
+            .map(|p| (p.name.as_str(), p.min, p.max, p.value))
     }
 
     /// Timeline position in samples at 48 kHz.
@@ -310,7 +397,10 @@ impl EventInstance {
     }
 
     fn track_gain(params: &[Param], cursor: f64, t: &Track) -> f32 {
-        let db = t.volume.iter().fold(t.volume_db, |db, a| db + Self::auto(params, cursor, a));
+        let db = t
+            .volume
+            .iter()
+            .fold(t.volume_db, |db, a| db + Self::auto(params, cursor, a));
         if db <= SILENT_DB { 0.0 } else { db_to_gain(db) }
     }
 
@@ -324,7 +414,12 @@ impl EventInstance {
         let mut left = f64::from(seconds.max(0.0)) * TIMELINE_RATE;
         for _ in 0..8 {
             let to = from + left;
-            let jump = self.jumps.iter().find(|j| f64::from(j.at) >= from && f64::from(j.at) < to && j.to != j.at && Self::holds(&self.params, &j.tests));
+            let jump = self.jumps.iter().find(|j| {
+                f64::from(j.at) >= from
+                    && f64::from(j.at) < to
+                    && j.to != j.at
+                    && Self::holds(&self.params, &j.tests)
+            });
             let stop = jump.map_or(to, |j| f64::from(j.at));
             for p in &mut self.players {
                 if let Trigger::Timeline { start, .. } = p.trigger {
@@ -356,7 +451,10 @@ impl EventInstance {
         for p in &mut self.players {
             let inside = match p.trigger {
                 Trigger::Sheet => true,
-                Trigger::Timeline { start, length } => self.cursor >= f64::from(start) && self.cursor < f64::from(start) + f64::from(length),
+                Trigger::Timeline { start, length } => {
+                    self.cursor >= f64::from(start)
+                        && self.cursor < f64::from(start) + f64::from(length)
+                }
             };
             let was = p.active;
             let holds = Self::holds(&self.params, &p.tests);
@@ -368,7 +466,13 @@ impl EventInstance {
                 && match p.trigger {
                     Trigger::Sheet => p.looping || !p.spent,
                     // A looping instrument sounds while the cursor is on it; a one-shot plays out once started.
-                    Trigger::Timeline { .. } => if p.looping { inside } else { was || p.start_now },
+                    Trigger::Timeline { .. } => {
+                        if p.looping {
+                            inside
+                        } else {
+                            was || p.start_now
+                        }
+                    }
                 };
             if matches!(p.trigger, Trigger::Sheet) {
                 p.start_now = p.active && !was;
@@ -382,19 +486,42 @@ impl EventInstance {
                 p.choice = pick_entry(&p.pick, (self.seed >> 40) as f32 / (1u64 << 24) as f32);
             }
             let entry_db = p.sounds.get(p.choice).map_or(0.0, |s| s.2);
-            let db = p.volume.iter().fold(p.gain_db + entry_db, |db, a| db + Self::auto(&self.params, self.cursor, a));
-            let fade = p.fades.iter().fold(1.0f32, |f, a| f * Self::auto(&self.params, self.cursor, a).clamp(0.0, 1.0));
+            let db = p.volume.iter().fold(p.gain_db + entry_db, |db, a| {
+                db + Self::auto(&self.params, self.cursor, a)
+            });
+            let fade = p.fades.iter().fold(1.0f32, |f, a| {
+                f * Self::auto(&self.params, self.cursor, a).clamp(0.0, 1.0)
+            });
             let track = p.track.map_or(1.0, |t| self.tracks[t].gain);
-            p.gain = if db <= SILENT_DB { 0.0 } else { db_to_gain(db) * fade * track * self.master.gain };
-            let semis = p.pitch.iter().fold(p.pitch_semitones, |s, a| s + Self::auto(&self.params, self.cursor, a));
-            let auto = p.autopitch.map_or(1.0, |a| autopitch_factor(a.root, a.at_min, self.params[a.parameter].min, self.params[a.parameter].value));
+            p.gain = if db <= SILENT_DB {
+                0.0
+            } else {
+                db_to_gain(db) * fade * track * self.master.gain
+            };
+            let semis = p.pitch.iter().fold(p.pitch_semitones, |s, a| {
+                s + Self::auto(&self.params, self.cursor, a)
+            });
+            let auto = p.autopitch.map_or(1.0, |a| {
+                autopitch_factor(
+                    a.root,
+                    a.at_min,
+                    self.params[a.parameter].min,
+                    self.params[a.parameter].value,
+                )
+            });
             p.rate = (2f32.powf(semis / 12.0) * auto).max(0.0);
         }
     }
 
     /// The instruments that sound after the last [`EventInstance::advance`].
     pub fn sounding(&self) -> impl Iterator<Item = Sounding> + '_ {
-        self.players.iter().filter(|p| p.active).filter_map(|p| p.sounds.get(p.choice).map(|s| Sounding { sample: s.0, gain: p.gain, pitch: p.rate }))
+        self.players.iter().filter(|p| p.active).filter_map(|p| {
+            p.sounds.get(p.choice).map(|s| Sounding {
+                sample: s.0,
+                gain: p.gain,
+                pitch: p.rate,
+            })
+        })
     }
 
     /// Sends the state worked out by `advance` to the mixer. `place` turns a
@@ -462,7 +589,9 @@ impl EventInstance {
 pub fn load_event(bank_bytes: &[u8], guids: &str, path: &str) -> Result<(Bank, EventInstance)> {
     let mut bank = Bank::parse(bank_bytes)?;
     bank.apply_guids(guids);
-    let Some(event) = bank.event_by_path(path).cloned() else { bail!("no event {path} in the bank") };
+    let Some(event) = bank.event_by_path(path).cloned() else {
+        bail!("no event {path} in the bank")
+    };
     let image = crate::fsb5::bank_fsb5(bank_bytes)?.into_iter().next();
     let fsb = match &image {
         Some(r) => Some(crate::fsb5::Fsb5::parse(&bank_bytes[r.clone()])?),
@@ -470,7 +599,9 @@ pub fn load_event(bank_bytes: &[u8], guids: &str, path: &str) -> Result<(Bank, E
     };
     let mut sound = |i: u32| -> Option<Arc<Sound>> {
         let (r, fsb) = (image.as_ref()?, fsb.as_ref()?);
-        crate::decode::fsb5_sample(&bank_bytes[r.clone()], fsb, i as usize).ok().map(Arc::new)
+        crate::decode::fsb5_sample(&bank_bytes[r.clone()], fsb, i as usize)
+            .ok()
+            .map(Arc::new)
     };
     let instance = EventInstance::new(&bank, &event, &mut sound)?;
     Ok((bank, instance))
@@ -485,7 +616,9 @@ fn pick_entry(pick: &[(f32, Option<usize>)], u: f32) -> usize {
     let total: f32 = pick.iter().map(|e| e.0.max(0.0)).sum();
     let at = |i: usize| pick.get(i).and_then(|e| e.1).unwrap_or(usize::MAX);
     if total <= 0.0 {
-        return at(((u.clamp(0.0, 1.0) * pick.len() as f32) as usize).min(pick.len().saturating_sub(1)));
+        return at(
+            ((u.clamp(0.0, 1.0) * pick.len() as f32) as usize).min(pick.len().saturating_sub(1))
+        );
     }
     let mut left = u.clamp(0.0, 1.0) * total;
     for (i, e) in pick.iter().enumerate() {
@@ -506,7 +639,12 @@ mod pick_tests {
     #[test]
     fn playlist_percentages_decide_the_entry() {
         // interior/noise: silence 100 %, three waves 0 % each: always silence, at any draw.
-        let noise = [(100.0, None), (0.0, Some(0)), (0.0, Some(1)), (0.0, Some(2))];
+        let noise = [
+            (100.0, None),
+            (0.0, Some(0)),
+            (0.0, Some(1)),
+            (0.0, Some(2)),
+        ];
         for u in [0.0, 0.3, 0.999, 1.0] {
             assert_eq!(pick_entry(&noise, u), usize::MAX);
         }

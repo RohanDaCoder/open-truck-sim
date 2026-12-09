@@ -88,11 +88,20 @@ impl FerryPrompt {
 mod tests {
     use super::*;
 
-    const B: LocalBox = LocalBox { min_x: -1.3, max_x: 1.3, min_z: -3.0, max_z: 5.0 };
+    const B: LocalBox = LocalBox {
+        min_x: -1.3,
+        max_x: 1.3,
+        min_z: -3.0,
+        max_z: 5.0,
+    };
     const NODE: [f32; 2] = [6747.49, 53681.70];
 
     fn at(x: f32, z: f32) -> TruckFrame {
-        TruckFrame { pos: [x, z], axis_x: [1.0, 0.0], axis_z: [0.0, 1.0] }
+        TruckFrame {
+            pos: [x, z],
+            axis_x: [1.0, 0.0],
+            axis_z: [0.0, 1.0],
+        }
     }
 
     #[test]
@@ -107,9 +116,16 @@ mod tests {
     fn the_box_turns_with_the_truck() {
         let mut p = FerryPrompt::default();
         // truck turned 90 degrees: local z points along world x
-        let t = TruckFrame { pos: [NODE[0] - 4.0, NODE[1]], axis_x: [0.0, 1.0], axis_z: [1.0, 0.0] };
+        let t = TruckFrame {
+            pos: [NODE[0] - 4.0, NODE[1]],
+            axis_x: [0.0, 1.0],
+            axis_z: [1.0, 0.0],
+        };
         assert!(p.frame(NODE, &t, &B, 0.0, true));
-        let t = TruckFrame { pos: [NODE[0] - 6.0, NODE[1]], ..t };
+        let t = TruckFrame {
+            pos: [NODE[0] - 6.0, NODE[1]],
+            ..t
+        };
         assert!(!FerryPrompt::default().frame(NODE, &t, &B, 0.0, true));
     }
 
@@ -120,9 +136,18 @@ mod tests {
         assert!(!p.frame(NODE, &t, &B, 1.5, true));
         assert!(!p.frame(NODE, &t, &B, 4.0, true));
         assert!(p.frame(NODE, &t, &B, 1.49, true));
-        assert!(p.frame(NODE, &t, &B, 9.0, true), "stays at any speed while inside");
-        assert!(!p.frame(NODE, &at(NODE[0] + 5.0, NODE[1]), &B, 0.0, true), "leaving ends it");
-        assert!(!p.frame(NODE, &t, &B, 3.0, true), "re-entering fast does not start it");
+        assert!(
+            p.frame(NODE, &t, &B, 9.0, true),
+            "stays at any speed while inside"
+        );
+        assert!(
+            !p.frame(NODE, &at(NODE[0] + 5.0, NODE[1]), &B, 0.0, true),
+            "leaving ends it"
+        );
+        assert!(
+            !p.frame(NODE, &t, &B, 3.0, true),
+            "re-entering fast does not start it"
+        );
     }
 
     #[test]

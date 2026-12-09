@@ -210,13 +210,16 @@ impl StockSlot {
             // Autosaves carry an empty name; the load list shows "- Autosave -" (4.13).
             StockSlot::Exit | StockSlot::Delivery => ("autosave".into(), ""),
             StockSlot::Drive => (profile.next_rotating_slot("autosave_drive"), ""),
-            StockSlot::Job | StockSlot::JobLoaded => (profile.next_rotating_slot("autosave_job"), ""),
+            StockSlot::Job | StockSlot::JobLoaded => {
+                (profile.next_rotating_slot("autosave_job"), "")
+            }
         }
     }
 }
 
 /// The economy's result for the delivery being saved (see [`note_delivery`]).
-static DELIVERY: std::sync::Mutex<Option<wts_save::game::DeliveryResult>> = std::sync::Mutex::new(None);
+static DELIVERY: std::sync::Mutex<Option<wts_save::game::DeliveryResult>> =
+    std::sync::Mutex::new(None);
 
 /// The economy hands over a booked delivery (pay, XP, damage, parking): the next stock write that
 /// tears the job down records it in `delivery_log` (save-delivery.md 2) and counts the job.
@@ -239,7 +242,12 @@ pub fn report_fuel(litres: f32, tank_litres: f32) {
     *FUEL.lock().unwrap_or_else(|e| e.into_inner()) = Some((litres, tank_litres));
 }
 
-fn source_game(profile: &wts_save::profile::Profile, dir: &Path, slot: &str, state: &SaveState) -> Result<wts_save::game::GameSave> {
+fn source_game(
+    profile: &wts_save::profile::Profile,
+    dir: &Path,
+    slot: &str,
+    state: &SaveState,
+) -> Result<wts_save::game::GameSave> {
     // The document and whether it was a text save (written back the same way).
     type Cache = std::collections::HashMap<PathBuf, (wts_save::bsii::Document, bool)>;
     static SOURCES: std::sync::Mutex<Option<Cache>> = std::sync::Mutex::new(None);
@@ -248,10 +256,16 @@ fn source_game(profile: &wts_save::profile::Profile, dir: &Path, slot: &str, sta
     let c = c.get_or_insert_with(Cache::new);
     if let Some((d, text)) = c.get(&key) {
         use wts_save::game::GameSave;
-        return Ok(if *text { GameSave::from_text(d.clone()) } else { GameSave::new(d.clone()) });
+        return Ok(if *text {
+            GameSave::from_text(d.clone())
+        } else {
+            GameSave::new(d.clone())
+        });
     }
     let mut g = match key.join("game.sii").is_file() {
-        true => profile.load_game(slot).map_err(|e| anyhow::anyhow!("{e}"))?,
+        true => profile
+            .load_game(slot)
+            .map_err(|e| anyhow::anyhow!("{e}"))?,
         false => first_game(&profile, &key, state)?,
     };
     // Stock folds old owned-truck log entries once per load (save-delivery.md 11.1); a save whose
@@ -271,13 +285,27 @@ pub fn set_initial(money: i64, locked_screens: Vec<String>) {
 
 /// The first save of a new career, from the play state; also puts the `info.sii` beside it that
 /// [`wts_save::profile::Profile::write_game`] fills in.
-fn first_game(profile: &wts_save::profile::Profile, slot_dir: &Path, state: &SaveState) -> Result<wts_save::game::GameSave> {
+fn first_game(
+    profile: &wts_save::profile::Profile,
+    slot_dir: &Path,
+    state: &SaveState,
+) -> Result<wts_save::game::GameSave> {
     use wts_save::first::{self, CareerStart};
     use wts_save::game::Placement;
-    let (money, locked_screens) = INITIAL.lock().unwrap_or_else(|e| e.into_inner()).clone().context("new career: no initial save values (run with --econ)")?;
-    let job = state.job.as_ref().context("new career: no first job to save")?;
+    let (money, locked_screens) = INITIAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .context("new career: no initial save values (run with --econ)")?;
+    let job = state
+        .job
+        .as_ref()
+        .context("new career: no first job to save")?;
     let stock = job.stock.clone();
-    let place = |p: [f64; 3], r: [f32; 4]| Placement { pos: p, rot: [r[3], r[0], r[1], r[2]] };
+    let place = |p: [f64; 3], r: [f32; 4]| Placement {
+        pos: p,
+        rot: [r[3], r[0], r[1], r[2]],
+    };
     let start = CareerStart {
         // The first job is picked in the HQ city.
         hq_city: job.city.clone(),
@@ -286,7 +314,11 @@ fn first_game(profile: &wts_save::profile::Profile, slot_dir: &Path, state: &Sav
         game_time: 600,
         truck: state.truck.name.clone(),
         truck_at: place(state.truck.position, state.truck.orientation),
-        trailer: state.trailer.as_ref().zip(stock.as_ref()).map(|(t, (_, def))| (def.clone(), place(t.position, t.orientation), t.coupled)),
+        trailer: state
+            .trailer
+            .as_ref()
+            .zip(stock.as_ref())
+            .map(|(t, (_, def))| (def.clone(), place(t.position, t.orientation), t.coupled)),
         job: stock.map(|(j, _)| j),
     };
     std::fs::create_dir_all(slot_dir)?;
@@ -297,7 +329,12 @@ fn first_game(profile: &wts_save::profile::Profile, slot_dir: &Path, state: &Sav
 
 /// Writes `state` into the profile slot `kind` names: the source slot's save with the truck,
 /// trailer, bank and clock moved to where `ots` left them. Everything else stays as read.
-pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: StockSlot) -> Result<PathBuf> {
+pub fn write_stock(
+    dir: &Path,
+    source_slot: &str,
+    state: &SaveState,
+    kind: StockSlot,
+) -> Result<PathBuf> {
     use wts_save::game::Placement;
     let profile = wts_save::profile::Profile::open(dir).map_err(|e| anyhow::anyhow!("{e}"))?;
     let mut game = source_game(&profile, dir, source_slot, state)?;
@@ -305,14 +342,31 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: Stock
     // Ours are glam (x, y, z, w); the save's are (w, x, y, z).
     let q = |r: [f32; 4]| [r[3], r[0], r[1], r[2]];
     let coupled = state.trailer.as_ref().is_some_and(|t| t.coupled);
-    game.move_truck(Placement { pos: state.truck.position, rot: q(state.truck.orientation) }).map_err(err)?;
+    game.move_truck(Placement {
+        pos: state.truck.position,
+        rot: q(state.truck.orientation),
+    })
+    .map_err(err)?;
     if let Some(t) = &state.trailer {
-        game.set_trailer(Placement { pos: t.position, rot: q(t.orientation) }, coupled).map_err(err)?;
+        game.set_trailer(
+            Placement {
+                pos: t.position,
+                rot: q(t.orientation),
+            },
+            coupled,
+        )
+        .map_err(err)?;
     }
     game.set_money(crate::ui::status::balance()).map_err(err)?;
     // The live camera (save-delivery.md 10.2): ots has interior (2) and chase (1).
     // `autosave_job` is written from the job screen: stock records its UI camera, 14 (save-job-take.md 5).
-    let camera = if kind == StockSlot::Job { 14 } else if state.view == "chase" { 1 } else { 2 };
+    let camera = if kind == StockSlot::Job {
+        14
+    } else if state.view == "chase" {
+        1
+    } else {
+        2
+    };
     game.set_camera_mode(camera).map_err(err)?;
     if let Some((litres, tank)) = *FUEL.lock().unwrap_or_else(|e| e.into_inner()) {
         if tank > 0.0 {
@@ -322,7 +376,8 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: Stock
     let saved_min = game.game_time().map_err(err)?;
     if let Some(h) = state.clock.hours {
         // Only the clock is needed: a save whose other parts `summary()` cannot read still gets its time.
-        game.set_game_time(stock_minutes(saved_min, h)).map_err(err)?;
+        game.set_game_time(stock_minutes(saved_min, h))
+            .map_err(err)?;
     }
     // The career counters grow by what was driven since the load (save-format.md 9.2). A stock
     // load starts the odometer at 0, so it is the distance since the load.
@@ -342,7 +397,11 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: Stock
     // the target company unless still coupled, a quick job's truck leaves, the job is cleared. Only
     // the save's own job: ots drove it when the job's source city is the save job's source city.
     if let Some(j) = state.job.as_ref().filter(|j| j.stage == "delivered") {
-        let same = game.summary().ok().and_then(|s| s.job).is_some_and(|sj| company_city(&sj.source_company).1 == j.city);
+        let same = game
+            .summary()
+            .ok()
+            .and_then(|s| s.job)
+            .is_some_and(|sj| company_city(&sj.source_company).1 == j.city);
         if same {
             // The job's own delivery_log entry, when the economy booked the delivery (note_delivery).
             // Kept, not taken: every write starts from the save as loaded and tears the job down again.
@@ -351,7 +410,8 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: Stock
                 // A job the entry cannot be read from still saves; it only misses its log line.
                 match game.job_log_entry(&r) {
                     Ok(Some(e)) => {
-                        game.add_delivery_log_entry(e.0.clone(), true).map_err(err)?;
+                        game.add_delivery_log_entry(e.0.clone(), true)
+                            .map_err(err)?;
                         if let Some(p) = wts_save::game::ProfitEntry::delivery(&e) {
                             game.add_profit_entry(p).map_err(err)?;
                         }
@@ -364,9 +424,13 @@ pub fn write_stock(dir: &Path, source_slot: &str, state: &SaveState, kind: Stock
         }
     }
     crate::fly::play::econ_hook::apply(&mut game)?; // econ hook (econ_hook.rs): with --econ, its money and XP
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
     let (slot, name) = kind.target(&profile);
-    profile.write_game(&slot, source_slot, &game, name, now).map_err(|e| anyhow::anyhow!("{e}"))?;
+    profile
+        .write_game(&slot, source_slot, &game, name, now)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(dir.join("save").join(slot))
 }
 
@@ -385,7 +449,8 @@ fn stock_minutes(saved_min: u32, hours: f32) -> u32 {
 
 /// The newest quick-save writer. Each new writer first waits for the one before it, so F6 pressed
 /// twice, or just before quitting, never has two threads on one temp file (the frame loop never waits).
-static LAST_WRITER: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+static LAST_WRITER: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> =
+    std::sync::Mutex::new(None);
 
 fn queue_write(name: &str, job: impl FnOnce() + Send + 'static) {
     let mut last = LAST_WRITER.lock().unwrap_or_else(|e| e.into_inner());
@@ -415,7 +480,8 @@ impl SaveHook {
     pub fn script_start(&mut self) {
         if let (Some(_), Some(s)) = (&self.stock, &mut self.loaded) {
             let t = &mut s.truck;
-            (t.gear, t.range, t.rpm, t.engine_running, t.parking_brake) = (1, "D".into(), 600.0, true, false);
+            (t.gear, t.range, t.rpm, t.engine_running, t.parking_brake) =
+                (1, "D".into(), 600.0, true, false);
         }
     }
 
@@ -429,26 +495,47 @@ impl SaveHook {
     /// reading the save immediately.
     pub fn take(args: &mut Vec<String>) -> Result<Self> {
         let save_path = take(args, "--save").map(PathBuf::from);
-        let mut loaded = take(args, "--load").map(|p| load_file(Path::new(&p))).transpose()?;
+        let mut loaded = take(args, "--load")
+            .map(|p| load_file(Path::new(&p)))
+            .transpose()?;
         let mut stock = None;
         let mut first_save_due = false;
         if let Some(dir) = take(args, "--profile") {
             let slot = take(args, "--save-slot").unwrap_or_else(|| "autosave".into());
             // A profile with no save at all is a new career: nothing to load, the first write makes it.
-            first_save_due = wts_save::profile::Profile::open(Path::new(&dir)).is_ok_and(|p| p.saves().is_empty());
+            first_save_due = wts_save::profile::Profile::open(Path::new(&dir))
+                .is_ok_and(|p| p.saves().is_empty());
             if !first_save_due {
                 loaded = Some(load_stock(Path::new(&dir), &slot)?);
             }
             stock = Some((PathBuf::from(dir), slot));
         }
-        Ok(Self { save_path, loaded, stock, drive_s: 0.0, loaded_at: std::time::Instant::now(), was_delivered: None, trailer_m: 0.0, first_save_due })
+        Ok(Self {
+            save_path,
+            loaded,
+            stock,
+            drive_s: 0.0,
+            loaded_at: std::time::Instant::now(),
+            was_delivered: None,
+            trailer_m: 0.0,
+            first_save_due,
+        })
     }
 
     /// Writes `state` synchronously (used once on exit).
     pub fn save_on_exit(&self, state: &SaveState) {
         finish_quick_saves(); // an F6 write in flight finishes first: two writers must not share a temp file
         if let Some((dir, slot)) = &self.stock {
-            match write_stock(dir, slot, &SaveState { real_s: self.real_s(), trailer_m: self.trailer_m, ..state.clone() }, StockSlot::Exit) {
+            match write_stock(
+                dir,
+                slot,
+                &SaveState {
+                    real_s: self.real_s(),
+                    trailer_m: self.trailer_m,
+                    ..state.clone()
+                },
+                StockSlot::Exit,
+            ) {
                 Ok(p) => println!("save: wrote stock save {}", p.display()),
                 Err(e) => eprintln!("save: stock save failed: {e:#}"),
             }
@@ -497,12 +584,20 @@ impl SaveHook {
     /// Writes an autosave (`kind` Drive or Delivery) on a background thread.
     pub fn spawn_autosave(&self, mut state: SaveState, kind: StockSlot) {
         (state.real_s, state.trailer_m) = (self.real_s(), self.trailer_m);
-        let Some((dir, slot)) = self.stock.clone() else { return };
+        let Some((dir, slot)) = self.stock.clone() else {
+            return;
+        };
         // A new career's first write is the plain `autosave`.
-        let kind = if dir.join("save").join(&slot).join("game.sii").is_file() { kind } else { StockSlot::Exit };
-        queue_write("play-autosave", move || match write_stock(&dir, &slot, &state, kind) {
-            Ok(p) => println!("save: autosaved stock {}", p.display()),
-            Err(e) => eprintln!("save: stock autosave failed: {e:#}"),
+        let kind = if dir.join("save").join(&slot).join("game.sii").is_file() {
+            kind
+        } else {
+            StockSlot::Exit
+        };
+        queue_write("play-autosave", move || {
+            match write_stock(&dir, &slot, &state, kind) {
+                Ok(p) => println!("save: autosaved stock {}", p.display()),
+                Err(e) => eprintln!("save: stock autosave failed: {e:#}"),
+            }
         });
     }
 
@@ -511,12 +606,17 @@ impl SaveHook {
         (state.real_s, state.trailer_m) = (self.real_s(), self.trailer_m);
         if let Some((dir, slot)) = self.stock.clone() {
             let st = state.clone();
-            queue_write("play-save-stock", move || match write_stock(&dir, &slot, &st, StockSlot::Quick) {
-                Ok(p) => println!("save: quick-saved stock {}", p.display()),
-                Err(e) => eprintln!("save: stock quick-save failed: {e:#}"),
+            queue_write("play-save-stock", move || {
+                match write_stock(&dir, &slot, &st, StockSlot::Quick) {
+                    Ok(p) => println!("save: quick-saved stock {}", p.display()),
+                    Err(e) => eprintln!("save: stock quick-save failed: {e:#}"),
+                }
             });
         }
-        let path = self.save_path.clone().unwrap_or_else(|| PathBuf::from(DEFAULT_SAVE));
+        let path = self
+            .save_path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_SAVE));
         queue_write("play-save", move || match write_atomic(&path, &state) {
             Ok(()) => println!("save: quick-saved {}", path.display()),
             Err(e) => eprintln!("save: quick-save {} failed: {e:#}", path.display()),
@@ -597,9 +697,16 @@ pub fn snapshot(
             orientation: ts.orientation,
             definition: None,
         }),
-        clock: ClockSave { hours, rate: clock_rate },
+        clock: ClockSave {
+            hours,
+            rate: clock_rate,
+        },
         headlights,
-        view: if interior { "interior".into() } else { "chase".into() },
+        view: if interior {
+            "interior".into()
+        } else {
+            "chase".into()
+        },
         weather: Some(weather.to_string()),
         job,
         destination,
@@ -616,15 +723,22 @@ pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
     // A delivery noted for an earlier save does not belong to this one.
     *DELIVERY.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let profile = wts_save::profile::Profile::open(dir).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let game = profile.load_game(slot).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let s = game.summary().map_err(|e| anyhow::anyhow!("{}/save/{slot}: {e}", dir.display()))?;
+    let game = profile
+        .load_game(slot)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let s = game
+        .summary()
+        .map_err(|e| anyhow::anyhow!("{}/save/{slot}: {e}", dir.display()))?;
     let truck = s.truck.context("save has no assigned truck")?;
     // Save rotations are (w, x, y, z); ours are glam (x, y, z, w).
     let q = |r: [f32; 4]| [r[1], r[2], r[3], r[0]];
     let name = s
         .truck_def
         .as_deref()
-        .and_then(|p| p.strip_prefix("/def/vehicle/truck/")?.strip_suffix("/data.sii"))
+        .and_then(|p| {
+            p.strip_prefix("/def/vehicle/truck/")?
+                .strip_suffix("/data.sii")
+        })
         .map(str::to_string)
         // After a quick job the company truck has left: the profile's preferred truck.
         .or_else(|| (!profile.brand.is_empty()).then(|| profile.brand.replacen('_', ".", 1)))
@@ -636,7 +750,10 @@ pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
         s.money,
         s.xp,
         s.game_time_min % 1440,
-        s.job.as_ref().map_or("none".into(), |j| format!("{} {} -> {}", j.cargo, j.source_company, j.target_company))
+        s.job.as_ref().map_or("none".into(), |j| format!(
+            "{} {} -> {}",
+            j.cargo, j.source_company, j.target_company
+        ))
     );
     crate::ui::status::set_balance(s.money); // the HUD money row starts from the save's bank
     Ok(SaveState {
@@ -660,17 +777,38 @@ pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
             parking_brake: true,
             odometer_m: 0.0,
         },
-        trailer: s.trailer.map(|t| TrailerSave { cargo_kg, coupled: s.trailer_attached, position: t.pos, orientation: q(t.rot), definition: s.trailer_def.as_deref().map(|d| d.trim_start_matches("trailer_def.").to_string()) }),
-        clock: ClockSave { hours: Some((s.game_time_min % 1440) as f32 / 60.0), rate: 0.1 },
+        trailer: s.trailer.map(|t| TrailerSave {
+            cargo_kg,
+            coupled: s.trailer_attached,
+            position: t.pos,
+            orientation: q(t.rot),
+            definition: s
+                .trailer_def
+                .as_deref()
+                .map(|d| d.trim_start_matches("trailer_def.").to_string()),
+        }),
+        clock: ClockSave {
+            hours: Some((s.game_time_min % 1440) as f32 / 60.0),
+            rate: 0.1,
+        },
         headlights: false,
         // Stock loads 1 as the chase camera; 0, 11, 13, 14 as interior (save-delivery.md 10.2). ots has
         // those two, so the other stock cameras start in the cab.
-        view: if game.camera_mode() == Some(1) { "chase".into() } else { "interior".into() },
+        view: if game.camera_mode() == Some(1) {
+            "chase".into()
+        } else {
+            "interior".into()
+        },
         weather: None,
         job: None,
         destination: s.job.as_ref().map(|j| {
             let (company, city) = company_city(&j.target_company);
-            DestinationSave { name: company.clone(), city: Some(city), company: Some(company), position: j.target.pos }
+            DestinationSave {
+                name: company.clone(),
+                city: Some(city),
+                company: Some(company),
+                position: j.target.pos,
+            }
         }),
         stock_job: s.job.map(|j| StockJob {
             cargo: j.cargo.trim_start_matches("cargo.").to_string(),
@@ -678,7 +816,9 @@ pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
             target: company_city(&j.target_company),
             cargo_kg: j.cargo_mass_kg,
             planned_km: j.planned_km,
-            minutes_left: Some(j.time_upper_limit).filter(|&t| t > 0).map(|t| i64::from(t) - i64::from(s.game_time_min)),
+            minutes_left: Some(j.time_upper_limit)
+                .filter(|&t| t > 0)
+                .map(|t| i64::from(t) - i64::from(s.game_time_min)),
         }),
         real_s: 0.0,
         trailer_m: 0.0,
@@ -688,9 +828,15 @@ pub fn load_stock(dir: &Path, slot: &str) -> Result<SaveState> {
 /// Reads and validates a saved state file (supports v1 and v2).
 pub fn load_file(path: &Path) -> Result<SaveState> {
     let bytes = std::fs::read(path).with_context(|| format!("read save {}", path.display()))?;
-    let s: SaveState = serde_json::from_slice(&bytes).with_context(|| format!("parse save {}", path.display()))?;
+    let s: SaveState =
+        serde_json::from_slice(&bytes).with_context(|| format!("parse save {}", path.display()))?;
     if s.version != 1 && s.version != SAVE_VERSION {
-        bail!("save {}: unsupported version {} (want 1 or {})", path.display(), s.version, SAVE_VERSION);
+        bail!(
+            "save {}: unsupported version {} (want 1 or {})",
+            path.display(),
+            s.version,
+            SAVE_VERSION
+        );
     }
     if !s.truck.position.iter().all(|v| v.is_finite()) {
         bail!("save {}: invalid truck position", path.display());
@@ -724,7 +870,8 @@ pub fn write_atomic(path: &Path, state: &SaveState) -> Result<()> {
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&tmp);
-                return Err(e).with_context(|| format!("rename {} -> {}", tmp.display(), path.display()));
+                return Err(e)
+                    .with_context(|| format!("rename {} -> {}", tmp.display(), path.display()));
             }
         }
     }
@@ -736,7 +883,16 @@ mod tests {
 
     #[test]
     fn drive_timer_fires_every_300_s_on_stock_profiles_only() {
-        let mut h = SaveHook { save_path: None, loaded: None, stock: None, drive_s: 0.0, loaded_at: std::time::Instant::now(), was_delivered: None, trailer_m: 0.0, first_save_due: false };
+        let mut h = SaveHook {
+            save_path: None,
+            loaded: None,
+            stock: None,
+            drive_s: 0.0,
+            loaded_at: std::time::Instant::now(),
+            was_delivered: None,
+            trailer_m: 0.0,
+            first_save_due: false,
+        };
         assert!(!(0..20_000).any(|_| h.drive_timer(1.0 / 60.0)));
         h.stock = Some((PathBuf::from("p"), "autosave".into()));
         let fired: Vec<usize> = (1..=40_000).filter(|_| h.drive_timer(1.0 / 60.0)).collect();
@@ -747,7 +903,11 @@ mod tests {
         std::fs::create_dir_all(b)?;
         for e in std::fs::read_dir(a)? {
             let e = e?;
-            if e.file_type()?.is_dir() { copy_dir(&e.path(), &b.join(e.file_name()))? } else { std::fs::copy(e.path(), b.join(e.file_name())).map(|_| ())? }
+            if e.file_type()?.is_dir() {
+                copy_dir(&e.path(), &b.join(e.file_name()))?
+            } else {
+                std::fs::copy(e.path(), b.join(e.file_name())).map(|_| ())?
+            }
         }
         Ok(())
     }
@@ -756,13 +916,19 @@ mod tests {
     /// `OTS_TEST_PROFILE` as above; its `autosave` is turned into text in a temp copy first.
     #[test]
     fn text_saves_are_read_and_written_as_text() {
-        let Ok(src) = std::env::var("OTS_TEST_PROFILE") else { return };
+        let Ok(src) = std::env::var("OTS_TEST_PROFILE") else {
+            return;
+        };
         let dir = temp_path("text-slots");
         let _ = std::fs::remove_dir_all(&dir);
         copy_dir(Path::new(&src), &dir).unwrap();
         let profile = wts_save::profile::Profile::open(&dir).unwrap();
         let bin = profile.load_game("autosave").unwrap();
-        std::fs::write(dir.join("save/autosave/game.sii"), wts_save::text::to_text(&bin.doc)).unwrap();
+        std::fs::write(
+            dir.join("save/autosave/game.sii"),
+            wts_save::text::to_text(&bin.doc),
+        )
+        .unwrap();
         assert!(profile.load_game("autosave").unwrap().is_text());
         let state = load_stock(&dir, "autosave").unwrap();
         let p = write_stock(&dir, "autosave", &state, StockSlot::Drive).unwrap();
@@ -778,7 +944,9 @@ mod tests {
     /// screen camera (14), no job. `OTS_TEST_PROFILE` as below.
     #[test]
     fn pre_take_autosave_job_lands_in_the_job_slot() {
-        let Ok(src) = std::env::var("OTS_TEST_PROFILE") else { return };
+        let Ok(src) = std::env::var("OTS_TEST_PROFILE") else {
+            return;
+        };
         let dir = temp_path("job-slot");
         let _ = std::fs::remove_dir_all(&dir);
         copy_dir(Path::new(&src), &dir).unwrap();
@@ -796,7 +964,9 @@ mod tests {
     /// (skipped when unset). Writes into a temp copy, never into the folder itself.
     #[test]
     fn stock_writes_land_in_stock_slots() {
-        let Ok(src) = std::env::var("OTS_TEST_PROFILE") else { return };
+        let Ok(src) = std::env::var("OTS_TEST_PROFILE") else {
+            return;
+        };
         let dir = temp_path("stock-slots");
         let _ = std::fs::remove_dir_all(&dir);
         copy_dir(Path::new(&src), &dir).unwrap();
@@ -807,7 +977,10 @@ mod tests {
         let p = write_stock(&dir, "autosave", &state, StockSlot::Drive).unwrap();
         assert!(p.ends_with(&expect));
         let newest = &profile.saves()[0];
-        assert_eq!((newest.slot.as_str(), newest.name.as_str()), (expect.as_str(), ""));
+        assert_eq!(
+            (newest.slot.as_str(), newest.name.as_str()),
+            (expect.as_str(), "")
+        );
         assert_ne!(profile.next_rotating_slot("autosave_drive"), expect);
         let back = load_stock(&dir, &expect).unwrap();
         assert!((back.truck.position[0] - state.truck.position[0]).abs() < 0.01);
@@ -823,7 +996,11 @@ mod tests {
         let km_after = wts_save::profile::Profile::open(&dir).unwrap().distance_km;
         if let (Some(b), Some(a)) = (before, mirrors("autosave")) {
             // 2.5 km of map at 1:20; an odometer starting at a whole km holds the last one back.
-            assert!((b.distance + 49..=b.distance + 50).contains(&a.distance), "{}", a.distance);
+            assert!(
+                (b.distance + 49..=b.distance + 50).contains(&a.distance),
+                "{}",
+                a.distance
+            );
             assert_eq!(a.real_minutes, b.real_minutes + 2);
             assert_eq!(km_after, a.distance);
             // Writing into the source slot again starts from the loaded save: no double count.
@@ -834,24 +1011,49 @@ mod tests {
         // Delivering the save's own job (trailer left at the target) clears it in the written save.
         if let Some(sj) = state.stock_job.clone() {
             let mut done = state.clone();
-            done.job = Some(JobSave { city: sj.source.1.clone(), seed: 0, offer: 0, stage: "delivered".into(), driven_m: 0.0, stock: None });
+            done.job = Some(JobSave {
+                city: sj.source.1.clone(),
+                seed: 0,
+                offer: 0,
+                stage: "delivered".into(),
+                driven_m: 0.0,
+                stock: None,
+            });
             if let Some(t) = done.trailer.as_mut() {
                 t.coupled = false;
             }
             let entries = |p: &wts_save::profile::Profile| {
                 let g = p.load_game("autosave").unwrap();
-                g.first("delivery_log").ok().map(|l| match g.get(l, "entries").unwrap() { wts_save::bsii::Value::IdArr(a) => a.len(), _ => 0 })
+                g.first("delivery_log")
+                    .ok()
+                    .map(|l| match g.get(l, "entries").unwrap() {
+                        wts_save::bsii::Value::IdArr(a) => a.len(),
+                        _ => 0,
+                    })
             };
             let n0 = entries(&profile);
-            note_delivery(wts_save::game::DeliveryResult { xp: 50, pay: 877, pay_before: 877, cargo_damage: 0.0, parking: 1, teleported: false });
+            note_delivery(wts_save::game::DeliveryResult {
+                xp: 50,
+                pay: 877,
+                pay_before: 877,
+                cargo_damage: 0.0,
+                parking: 1,
+                teleported: false,
+            });
             write_stock(&dir, "autosave", &done, StockSlot::Exit).unwrap();
             let after = load_stock(&dir, "autosave").unwrap();
             if let (Some(a), Some(b)) = (n0, entries(&profile)) {
                 assert_eq!(b, a + 1, "job delivery_log entry");
             }
             *DELIVERY.lock().unwrap() = None;
-            assert!(after.stock_job.is_none(), "job still in the save after delivery");
-            assert!(after.trailer.is_none() || state.trailer.is_none(), "trailer still in the player's record");
+            assert!(
+                after.stock_job.is_none(),
+                "job still in the save after delivery"
+            );
+            assert!(
+                after.trailer.is_none() || state.trailer.is_none(),
+                "trailer still in the player's record"
+            );
             println!("delivered {} -> {}: job cleared", sj.source.1, sj.target.1);
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -864,33 +1066,82 @@ mod tests {
     #[test]
     #[ignore]
     fn make_check_profile() {
-        let (Ok(src), Ok(out)) = (std::env::var("OTS_TEST_PROFILE"), std::env::var("OTS_CHECK_OUT")) else { return };
+        let (Ok(src), Ok(out)) = (
+            std::env::var("OTS_TEST_PROFILE"),
+            std::env::var("OTS_CHECK_OUT"),
+        ) else {
+            return;
+        };
         let out = PathBuf::from(out);
         let _ = std::fs::remove_dir_all(&out);
         copy_dir(Path::new(&src), &out).unwrap();
         // OTS_CHECK_TEXT=1: the source slot as a text save first (g_save_format 2), so the written
         // saves are text too.
         if std::env::var("OTS_CHECK_TEXT").is_ok() {
-            let g = wts_save::profile::Profile::open(&out).unwrap().load_game("autosave").unwrap();
-            std::fs::write(out.join("save/autosave/game.sii"), wts_save::text::to_text(&g.doc)).unwrap();
+            let g = wts_save::profile::Profile::open(&out)
+                .unwrap()
+                .load_game("autosave")
+                .unwrap();
+            std::fs::write(
+                out.join("save/autosave/game.sii"),
+                wts_save::text::to_text(&g.doc),
+            )
+            .unwrap();
         }
         let state = load_stock(&out, "autosave").unwrap();
         let mut driven = state.clone();
         driven.truck.position[0] += 30.0;
-        if let Some(t) = driven.trailer.as_mut() { t.position[0] += 30.0; }
+        if let Some(t) = driven.trailer.as_mut() {
+            t.position[0] += 30.0;
+        }
         (driven.truck.odometer_m, driven.real_s, driven.trailer_m) = (2500.0, 130.0, 2500.0);
-        println!("drive: {}", write_stock(&out, "autosave", &driven, StockSlot::Drive).unwrap().display());
+        println!(
+            "drive: {}",
+            write_stock(&out, "autosave", &driven, StockSlot::Drive)
+                .unwrap()
+                .display()
+        );
         if let Some(sj) = state.stock_job.clone() {
-            driven.job = Some(JobSave { city: sj.source.1.clone(), seed: 0, offer: 0, stage: "delivered".into(), driven_m: 2500.0, stock: None });
-            if let Some(t) = driven.trailer.as_mut() { t.coupled = false; }
-            note_delivery(wts_save::game::DeliveryResult { xp: 250, pay: 1320, pay_before: 1320, cargo_damage: 0.0, parking: 1, teleported: false });
-            println!("delivered: {}", write_stock(&out, "autosave", &driven, StockSlot::Delivery).unwrap().display());
+            driven.job = Some(JobSave {
+                city: sj.source.1.clone(),
+                seed: 0,
+                offer: 0,
+                stage: "delivered".into(),
+                driven_m: 2500.0,
+                stock: None,
+            });
+            if let Some(t) = driven.trailer.as_mut() {
+                t.coupled = false;
+            }
+            note_delivery(wts_save::game::DeliveryResult {
+                xp: 250,
+                pay: 1320,
+                pay_before: 1320,
+                cargo_damage: 0.0,
+                parking: 1,
+                teleported: false,
+            });
+            println!(
+                "delivered: {}",
+                write_stock(&out, "autosave", &driven, StockSlot::Delivery)
+                    .unwrap()
+                    .display()
+            );
         }
     }
 
     #[test]
     fn delivery_autosave_fires_once_on_the_turn() {
-        let mut h = SaveHook { save_path: None, loaded: None, stock: Some((PathBuf::from("p"), "autosave".into())), drive_s: 0.0, loaded_at: std::time::Instant::now(), was_delivered: None, trailer_m: 0.0, first_save_due: false };
+        let mut h = SaveHook {
+            save_path: None,
+            loaded: None,
+            stock: Some((PathBuf::from("p"), "autosave".into())),
+            drive_s: 0.0,
+            loaded_at: std::time::Instant::now(),
+            was_delivered: None,
+            trailer_m: 0.0,
+            first_save_due: false,
+        };
         // A save loaded with its job already delivered does not autosave again.
         assert!(!h.delivery_due(true));
         assert!(!h.delivery_due(false));
@@ -934,10 +1185,35 @@ mod tests {
             ..TrailerState::default()
         };
         let job = (
-            JobSave { city: "barstow".into(), seed: 0, offer: 9, stage: "driving".into(), driven_m: 312.0, stock: None },
-            DestinationSave { name: "American Lines".into(), city: Some("barstow".into()), company: Some("aml_rail_wrk".into()), position: [-95200.0, 23.0, 12100.0] },
+            JobSave {
+                city: "barstow".into(),
+                seed: 0,
+                offer: 9,
+                stage: "driving".into(),
+                driven_m: 312.0,
+                stock: None,
+            },
+            DestinationSave {
+                name: "American Lines".into(),
+                city: Some("barstow".into()),
+                company: Some("aml_rail_wrk".into()),
+                position: [-95200.0, 23.0, 12100.0],
+            },
         );
-        let s1 = snapshot("usa", "kenworth.w900", &cur, &resume, 421.5, Some((12_000.0, &ts, false)), Some(18.5), 0.1, true, true, "rain", Some(job));
+        let s1 = snapshot(
+            "usa",
+            "kenworth.w900",
+            &cur,
+            &resume,
+            421.5,
+            Some((12_000.0, &ts, false)),
+            Some(18.5),
+            0.1,
+            true,
+            true,
+            "rain",
+            Some(job),
+        );
         write_atomic(&p, &s1).unwrap();
         let s2 = load_file(&p).unwrap();
         assert_eq!(s1, s2);
@@ -951,8 +1227,25 @@ mod tests {
         assert!((r2.steer + 0.18).abs() < 1e-4);
 
         // Overwrite atomically with coupled trailer, no job, stalled engine, and no clock.
-        let stalled = ResumeState { range: Range::Reverse, stalled: true, ..resume };
-        let s3 = snapshot("usa", "kenworth.w900", &cur, &stalled, 500.0, Some((0.0, &ts, true)), None, 0.1, false, false, "clear", None);
+        let stalled = ResumeState {
+            range: Range::Reverse,
+            stalled: true,
+            ..resume
+        };
+        let s3 = snapshot(
+            "usa",
+            "kenworth.w900",
+            &cur,
+            &stalled,
+            500.0,
+            Some((0.0, &ts, true)),
+            None,
+            0.1,
+            false,
+            false,
+            "clear",
+            None,
+        );
         write_atomic(&p, &s3).unwrap();
         let s4 = load_file(&p).unwrap();
         assert_eq!(s3, s4);
@@ -999,7 +1292,20 @@ mod tests {
 
         let bad_ver = temp_path("badver");
         let cur = TruckState::default();
-        let mut s = snapshot("usa", "kenworth.w900", &cur, &ResumeState::default(), 0.0, None, None, 0.1, false, false, "clear", None);
+        let mut s = snapshot(
+            "usa",
+            "kenworth.w900",
+            &cur,
+            &ResumeState::default(),
+            0.0,
+            None,
+            None,
+            0.1,
+            false,
+            false,
+            "clear",
+            None,
+        );
         s.version = 99;
         write_atomic(&bad_ver, &s).unwrap();
         assert!(load_file(&bad_ver).is_err());
@@ -1064,9 +1370,24 @@ mod tests {
     fn overlapping_writes_all_succeed() {
         let p = temp_path("overlap");
         let cur = TruckState::default();
-        let s = snapshot("usa", "kenworth.w900", &cur, &ResumeState::default(), 0.0, None, Some(13.0), 0.1, false, false, "clear", None);
+        let s = snapshot(
+            "usa",
+            "kenworth.w900",
+            &cur,
+            &ResumeState::default(),
+            0.0,
+            None,
+            Some(13.0),
+            0.1,
+            false,
+            false,
+            "clear",
+            None,
+        );
         let errors: usize = std::thread::scope(|sc| {
-            let handles: Vec<_> = (0..8).map(|_| sc.spawn(|| (0..25).filter(|_| write_atomic(&p, &s).is_err()).count())).collect();
+            let handles: Vec<_> = (0..8)
+                .map(|_| sc.spawn(|| (0..25).filter(|_| write_atomic(&p, &s).is_err()).count()))
+                .collect();
             handles.into_iter().map(|h| h.join().unwrap()).sum()
         });
         assert_eq!(errors, 0, "failed writes");
@@ -1078,10 +1399,19 @@ mod tests {
 /// The files of a stock save's trailer ([`TrailerSave::definition`]), found the
 /// way wts-freight finds a job's trailer; `None` without a definition or when
 /// the install lacks one of its files (the stock dry van stands in).
-pub fn trailer_assets(vfs: &wts_formats::vfs::Vfs, s: &SaveState) -> Option<wts_freight::assets::TrailerAssets> {
+pub fn trailer_assets(
+    vfs: &wts_formats::vfs::Vfs,
+    s: &SaveState,
+) -> Option<wts_freight::assets::TrailerAssets> {
     let name = s.trailer.as_ref()?.definition.as_deref()?;
-    let defs: Vec<_> = wts_freight::defs::TrailerDef::read(vfs, &format!("{name}.sii")).into_iter().filter(|d| d.name == name).collect();
-    let found = wts_freight::assets::resolve_all(vfs, &defs).into_iter().next().flatten();
+    let defs: Vec<_> = wts_freight::defs::TrailerDef::read(vfs, &format!("{name}.sii"))
+        .into_iter()
+        .filter(|d| d.name == name)
+        .collect();
+    let found = wts_freight::assets::resolve_all(vfs, &defs)
+        .into_iter()
+        .next()
+        .flatten();
     if found.is_none() {
         println!("save: trailer {name} not found in this install; the stock dry van stands in");
     }
@@ -1098,7 +1428,12 @@ mod career_tests {
     fn a_new_career_survives_a_reload() {
         let dir = std::env::temp_dir().join(format!("ots_career_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let new = NewProfile { name: "Round Trip".into(), face: 1, male: true, map_path: "/map/usa.mbd".into() };
+        let new = NewProfile {
+            name: "Round Trip".into(),
+            face: 1,
+            male: true,
+            map_path: "/map/usa.mbd".into(),
+        };
         let profile = Profile::create(&dir, &new, 1_796_659_578).unwrap();
         profile.set_brand("volvo_vnr_e").unwrap();
         set_initial(1500, vec!["jobs.quick".into(), "screen.bank".into()]);
@@ -1107,12 +1442,23 @@ mod career_tests {
         let mut args = vec!["--profile".to_string(), profile.dir.display().to_string()];
         let mut hook = SaveHook::take(&mut args).unwrap();
         assert!(hook.loaded.is_none() && hook.first_save_due);
-        assert!(hook.drive_timer(0.016), "first save is due on the first frame");
+        assert!(
+            hook.drive_timer(0.016),
+            "first save is due on the first frame"
+        );
         assert!(!hook.drive_timer(0.016));
 
         let at = [-95851.0, 23.5, 12555.0];
-        let cur = TruckState { position: at, orientation: Quat::from_rotation_y(-1.1).to_array(), ..TruckState::default() };
-        let behind = TrailerState { position: [at[0] + 8.0, at[1], at[2] + 3.0], orientation: cur.orientation, ..TrailerState::default() };
+        let cur = TruckState {
+            position: at,
+            orientation: Quat::from_rotation_y(-1.1).to_array(),
+            ..TruckState::default()
+        };
+        let behind = TrailerState {
+            position: [at[0] + 8.0, at[1], at[2] + 3.0],
+            orientation: cur.orientation,
+            ..TrailerState::default()
+        };
         let first = wts_save::first::FirstJob {
             cargo: "dry_goods".into(),
             source: ("aml_rail_wrk".into(), "barstow".into()),
@@ -1124,11 +1470,36 @@ mod career_tests {
         let trailer_def = "scs.box.single_53_3.dryvan".to_string();
         let job = |stage: &str| {
             (
-                JobSave { city: "barstow".into(), seed: 7, offer: 2, stage: stage.into(), driven_m: 0.0, stock: Some((first.clone(), trailer_def.clone())) },
-                DestinationSave { name: "w".into(), city: Some("bakersfield".into()), company: Some("wal_mkt".into()), position: first.target_at },
+                JobSave {
+                    city: "barstow".into(),
+                    seed: 7,
+                    offer: 2,
+                    stage: stage.into(),
+                    driven_m: 0.0,
+                    stock: Some((first.clone(), trailer_def.clone())),
+                },
+                DestinationSave {
+                    name: "w".into(),
+                    city: Some("bakersfield".into()),
+                    company: Some("wal_mkt".into()),
+                    position: first.target_at,
+                },
             )
         };
-        let state = snapshot("usa", "volvo.vnr_e", &cur, &ResumeState::default(), 0.0, Some((12_000.0, &behind, true)), Some(10.0), 0.1, false, true, "clear", Some(job("driving")));
+        let state = snapshot(
+            "usa",
+            "volvo.vnr_e",
+            &cur,
+            &ResumeState::default(),
+            0.0,
+            Some((12_000.0, &behind, true)),
+            Some(10.0),
+            0.1,
+            false,
+            true,
+            "clear",
+            Some(job("driving")),
+        );
         let written = write_stock(&profile.dir, "autosave", &state, StockSlot::Exit).unwrap();
         for f in ["game.sii", "info.sii"] {
             assert!(written.join(f).is_file(), "{f}");
@@ -1140,35 +1511,79 @@ mod career_tests {
             assert!((back.truck.position[i] - at[i]).abs() < 0.05, "truck {i}");
         }
         for i in 0..4 {
-            assert!((back.truck.orientation[i] - cur.orientation[i]).abs() < 1e-5, "rotation {i}");
+            assert!(
+                (back.truck.orientation[i] - cur.orientation[i]).abs() < 1e-5,
+                "rotation {i}"
+            );
         }
         let t = back.trailer.clone().unwrap();
         assert!(t.coupled && (t.position[0] - behind.position[0]).abs() < 0.05);
         assert_eq!(t.definition.as_deref(), Some(trailer_def.as_str()));
         let j = back.stock_job.clone().unwrap();
-        assert_eq!((j.cargo, j.source, j.target, j.cargo_kg, j.planned_km), (first.cargo.clone(), first.source.clone(), first.target.clone(), 12_000.0, 208));
+        assert_eq!(
+            (j.cargo, j.source, j.target, j.cargo_kg, j.planned_km),
+            (
+                first.cargo.clone(),
+                first.source.clone(),
+                first.target.clone(),
+                12_000.0,
+                208
+            )
+        );
         assert_eq!(back.clock.hours, Some(10.0));
         let p = Profile::open(&profile.dir).unwrap();
         let game = p.load_game("autosave").unwrap();
         let sum = game.summary().unwrap();
-        assert_eq!((sum.money, sum.xp, sum.game_time_min, sum.hq_city.as_str()), (1500, 0, 600, "barstow"));
+        assert_eq!(
+            (sum.money, sum.xp, sum.game_time_min, sum.hq_city.as_str()),
+            (1500, 0, 600, "barstow")
+        );
         assert_eq!(p.saves()[0].slot, "autosave");
 
         // Delivered, trailer left: money kept, job gone, the log entry counted, the profile mirrored.
-        note_delivery(wts_save::game::DeliveryResult { xp: 50, pay: 877, pay_before: 877, cargo_damage: 0.0, parking: 1, teleported: false });
+        note_delivery(wts_save::game::DeliveryResult {
+            xp: 50,
+            pay: 877,
+            pay_before: 877,
+            cargo_damage: 0.0,
+            parking: 1,
+            teleported: false,
+        });
         crate::ui::status::set_balance(2377);
-        let mut done = snapshot("usa", "volvo.vnr_e", &cur, &ResumeState::default(), 1000.0, Some((12_000.0, &behind, false)), Some(14.5), 0.1, false, false, "clear", Some(job("delivered")));
+        let mut done = snapshot(
+            "usa",
+            "volvo.vnr_e",
+            &cur,
+            &ResumeState::default(),
+            1000.0,
+            Some((12_000.0, &behind, false)),
+            Some(14.5),
+            0.1,
+            false,
+            false,
+            "clear",
+            Some(job("delivered")),
+        );
         done.real_s = 120.0;
         write_stock(&profile.dir, "autosave", &done, StockSlot::Delivery).unwrap();
         *DELIVERY.lock().unwrap() = None;
         let after = load_stock(&profile.dir, "autosave").unwrap();
         assert!(after.stock_job.is_none() && after.trailer.is_none());
-        assert_eq!(after.truck.name, "volvo.vnr_e", "the profile's truck after the company truck left");
-        assert_eq!((after.clock.hours, after.view.as_str()), (Some(14.5), "interior"));
+        assert_eq!(
+            after.truck.name, "volvo.vnr_e",
+            "the profile's truck after the company truck left"
+        );
+        assert_eq!(
+            (after.clock.hours, after.view.as_str()),
+            (Some(14.5), "interior")
+        );
         let g = p.load_game("autosave").unwrap();
         assert_eq!(g.summary().unwrap().money, 2377);
         let m = g.profile_mirror().unwrap();
-        assert_eq!((m.deliveries, m.distance, m.real_minutes, m.garages_small), (1, 19, 2, 1)); // the odometer carries a km only above 1.0
+        assert_eq!(
+            (m.deliveries, m.distance, m.real_minutes, m.garages_small),
+            (1, 19, 2, 1)
+        ); // the odometer carries a km only above 1.0
         assert_eq!(Profile::open(&profile.dir).unwrap().distance_km, 19);
         let _ = std::fs::remove_dir_all(&dir);
     }

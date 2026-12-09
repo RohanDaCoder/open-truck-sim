@@ -36,7 +36,11 @@ impl Heap {
                 break;
             }
             let r = l + 1;
-            let c = if r < n && key[self.items[r] as usize] < key[self.items[l] as usize] { r } else { l };
+            let c = if r < n && key[self.items[r] as usize] < key[self.items[l] as usize] {
+                r
+            } else {
+                l
+            };
             if key[self.items[i] as usize] <= key[self.items[c] as usize] {
                 break;
             }
@@ -159,7 +163,11 @@ impl GPath {
 /// Cost of taking `e` in a live search (truck): × the prohibited-vehicle factor on an edge closed to
 /// trucks (route-advisor 10.3, spec 4).
 fn live_cost(g: &GpsGraph, e: &GEdge) -> f32 {
-    if e.closed & (1 << vehicle::TRUCK) != 0 { e.cost * g.params.prohibited } else { e.cost }
+    if e.closed & (1 << vehicle::TRUCK) != 0 {
+        e.cost * g.params.prohibited
+    } else {
+        e.cost
+    }
 }
 
 fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -168,13 +176,24 @@ fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 /// A* (spec 5). `starts` and `targets` are states. h = straight 3D distance in metres to the nearest
 /// target node.
-pub fn astar(g: &GpsGraph, starts: &[u32], targets: &[u32], sc: &mut SearchScratch) -> Option<GPath> {
+pub fn astar(
+    g: &GpsGraph,
+    starts: &[u32],
+    targets: &[u32],
+    sc: &mut SearchScratch,
+) -> Option<GPath> {
     sc.fit(g.states());
     sc.reset();
-    let goal_pos: Vec<[f64; 3]> = targets.iter().map(|&t| g.node_pos(GpsGraph::node_of(t))).collect();
+    let goal_pos: Vec<[f64; 3]> = targets
+        .iter()
+        .map(|&t| g.node_pos(GpsGraph::node_of(t)))
+        .collect();
     let h = |s: u32| -> f32 {
         let p = g.node_pos(GpsGraph::node_of(s));
-        goal_pos.iter().map(|&q| dist3(p, q)).fold(f64::INFINITY, f64::min) as f32
+        goal_pos
+            .iter()
+            .map(|&q| dist3(p, q))
+            .fold(f64::INFINITY, f64::min) as f32
     };
     let is_target = |s: u32| targets.contains(&s);
     for &s in starts {
@@ -205,7 +224,11 @@ pub fn astar(g: &GpsGraph, starts: &[u32], targets: &[u32], sc: &mut SearchScrat
                 at = e.from;
             }
             edges.reverse();
-            return Some(GPath { edges, cost: f64::from(sc.g[s as usize]), pops });
+            return Some(GPath {
+                edges,
+                cost: f64::from(sc.g[s as usize]),
+                pops,
+            });
         }
         let gs = sc.g[s as usize];
         let base = g.edge_base(s);
@@ -220,7 +243,13 @@ pub fn astar(g: &GpsGraph, starts: &[u32], targets: &[u32], sc: &mut SearchScrat
                 sc.g[t] = ng;
                 sc.f[t] = ng + h(e.to);
                 sc.parent[t] = base + k as u32;
-                let SearchScratch { heap, f, pos, state, .. } = sc;
+                let SearchScratch {
+                    heap,
+                    f,
+                    pos,
+                    state,
+                    ..
+                } = sc;
                 if state[t] == OPEN {
                     heap.decrease(e.to, f, pos);
                 } else {
@@ -237,11 +266,19 @@ pub fn astar(g: &GpsGraph, starts: &[u32], targets: &[u32], sc: &mut SearchScrat
 /// the km of the cheapest arrival: trunc((Σ entry distance − ferry crossings) / 1000), minimum 1.
 pub fn flood_km(g: &GpsGraph, sources: &[u32], targets: &[u32]) -> Vec<Option<u32>> {
     let mut sc = SearchScratch::new(g.states());
-    flood(g, sources, targets, &mut sc).into_iter().map(|d| d.map(|m| ((m / 1000.0).trunc() as u32).max(1))).collect()
+    flood(g, sources, targets, &mut sc)
+        .into_iter()
+        .map(|d| d.map(|m| ((m / 1000.0).trunc() as u32).max(1)))
+        .collect()
 }
 
 /// The flood itself: Σ entry distance without ferry crossings, per target node.
-pub fn flood(g: &GpsGraph, sources: &[u32], targets: &[u32], sc: &mut SearchScratch) -> Vec<Option<f64>> {
+pub fn flood(
+    g: &GpsGraph,
+    sources: &[u32],
+    targets: &[u32],
+    sc: &mut SearchScratch,
+) -> Vec<Option<f64>> {
     sc.fit(g.states());
     sc.reset();
     let mut out: Vec<Option<f64>> = vec![None; targets.len()];
@@ -291,7 +328,13 @@ pub fn flood(g: &GpsGraph, sources: &[u32], targets: &[u32], sc: &mut SearchScra
                 sc.g[t] = ng;
                 sc.f[t] = ng;
                 sc.dist[t] = ds + if e.ferry { 0.0 } else { e.dist };
-                let SearchScratch { heap, f, pos, state, .. } = sc;
+                let SearchScratch {
+                    heap,
+                    f,
+                    pos,
+                    state,
+                    ..
+                } = sc;
                 if state[t] == OPEN {
                     heap.decrease(e.to, f, pos);
                 } else {
@@ -319,7 +362,11 @@ mod tests {
         // Equal keys never move on push (strictly greater parent needed), so the array is the push order
         // and pops take the root, then refill from the last element.
         assert_eq!(h.pop(&key, &mut pos), Some(3));
-        assert_eq!(h.pop(&key, &mut pos), Some(7), "the last element moved to the root stays: key <= children");
+        assert_eq!(
+            h.pop(&key, &mut pos),
+            Some(7),
+            "the last element moved to the root stays: key <= children"
+        );
     }
 
     #[test]
@@ -338,14 +385,18 @@ mod tests {
         // root 9, left 2, right 2 → left goes up.
         let key = vec![9.0f32, 2.0, 2.0, 1.0];
         let mut pos = vec![NONE; 4];
-        let mut h = Heap { items: vec![3, 1, 2, 0] };
+        let mut h = Heap {
+            items: vec![3, 1, 2, 0],
+        };
         for (i, &s) in h.items.iter().enumerate() {
             pos[s as usize] = i as u32;
         }
         assert_eq!(h.pop(&key, &mut pos), Some(3));
         assert_eq!(h.items, vec![1, 0, 2]);
         let key2 = vec![9.0f32, 2.0, 1.5, 1.0];
-        let mut h = Heap { items: vec![3, 1, 2, 0] };
+        let mut h = Heap {
+            items: vec![3, 1, 2, 0],
+        };
         assert_eq!(h.pop(&key2, &mut pos), Some(3));
         assert_eq!(h.items, vec![2, 1, 0], "right strictly smaller");
     }

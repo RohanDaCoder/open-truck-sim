@@ -16,8 +16,8 @@
 
 use std::path::{Path, PathBuf};
 
-use wts_save::game::{facing, GameSave, Placement};
-use wts_save::profile::{load_game_file, Profile};
+use wts_save::game::{GameSave, Placement, facing};
+use wts_save::profile::{Profile, load_game_file};
 use wts_save::{container, text};
 
 struct Site {
@@ -36,7 +36,13 @@ fn read_sites(path: &Path) -> Result<Vec<Site>, String> {
         let p: Vec<&str> = line.split('\t').collect();
         let n = |i: usize| p.get(i).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
         match p[0] {
-            "S" if p.len() >= 6 => out.push(Site { company: p[1].into(), city: p[2].into(), position: [n(3), n(4), n(5)], gates: vec![], spots: vec![] }),
+            "S" if p.len() >= 6 => out.push(Site {
+                company: p[1].into(),
+                city: p[2].into(),
+                position: [n(3), n(4), n(5)],
+                gates: vec![],
+                spots: vec![],
+            }),
             "G" => {
                 if let Some(s) = out.last_mut() {
                     s.gates.push([n(1), n(2), n(3)]);
@@ -61,15 +67,45 @@ fn fail(msg: impl std::fmt::Display) -> ! {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
-        println!("{}", include_str!("ots-cheat.rs").lines().take_while(|l| l.starts_with("//!")).map(|l| l.trim_start_matches("//!").trim_start_matches(' ')).collect::<Vec<_>>().join("\n"));
+        println!(
+            "{}",
+            include_str!("ots-cheat.rs")
+                .lines()
+                .take_while(|l| l.starts_with("//!"))
+                .map(|l| l.trim_start_matches("//!").trim_start_matches(' '))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
         return;
     }
     // `ots-cheat --list CITY` needs no save.
-    let args = if args[0].starts_with("--") { [vec![String::new()], args].concat() } else { args };
+    let args = if args[0].starts_with("--") {
+        [vec![String::new()], args].concat()
+    } else {
+        args
+    };
     let target = PathBuf::from(&args[0]);
     let mut ops: Vec<(String, Option<String>)> = vec![];
-    let (mut slot, mut out_slot, mut name, mut sites_file) = ("quicksave".to_string(), "ots_cheat".to_string(), "OTS cheat".to_string(), std::env::var("OTS_SITES").ok());
-    let takes_value = |o: &str| matches!(o, "--money" | "--add-money" | "--xp" | "--loans" | "--to" | "--forward" | "--to-company" | "--to-city" | "--list");
+    let (mut slot, mut out_slot, mut name, mut sites_file) = (
+        "quicksave".to_string(),
+        "ots_cheat".to_string(),
+        "OTS cheat".to_string(),
+        std::env::var("OTS_SITES").ok(),
+    );
+    let takes_value = |o: &str| {
+        matches!(
+            o,
+            "--money"
+                | "--add-money"
+                | "--xp"
+                | "--loans"
+                | "--to"
+                | "--forward"
+                | "--to-company"
+                | "--to-city"
+                | "--list"
+        )
+    };
     let mut i = 1;
     while i < args.len() {
         let o = args[i].as_str();
@@ -90,7 +126,10 @@ fn main() {
                 i += 1;
                 continue;
             }
-            _ if takes_value(o) => ops.push((o.into(), Some(val.unwrap_or_else(|| fail(format!("{o} needs a value")))))),
+            _ if takes_value(o) => ops.push((
+                o.into(),
+                Some(val.unwrap_or_else(|| fail(format!("{o} needs a value")))),
+            )),
             "--skills" | "--unlock" | "--repair" | "--fuel" | "--all" | "--summary" => {
                 ops.push((o.into(), None));
                 i += 1;
@@ -108,31 +147,65 @@ fn main() {
     // `--list` needs no save.
     if let Some((_, Some(city))) = ops.iter().find(|(o, _)| o == "--list") {
         for s in sites().iter().filter(|s| s.city == *city) {
-            println!("{}@{}  at ({:.0}, {:.0}, {:.0})  gates {}  spots {}", s.company, s.city, s.position[0], s.position[1], s.position[2], s.gates.len(), s.spots.len());
+            println!(
+                "{}@{}  at ({:.0}, {:.0}, {:.0})  gates {}  spots {}",
+                s.company,
+                s.city,
+                s.position[0],
+                s.position[1],
+                s.position[2],
+                s.gates.len(),
+                s.spots.len()
+            );
         }
         return;
     }
 
-    let profile = target.is_dir().then(|| Profile::open(&target).unwrap_or_else(|e| fail(e)));
+    let profile = target
+        .is_dir()
+        .then(|| Profile::open(&target).unwrap_or_else(|e| fail(e)));
     let mut g: GameSave = match &profile {
         Some(p) => p.load_game(&slot).unwrap_or_else(|e| fail(e)),
         None => load_game_file(&target).unwrap_or_else(|e| fail(e)),
     };
     let before = g.summary().ok();
 
-    let spot_choice = ops.iter().find(|(o, _)| o == "--spot").map(|(_, v)| v.as_deref().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0));
+    let spot_choice = ops.iter().find(|(o, _)| o == "--spot").map(|(_, v)| {
+        v.as_deref()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0)
+    });
     for (o, v) in &ops {
         let v = v.as_deref().unwrap_or("");
-        let num = || v.parse::<f64>().unwrap_or_else(|_| fail(format!("{o}: not a number: {v}")));
+        let num = || {
+            v.parse::<f64>()
+                .unwrap_or_else(|_| fail(format!("{o}: not a number: {v}")))
+        };
         let r: Result<String, wts_save::game::Error> = match o.as_str() {
             "--money" => g.set_money(num() as i64).map(|_| format!("money {v}")),
-            "--add-money" => g.cheat_add_money(num() as i64).map(|m| format!("money {m}")),
+            "--add-money" => g
+                .cheat_add_money(num() as i64)
+                .map(|m| format!("money {m}")),
             "--xp" => g.cheat_xp(num() as u64).map(|_| format!("xp {v}")),
-            "--skills" => g.cheat_skills().map(|_| "skills: all ADR, 6 in the rest".into()),
-            "--unlock" => g.cheat_unlock_screens().map(|n| format!("unlocked {n} screens")),
-            "--loans" => g.cheat_loans(num() as i64).map(|_| format!("loan limit {v}")),
-            "--repair" => g.cheat_repair().map(|n| format!("repaired {n} wear fields")),
-            "--fuel" => g.cheat_fuel().map(|ok| if ok { "tank full".into() } else { "no driven truck to fuel".into() }),
+            "--skills" => g
+                .cheat_skills()
+                .map(|_| "skills: all ADR, 6 in the rest".into()),
+            "--unlock" => g
+                .cheat_unlock_screens()
+                .map(|n| format!("unlocked {n} screens")),
+            "--loans" => g
+                .cheat_loans(num() as i64)
+                .map(|_| format!("loan limit {v}")),
+            "--repair" => g
+                .cheat_repair()
+                .map(|n| format!("repaired {n} wear fields")),
+            "--fuel" => g.cheat_fuel().map(|ok| {
+                if ok {
+                    "tank full".into()
+                } else {
+                    "no driven truck to fuel".into()
+                }
+            }),
             "--all" => (|| {
                 g.cheat_skills()?;
                 let n = g.cheat_unlock_screens()?;
@@ -140,22 +213,50 @@ fn main() {
                 let w = g.cheat_repair()?;
                 g.cheat_fuel()?;
                 let m = g.cheat_add_money(1_000_000)?;
-                Ok(format!("all: skills, {n} screens, loans 1000000, {w} wear fields, fuel, money {m}"))
+                Ok(format!(
+                    "all: skills, {n} screens, loans 1000000, {w} wear fields, fuel, money {m}"
+                ))
             })(),
             "--to" => {
-                let p: Vec<f64> = v.split(',').map(|x| x.trim().parse().unwrap_or_else(|_| fail(format!("--to: bad number in {v}")))).collect();
+                let p: Vec<f64> = v
+                    .split(',')
+                    .map(|x| {
+                        x.trim()
+                            .parse()
+                            .unwrap_or_else(|_| fail(format!("--to: bad number in {v}")))
+                    })
+                    .collect();
                 let to = match p.len() {
-                    3 => Placement { pos: [p[0], p[1], p[2]], rot: g.summary().ok().and_then(|s| s.truck).map_or([1.0, 0.0, 0.0, 0.0], |t| t.rot) },
+                    3 => Placement {
+                        pos: [p[0], p[1], p[2]],
+                        rot: g
+                            .summary()
+                            .ok()
+                            .and_then(|s| s.truck)
+                            .map_or([1.0, 0.0, 0.0, 0.0], |t| t.rot),
+                    },
                     5 => facing([p[0], p[1], p[2]], [p[3], p[4]]),
                     _ => fail("--to x,y,z or x,y,z,dx,dz"),
                 };
-                g.cheat_teleport(to).map(|_| format!("truck at ({:.1}, {:.1}, {:.1})", to.pos[0], to.pos[1], to.pos[2]))
+                g.cheat_teleport(to).map(|_| {
+                    format!(
+                        "truck at ({:.1}, {:.1}, {:.1})",
+                        to.pos[0], to.pos[1], to.pos[2]
+                    )
+                })
             }
             "--forward" => (|| {
                 let m = num();
-                let mut p = g.summary()?.truck.ok_or(wts_save::game::Error::NoUnit("player_vehicles"))?;
+                let mut p = g
+                    .summary()?
+                    .truck
+                    .ok_or(wts_save::game::Error::NoUnit("player_vehicles"))?;
                 let [w, x, y, z] = p.rot.map(f64::from);
-                let f = [-2.0 * (x * z + w * y), -2.0 * (y * z - w * x), -(1.0 - 2.0 * (x * x + y * y))];
+                let f = [
+                    -2.0 * (x * z + w * y),
+                    -2.0 * (y * z - w * x),
+                    -(1.0 - 2.0 * (x * x + y * y)),
+                ];
                 for k in 0..3 {
                     p.pos[k] += f[k] * m;
                 }
@@ -171,22 +272,57 @@ fn main() {
                 };
                 let site = all
                     .iter()
-                    .filter(|s| company.is_none_or(|c| s.company == c) && city.is_none_or(|c| s.city == c))
-                    .min_by(|a, b| (a.company.as_str(), a.city.as_str()).cmp(&(b.company.as_str(), b.city.as_str())))
-                    .unwrap_or_else(|| fail(format!("no company yard matches {v} (try --list CITY)")));
+                    .filter(|s| {
+                        company.is_none_or(|c| s.company == c) && city.is_none_or(|c| s.city == c)
+                    })
+                    .min_by(|a, b| {
+                        (a.company.as_str(), a.city.as_str())
+                            .cmp(&(b.company.as_str(), b.city.as_str()))
+                    })
+                    .unwrap_or_else(|| {
+                        fail(format!("no company yard matches {v} (try --list CITY)"))
+                    });
                 let to = match spot_choice {
                     Some(k) => {
-                        let (pos, dir) = *site.spots.get(k).unwrap_or_else(|| fail(format!("{}@{} has {} spots", site.company, site.city, site.spots.len())));
+                        let (pos, dir) = *site.spots.get(k).unwrap_or_else(|| {
+                            fail(format!(
+                                "{}@{} has {} spots",
+                                site.company,
+                                site.city,
+                                site.spots.len()
+                            ))
+                        });
                         facing(pos, dir)
                     }
                     None => {
                         let gate = site.gates.first().copied().unwrap_or(site.position);
                         let d = [site.position[0] - gate[0], site.position[2] - gate[2]];
                         let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
-                        facing(gate, if len > 1e-3 { [d[0] / len, d[1] / len] } else { [0.0, -1.0] })
+                        facing(
+                            gate,
+                            if len > 1e-3 {
+                                [d[0] / len, d[1] / len]
+                            } else {
+                                [0.0, -1.0]
+                            },
+                        )
                     }
                 };
-                g.cheat_teleport(to).map(|_| format!("truck at {}@{} {} ({:.1}, {:.1}, {:.1})", site.company, site.city, if spot_choice.is_some() { "spot" } else { "gate" }, to.pos[0], to.pos[1], to.pos[2]))
+                g.cheat_teleport(to).map(|_| {
+                    format!(
+                        "truck at {}@{} {} ({:.1}, {:.1}, {:.1})",
+                        site.company,
+                        site.city,
+                        if spot_choice.is_some() {
+                            "spot"
+                        } else {
+                            "gate"
+                        },
+                        to.pos[0],
+                        to.pos[1],
+                        to.pos[2]
+                    )
+                })
             }
             "--summary" | "--spot" => Ok(String::new()),
             _ => unreachable!(),
@@ -207,8 +343,11 @@ fn main() {
     match &profile {
         Some(p) => {
             let top = p.saves().iter().map(|s| s.file_time).max().unwrap_or(0);
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            p.write_game(&out_slot, &slot, &g, &name, top.max(now) + 10).unwrap_or_else(|e| fail(e));
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            p.write_game(&out_slot, &slot, &g, &name, top.max(now) + 10)
+                .unwrap_or_else(|e| fail(e));
             println!("wrote slot {out_slot} \"{name}\" (first in Load Game)");
         }
         None => {

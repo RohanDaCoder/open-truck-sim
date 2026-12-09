@@ -43,36 +43,68 @@ impl Presenter {
     /// A swapchain on the window with the given Win32 handles. `vsync` waits
     /// for the display (FIFO); without it the newest frame replaces the one
     /// in the queue.
-    pub fn new(r: &Renderer, hwnd: isize, hinstance: isize, width: u32, height: u32, vsync: bool) -> Result<Self> {
+    pub fn new(
+        r: &Renderer,
+        hwnd: isize,
+        hinstance: isize,
+        width: u32,
+        height: u32,
+        vsync: bool,
+    ) -> Result<Self> {
         let ctx = &r.ctx;
         if !ctx.can_present {
             bail!("{}: no surface or swapchain extension", ctx.name);
         }
         let surfaces = ash::khr::surface::Instance::new(&ctx._entry, &ctx.instance);
         let win32 = ash::khr::win32_surface::Instance::new(&ctx._entry, &ctx.instance);
-        let surface = unsafe { win32.create_win32_surface(&vk::Win32SurfaceCreateInfoKHR::default().hinstance(hinstance).hwnd(hwnd), None) }.context("creating the window surface")?;
-        if !unsafe { surfaces.get_physical_device_surface_support(ctx.pdev, ctx.family, surface)? } {
+        let surface = unsafe {
+            win32.create_win32_surface(
+                &vk::Win32SurfaceCreateInfoKHR::default()
+                    .hinstance(hinstance)
+                    .hwnd(hwnd),
+                None,
+            )
+        }
+        .context("creating the window surface")?;
+        if !unsafe { surfaces.get_physical_device_surface_support(ctx.pdev, ctx.family, surface)? }
+        {
             unsafe { surfaces.destroy_surface(surface, None) };
-            bail!("{}: the render queue cannot present to this window", ctx.name);
+            bail!(
+                "{}: the render queue cannot present to this window",
+                ctx.name
+            );
         }
         let formats = unsafe { surfaces.get_physical_device_surface_formats(ctx.pdev, surface)? };
         // The frame is sRGB-encoded: an sRGB swapchain format keeps the blit a plain copy.
         let format = formats
             .iter()
-            .find(|f| matches!(f.format, vk::Format::B8G8R8A8_SRGB | vk::Format::R8G8B8A8_SRGB) && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR)
+            .find(|f| {
+                matches!(
+                    f.format,
+                    vk::Format::B8G8R8A8_SRGB | vk::Format::R8G8B8A8_SRGB
+                ) && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
+            })
             .or(formats.first())
             .copied()
             .context("the window surface has no format")?;
-        let modes = unsafe { surfaces.get_physical_device_surface_present_modes(ctx.pdev, surface)? };
+        let modes =
+            unsafe { surfaces.get_physical_device_surface_present_modes(ctx.pdev, surface)? };
         let mode = if vsync {
             vk::PresentModeKHR::FIFO
         } else {
-            [vk::PresentModeKHR::MAILBOX, vk::PresentModeKHR::IMMEDIATE].into_iter().find(|m| modes.contains(m)).unwrap_or(vk::PresentModeKHR::FIFO)
+            [vk::PresentModeKHR::MAILBOX, vk::PresentModeKHR::IMMEDIATE]
+                .into_iter()
+                .find(|m| modes.contains(m))
+                .unwrap_or(vk::PresentModeKHR::FIFO)
         };
         let d = &ctx.device;
         let (cb, fence, acquired) = unsafe {
             (
-                d.allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(ctx.pool).command_buffer_count(1))?[0],
+                d.allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default()
+                        .command_pool(ctx.pool)
+                        .command_buffer_count(1),
+                )?[0],
                 d.create_fence(&vk::FenceCreateInfo::default(), None)?,
                 d.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?,
             )
@@ -109,7 +141,11 @@ impl Presenter {
 
     fn settle(&mut self, r: &Renderer) -> Result<()> {
         if self.in_flight {
-            unsafe { r.ctx.device.wait_for_fences(&[self.fence], true, u64::MAX)? };
+            unsafe {
+                r.ctx
+                    .device
+                    .wait_for_fences(&[self.fence], true, u64::MAX)?
+            };
             self.in_flight = false;
         }
         Ok(())
@@ -122,11 +158,17 @@ impl Presenter {
         wts_trace::zone!("swapchain");
         self.settle(r)?;
         let ctx = &r.ctx;
-        let caps = unsafe { self.surfaces.get_physical_device_surface_capabilities(ctx.pdev, self.surface)? };
+        let caps = unsafe {
+            self.surfaces
+                .get_physical_device_surface_capabilities(ctx.pdev, self.surface)?
+        };
         let extent = if caps.current_extent.width != u32::MAX {
             caps.current_extent
         } else {
-            vk::Extent2D { width: width.clamp(caps.min_image_extent.width, caps.max_image_extent.width), height: height.clamp(caps.min_image_extent.height, caps.max_image_extent.height) }
+            vk::Extent2D {
+                width: width.clamp(caps.min_image_extent.width, caps.max_image_extent.width),
+                height: height.clamp(caps.min_image_extent.height, caps.max_image_extent.height),
+            }
         };
         let old = self.swapchain;
         for view in self.views.drain(..) {
@@ -140,7 +182,11 @@ impl Presenter {
             self.images.clear();
             return Ok(());
         }
-        let count = (caps.min_image_count + 1).min(if caps.max_image_count == 0 { u32::MAX } else { caps.max_image_count });
+        let count = (caps.min_image_count + 1).min(if caps.max_image_count == 0 {
+            u32::MAX
+        } else {
+            caps.max_image_count
+        });
         let info = vk::SwapchainCreateInfoKHR::default()
             .surface(self.surface)
             .min_image_count(count)
@@ -155,21 +201,31 @@ impl Presenter {
             .present_mode(self.mode)
             .clipped(true)
             .old_swapchain(old);
-        self.swapchain = unsafe { self.swapchains.create_swapchain(&info, None) }.context("creating the swapchain")?;
+        self.swapchain = unsafe { self.swapchains.create_swapchain(&info, None) }
+            .context("creating the swapchain")?;
         if old != vk::SwapchainKHR::null() {
             unsafe { self.swapchains.destroy_swapchain(old, None) };
         }
         self.images = unsafe { self.swapchains.get_swapchain_images(self.swapchain)? };
         while self.drawn.len() < self.images.len() {
-            self.drawn.push(unsafe { ctx.device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)? });
+            self.drawn.push(unsafe {
+                ctx.device
+                    .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?
+            });
         }
         for &image in &self.images {
             let info = vk::ImageViewCreateInfo::default()
                 .image(image)
                 .view_type(vk::ImageViewType::TYPE_2D)
                 .format(self.format.format)
-                .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1));
-            self.views.push(unsafe { ctx.device.create_image_view(&info, None)? });
+                .subresource_range(
+                    vk::ImageSubresourceRange::default()
+                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                        .level_count(1)
+                        .layer_count(1),
+                );
+            self.views
+                .push(unsafe { ctx.device.create_image_view(&info, None)? });
         }
         self.extent = extent;
         Ok(())
@@ -177,7 +233,11 @@ impl Presenter {
 
     /// Size of the swapchain images, pixels (0 x 0 while the window has no area).
     pub fn extent(&self) -> (u32, u32) {
-        if self.swapchain == vk::SwapchainKHR::null() { (0, 0) } else { (self.extent.width, self.extent.height) }
+        if self.swapchain == vk::SwapchainKHR::null() {
+            (0, 0)
+        } else {
+            (self.extent.width, self.extent.height)
+        }
     }
 
     /// Copies the frame [`Renderer::render`] just finished to the window.
@@ -189,7 +249,11 @@ impl Presenter {
 
     /// [`Presenter::present`], with the overlay's quads of this frame drawn
     /// over the copied frame at the window's own resolution.
-    pub fn present_with(&mut self, r: &Renderer, mut overlay: Option<&mut Overlay>) -> Result<bool> {
+    pub fn present_with(
+        &mut self,
+        r: &Renderer,
+        mut overlay: Option<&mut Overlay>,
+    ) -> Result<bool> {
         wts_trace::zone!("present");
         if self.swapchain == vk::SwapchainKHR::null() {
             self.skipped += 1;
@@ -202,7 +266,10 @@ impl Presenter {
             o.collect(d, r.ctx.props.limits.timestamp_period);
             o.prepare(d, self.format.format)?;
         }
-        let index = match unsafe { self.swapchains.acquire_next_image(self.swapchain, 0, self.acquired, vk::Fence::null()) } {
+        let index = match unsafe {
+            self.swapchains
+                .acquire_next_image(self.swapchain, 0, self.acquired, vk::Fence::null())
+        } {
             Ok((index, _suboptimal)) => index,
             Err(vk::Result::TIMEOUT | vk::Result::NOT_READY) => {
                 self.skipped += 1;
@@ -219,21 +286,53 @@ impl Presenter {
         let (w, h) = (r.opts.width * ss, r.opts.height * ss);
         let cb = self.cb;
         let none = (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE);
-        let write = (vk::PipelineStageFlags2::BLIT, vk::AccessFlags2::TRANSFER_WRITE);
+        let write = (
+            vk::PipelineStageFlags2::BLIT,
+            vk::AccessFlags2::TRANSFER_WRITE,
+        );
         unsafe {
             d.reset_command_buffer(cb, vk::CommandBufferResetFlags::empty())?;
-            d.begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
+            d.begin_command_buffer(
+                cb,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )?;
             // The image is ours only once the acquire semaphore is passed, and the submit waits for it
             // at the blit stage. A layout change with no source stage is free to run before that wait;
             // naming the blit stage as its source puts it after.
             let acquired = (vk::PipelineStageFlags2::BLIT, vk::AccessFlags2::NONE);
-            image_barrier(d, cb, image, vk::ImageAspectFlags::COLOR, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL, acquired, write);
-            let layers = vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1);
+            image_barrier(
+                d,
+                cb,
+                image,
+                vk::ImageAspectFlags::COLOR,
+                vk::ImageLayout::UNDEFINED,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                acquired,
+                write,
+            );
+            let layers = vk::ImageSubresourceLayers::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .layer_count(1);
             let region = [vk::ImageBlit2::default()
                 .src_subresource(layers)
-                .src_offsets([vk::Offset3D::default(), vk::Offset3D { x: w as i32, y: h as i32, z: 1 }])
+                .src_offsets([
+                    vk::Offset3D::default(),
+                    vk::Offset3D {
+                        x: w as i32,
+                        y: h as i32,
+                        z: 1,
+                    },
+                ])
                 .dst_subresource(layers)
-                .dst_offsets([vk::Offset3D::default(), vk::Offset3D { x: self.extent.width as i32, y: self.extent.height as i32, z: 1 }])];
+                .dst_offsets([
+                    vk::Offset3D::default(),
+                    vk::Offset3D {
+                        x: self.extent.width as i32,
+                        y: self.extent.height as i32,
+                        z: 1,
+                    },
+                ])];
             // The renderer leaves its colour image in the transfer-source layout.
             d.cmd_blit_image2(
                 cb,
@@ -248,22 +347,78 @@ impl Presenter {
             if let Some(o) = overlay {
                 // Nothing is running on the GPU that reads the overlay's vertices (settled above).
                 o.upload();
-                let draw = (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE);
-                image_barrier(d, cb, image, vk::ImageAspectFlags::COLOR, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, write, draw);
-                o.record(d, cb, self.views[index as usize], self.extent, self.format.format, true);
-                image_barrier(d, cb, image, vk::ImageAspectFlags::COLOR, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR, draw, none);
+                let draw = (
+                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                    vk::AccessFlags2::COLOR_ATTACHMENT_READ
+                        | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                );
+                image_barrier(
+                    d,
+                    cb,
+                    image,
+                    vk::ImageAspectFlags::COLOR,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    write,
+                    draw,
+                );
+                o.record(
+                    d,
+                    cb,
+                    self.views[index as usize],
+                    self.extent,
+                    self.format.format,
+                    true,
+                );
+                image_barrier(
+                    d,
+                    cb,
+                    image,
+                    vk::ImageAspectFlags::COLOR,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::ImageLayout::PRESENT_SRC_KHR,
+                    draw,
+                    none,
+                );
             } else {
-                image_barrier(d, cb, image, vk::ImageAspectFlags::COLOR, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR, write, none);
+                image_barrier(
+                    d,
+                    cb,
+                    image,
+                    vk::ImageAspectFlags::COLOR,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    vk::ImageLayout::PRESENT_SRC_KHR,
+                    write,
+                    none,
+                );
             }
             d.end_command_buffer(cb)?;
             d.reset_fences(&[self.fence])?;
-            let wait = [vk::SemaphoreSubmitInfo::default().semaphore(self.acquired).stage_mask(vk::PipelineStageFlags2::BLIT)];
-            let signal = [vk::SemaphoreSubmitInfo::default().semaphore(self.drawn[index as usize]).stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+            let wait = [vk::SemaphoreSubmitInfo::default()
+                .semaphore(self.acquired)
+                .stage_mask(vk::PipelineStageFlags2::BLIT)];
+            let signal = [vk::SemaphoreSubmitInfo::default()
+                .semaphore(self.drawn[index as usize])
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
             let cbs = [vk::CommandBufferSubmitInfo::default().command_buffer(cb)];
-            d.queue_submit2(r.ctx.queue, &[vk::SubmitInfo2::default().wait_semaphore_infos(&wait).command_buffer_infos(&cbs).signal_semaphore_infos(&signal)], self.fence)?;
+            d.queue_submit2(
+                r.ctx.queue,
+                &[vk::SubmitInfo2::default()
+                    .wait_semaphore_infos(&wait)
+                    .command_buffer_infos(&cbs)
+                    .signal_semaphore_infos(&signal)],
+                self.fence,
+            )?;
             self.in_flight = true;
-            let (swapchains, indices, waits) = ([self.swapchain], [index], [self.drawn[index as usize]]);
-            match self.swapchains.queue_present(r.ctx.queue, &vk::PresentInfoKHR::default().wait_semaphores(&waits).swapchains(&swapchains).image_indices(&indices)) {
+            let (swapchains, indices, waits) =
+                ([self.swapchain], [index], [self.drawn[index as usize]]);
+            match self.swapchains.queue_present(
+                r.ctx.queue,
+                &vk::PresentInfoKHR::default()
+                    .wait_semaphores(&waits)
+                    .swapchains(&swapchains)
+                    .image_indices(&indices),
+            ) {
                 Ok(suboptimal) => {
                     self.presented += 1;
                     Ok(!suboptimal)

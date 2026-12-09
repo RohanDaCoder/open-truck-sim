@@ -53,7 +53,10 @@ pub fn thread_name(name: &str) {
 pub fn record(name: &'static str, ns: u64) {
     let mut r = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
     let frames = r.frames as usize;
-    let z = r.zones.entry(name).or_insert_with(|| (0, 0, vec![0.0; frames]));
+    let z = r
+        .zones
+        .entry(name)
+        .or_insert_with(|| (0, 0, vec![0.0; frames]));
     z.0 += ns;
     z.1 += 1;
 }
@@ -107,11 +110,21 @@ pub struct ZoneStats {
 fn stats(name: &'static str, v: &[f32]) -> ZoneStats {
     let mut s = v.to_vec();
     s.sort_by(f32::total_cmp);
-    let q = |p: f32| if s.is_empty() { 0.0 } else { s[((s.len() - 1) as f32 * p).round() as usize] };
+    let q = |p: f32| {
+        if s.is_empty() {
+            0.0
+        } else {
+            s[((s.len() - 1) as f32 * p).round() as usize]
+        }
+    };
     ZoneStats {
         name,
         frames: s.len(),
-        mean: if s.is_empty() { 0.0 } else { s.iter().sum::<f32>() / s.len() as f32 },
+        mean: if s.is_empty() {
+            0.0
+        } else {
+            s.iter().sum::<f32>() / s.len() as f32
+        },
         p50: q(0.5),
         p95: q(0.95),
         p99: q(0.99),
@@ -131,7 +144,10 @@ pub fn report() -> Vec<ZoneStats> {
 
 /// The report as an aligned text table.
 pub fn report_table() -> String {
-    let mut s = format!("{:<40} {:>6} {:>8} {:>8} {:>8} {:>8} {:>8}\n", "zone (ms per frame)", "frames", "mean", "p50", "p95", "p99", "max");
+    let mut s = format!(
+        "{:<40} {:>6} {:>8} {:>8} {:>8} {:>8} {:>8}\n",
+        "zone (ms per frame)", "frames", "mean", "p50", "p95", "p99", "max"
+    );
     for z in report() {
         s += &format!(
             "{:<40} {:>6} {:>8.3} {:>8.3} {:>8.3} {:>8.3} {:>8.3}\n",
@@ -149,7 +165,10 @@ pub struct ZoneTimer {
 
 impl ZoneTimer {
     pub fn new(name: &'static str) -> Self {
-        ZoneTimer { name, start: Instant::now() }
+        ZoneTimer {
+            name,
+            start: Instant::now(),
+        }
     }
 }
 

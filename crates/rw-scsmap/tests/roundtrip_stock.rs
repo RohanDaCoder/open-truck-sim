@@ -9,12 +9,18 @@ use rw_scsmap::check::roundtrip_dir;
 fn stock_map_round_trips_byte_for_byte() {
     let dir = std::env::var_os("ROADWRIGHT_STOCK_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../refs/stock/ats/map"));
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../refs/stock/ats/map")
+        });
     if !dir.is_dir() {
         eprintln!("stock map not extracted; skipping");
         return;
     }
     let summary = roundtrip_dir(&dir).unwrap();
-    assert!(summary.files_passed > 0, "no map files found in {}", dir.display());
+    assert!(
+        summary.files_passed > 0,
+        "no map files found in {}",
+        dir.display()
+    );
     assert_eq!(summary.files_failed, 0, "{:#?}", summary.failures);
 }

@@ -10,7 +10,11 @@
 
 /// The limit multiplier for timer value `s`: clamp(1 - 0.1 s, 0, 1) for s <= 35, clamp(0.1 (s - 35), 0, 1) above.
 pub fn scale(s: f32) -> f32 {
-    if s <= 35.0 { (1.0 - 0.1 * s).clamp(0.0, 1.0) } else { (0.1 * (s - 35.0)).clamp(0.0, 1.0) }
+    if s <= 35.0 {
+        (1.0 - 0.1 * s).clamp(0.0, 1.0)
+    } else {
+        (0.1 * (s - 35.0)).clamp(0.0, 1.0)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]

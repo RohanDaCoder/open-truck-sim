@@ -61,7 +61,15 @@ pub struct MapStyle {
 
 impl MapStyle {
     pub fn load(vfs: &Vfs) -> MapStyle {
-        let mut s = MapStyle { road: [112, 112, 112, 255], outline: [0, 0, 0, 255], navigation: super::route::COLOR, discovered: [255, 188, 32, 255], uplift: [50.0, 220.0, 900.0, 4000.0, 1000.0, 5000.0, 18500.0, 45000.0], road_factor: [1.0, 1.0, 1.5, 3.0, 1.0, 1.5, 4.5, 8.0], pitch: 40.0 };
+        let mut s = MapStyle {
+            road: [112, 112, 112, 255],
+            outline: [0, 0, 0, 255],
+            navigation: super::route::COLOR,
+            discovered: [255, 188, 32, 255],
+            uplift: [50.0, 220.0, 900.0, 4000.0, 1000.0, 5000.0, 18500.0, 45000.0],
+            road_factor: [1.0, 1.0, 1.5, 3.0, 1.0, 1.5, 4.5, 8.0],
+            pitch: 40.0,
+        };
         for u in wts_formats::defs::units(vfs, "/def/map_data.sii") {
             let color = |k: &str| u.get(k).and_then(hex_color);
             // No profile, so no road has been driven: every road is in the color of a new game.
@@ -71,7 +79,11 @@ impl MapStyle {
             // the file does not set it, as stock's does not), not in `navigation_color`.
             s.navigation = color("navigation_current_color").unwrap_or(s.navigation);
             s.discovered = color("road_discovered_color").unwrap_or(s.discovered);
-            s.pitch = u.get("map_3d_camera_pitch").and_then(|v| v.trim().parse().ok()).filter(|p: &f32| (5.0..=85.0).contains(p)).unwrap_or(s.pitch);
+            s.pitch = u
+                .get("map_3d_camera_pitch")
+                .and_then(|v| v.trim().parse().ok())
+                .filter(|p: &f32| (5.0..=85.0).contains(p))
+                .unwrap_or(s.pitch);
             for (i, v) in u.all("zoom_uplift").enumerate().take(8) {
                 s.uplift[i] = v.trim().parse().unwrap_or(s.uplift[i]);
             }
@@ -99,7 +111,14 @@ pub struct MapData {
 
 /// Appends one strip: the polyline `pts` (metres, x east and z south),
 /// moved `shift` metres to the right of its direction, thinned.
-fn strip(pts: &[[f32; 2]], shift: f32, half_width: f32, color: [u8; 4], out: &mut Vec<MapSeg>, scratch: &mut Vec<[f32; 2]>) {
+fn strip(
+    pts: &[[f32; 2]],
+    shift: f32,
+    half_width: f32,
+    color: [u8; 4],
+    out: &mut Vec<MapSeg>,
+    scratch: &mut Vec<[f32; 2]>,
+) {
     if pts.len() < 2 {
         return;
     }
@@ -126,7 +145,12 @@ fn strip(pts: &[[f32; 2]], shift: f32, half_width: f32, color: [u8; 4], out: &mu
             }
             end += 1;
         }
-        out.push(MapSeg { a: scratch[anchor], b: scratch[end], half_width, color });
+        out.push(MapSeg {
+            a: scratch[anchor],
+            b: scratch[end],
+            half_width,
+            color,
+        });
         anchor = end;
     }
 }
@@ -140,13 +164,25 @@ pub fn build_segments(graph: &Graph, style: &MapStyle) -> (Vec<MapSeg>, Vec<Sect
     for (si, s) in graph.sectors.iter().enumerate() {
         let first = out.len() as u32;
         sector_segments(graph, si, style, &mut out, &mut pts, &mut scratch);
-        ranges.push(SectorRange { x: s.x, z: s.z, first, count: out.len() as u32 - first });
+        ranges.push(SectorRange {
+            x: s.x,
+            z: s.z,
+            first,
+            count: out.len() as u32 - first,
+        });
     }
     (out, ranges)
 }
 
 /// Appends the strips of one sector of the lane graph (the cab's GPS screen draws from these too, gps.rs).
-pub fn sector_segments(graph: &Graph, si: usize, style: &MapStyle, out: &mut Vec<MapSeg>, pts: &mut Vec<[f32; 2]>, scratch: &mut Vec<[f32; 2]>) {
+pub fn sector_segments(
+    graph: &Graph,
+    si: usize,
+    style: &MapStyle,
+    out: &mut Vec<MapSeg>,
+    pts: &mut Vec<[f32; 2]>,
+    scratch: &mut Vec<[f32; 2]>,
+) {
     let s = &graph.sectors[si];
     for e in s.edge_start..s.edge_start + s.edge_count {
         edge_segments(graph, e, style.road, out, pts, scratch);
@@ -155,23 +191,57 @@ pub fn sector_segments(graph: &Graph, si: usize, style: &MapStyle, out: &mut Vec
 
 /// Appends the strip of one lane of the graph in `color`, if the map shows that lane
 /// (the roads a driven item is painted with come from here too, driven.rs).
-pub fn edge_segments(graph: &Graph, e: u32, color: [u8; 4], out: &mut Vec<MapSeg>, pts: &mut Vec<[f32; 2]>, scratch: &mut Vec<[f32; 2]>) {
+pub fn edge_segments(
+    graph: &Graph,
+    e: u32,
+    color: [u8; 4],
+    out: &mut Vec<MapSeg>,
+    pts: &mut Vec<[f32; 2]>,
+    scratch: &mut Vec<[f32; 2]>,
+) {
     let edge = &graph.edges[e as usize];
-    if edge.kind > kind::PREFAB || edge.flags & eflag::NOT_ROAD_LANE != 0 || edge.flags & (eflag::MAIN | eflag::FROM_MAIN | eflag::TO_MAIN) == 0 {
+    if edge.kind > kind::PREFAB
+        || edge.flags & eflag::NOT_ROAD_LANE != 0
+        || edge.flags & (eflag::MAIN | eflag::FROM_MAIN | eflag::TO_MAIN) == 0
+    {
         return;
     }
     let origin = graph.origin(edge.sector);
     pts.clear();
-    pts.extend(graph.local_points(e).iter().map(|p| [(origin[0] + f64::from(p[0])) as f32, (origin[1] + f64::from(p[2])) as f32]));
+    pts.extend(graph.local_points(e).iter().map(|p| {
+        [
+            (origin[0] + f64::from(p[0])) as f32,
+            (origin[1] + f64::from(p[2])) as f32,
+        ]
+    }));
     if edge.kind == kind::ROAD {
         // One strip per direction: the innermost lane's line, moved to the middle of its side.
         if edge.lane != 0 {
             return;
         }
         let look = graph.looks.get(usize::from(edge.def));
-        let lanes = look.map_or(1, |l| if edge.flags & eflag::REVERSE != 0 { l.lanes_left } else { l.lanes_right }).max(1) as f32;
-        let outward = if edge.flags & eflag::LEFT_HAND != 0 { -1.0 } else { 1.0 };
-        strip(pts, outward * (lanes - 1.0) * LANE * 0.5, lanes * LANE * 0.5, color, out, scratch);
+        let lanes = look
+            .map_or(1, |l| {
+                if edge.flags & eflag::REVERSE != 0 {
+                    l.lanes_left
+                } else {
+                    l.lanes_right
+                }
+            })
+            .max(1) as f32;
+        let outward = if edge.flags & eflag::LEFT_HAND != 0 {
+            -1.0
+        } else {
+            1.0
+        };
+        strip(
+            pts,
+            outward * (lanes - 1.0) * LANE * 0.5,
+            lanes * LANE * 0.5,
+            color,
+            out,
+            scratch,
+        );
     } else {
         strip(pts, 0.0, LANE * 0.5, color, out, scratch);
     }
@@ -179,27 +249,43 @@ pub fn edge_segments(graph: &Graph, e: u32, color: [u8; 4], out: &mut Vec<MapSeg
 
 /// Starts the city loader. The list appears in `cities` when it is done.
 pub fn load_cities(vfs: Arc<Vfs>, game: PathBuf, cities: Arc<Mutex<Vec<City>>>) {
-    let cache = wts_nav::cache::path_for(&game).ok().map(|p| p.with_extension("cities2"));
-    let _ = std::thread::Builder::new().name("ui-cities".into()).spawn(move || {
-        let parse = |text: &str| -> Vec<City> {
-            text.lines()
-                .filter_map(|l| {
-                    let mut p = l.split('\t');
-                    Some(City { name: p.next()?.to_string(), x: p.next()?.parse().ok()?, z: p.next()?.parse().ok()? })
-                })
-                .collect()
-        };
-        if let Some(found) = cache.as_deref().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse(&t)).filter(|c| !c.is_empty()) {
-            *cities.lock().unwrap() = found;
-            return;
-        }
-        let list = read_cities(&vfs);
-        if let Some(p) = cache.as_deref().filter(|_| !list.is_empty()) {
-            let text: String = list.iter().map(|c| format!("{}\t{}\t{}\n", c.name, c.x, c.z)).collect();
-            let _ = write_cache(p, &text);
-        }
-        *cities.lock().unwrap() = list;
-    });
+    let cache = wts_nav::cache::path_for(&game)
+        .ok()
+        .map(|p| p.with_extension("cities2"));
+    let _ = std::thread::Builder::new()
+        .name("ui-cities".into())
+        .spawn(move || {
+            let parse = |text: &str| -> Vec<City> {
+                text.lines()
+                    .filter_map(|l| {
+                        let mut p = l.split('\t');
+                        Some(City {
+                            name: p.next()?.to_string(),
+                            x: p.next()?.parse().ok()?,
+                            z: p.next()?.parse().ok()?,
+                        })
+                    })
+                    .collect()
+            };
+            if let Some(found) = cache
+                .as_deref()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|t| parse(&t))
+                .filter(|c| !c.is_empty())
+            {
+                *cities.lock().unwrap() = found;
+                return;
+            }
+            let list = read_cities(&vfs);
+            if let Some(p) = cache.as_deref().filter(|_| !list.is_empty()) {
+                let text: String = list
+                    .iter()
+                    .map(|c| format!("{}\t{}\t{}\n", c.name, c.x, c.z))
+                    .collect();
+                let _ = write_cache(p, &text);
+            }
+            *cities.lock().unwrap() = list;
+        });
 }
 
 fn write_cache(path: &Path, text: &str) -> std::io::Result<()> {
@@ -213,11 +299,21 @@ fn write_cache(path: &Path, text: &str) -> std::io::Result<()> {
 /// middle of the map's city areas.
 fn read_cities(vfs: &Vfs) -> Vec<City> {
     let jobs = wts_jobs::Jobs::new(4);
-    let Ok(areas) = wts_nav::build::cities(vfs, &jobs, "") else { return Vec::new() };
+    let Ok(areas) = wts_nav::build::cities(vfs, &jobs, "") else {
+        return Vec::new();
+    };
     // `/def/city.sii` and every `/def/city.<dlc>.sii` (each includes one file per city).
-    let names: std::collections::HashMap<String, String> = wts_formats::defs::definitions(vfs, "/def", "city").into_iter().filter_map(|(token, u)| Some((token, u.get("city_name")?.to_string()))).collect();
+    let names: std::collections::HashMap<String, String> =
+        wts_formats::defs::definitions(vfs, "/def", "city")
+            .into_iter()
+            .filter_map(|(token, u)| Some((token, u.get("city_name")?.to_string())))
+            .collect();
     if std::env::var("OTS_UI_DEBUG").is_ok_and(|v| v == "1") {
-        println!("ots ui: {} city names, {} city areas", names.len(), areas.len());
+        println!(
+            "ots ui: {} city names, {} city areas",
+            names.len(),
+            areas.len()
+        );
     }
     let mut out: Vec<(String, f64, f64, f64)> = Vec::new();
     for (token, p) in areas {
@@ -232,9 +328,15 @@ fn read_cities(vfs: &Vfs) -> Vec<City> {
             let name = names.get(&token).cloned().unwrap_or_else(|| {
                 let t = token.replace('_', " ");
                 let mut c = t.chars();
-                c.next().map_or(String::new(), |f| f.to_ascii_uppercase().to_string() + c.as_str())
+                c.next().map_or(String::new(), |f| {
+                    f.to_ascii_uppercase().to_string() + c.as_str()
+                })
             });
-            City { name: name.chars().filter(char::is_ascii).collect(), x: (x / n) as f32, z: (z / n) as f32 }
+            City {
+                name: name.chars().filter(char::is_ascii).collect(),
+                x: (x / n) as f32,
+                z: (z / n) as f32,
+            }
         })
         .collect()
 }
@@ -250,7 +352,17 @@ pub fn turned(o: &mut Overlay, img: &Img, at: [f32; 2], size: [f32; 2], turn: f3
     let corner = |x: f32, y: f32| [at[0] + x * c - y * s, at[1] + x * s + y * c];
     let (hw, hh) = (size[0] * 0.5, size[1] * 0.5);
     for (atlas, tint) in img.layers.iter().flatten() {
-        o.image_corners(*atlas, [corner(-hw, -hh), corner(hw, -hh), corner(-hw, hh), corner(hw, hh)], [0.0, 0.0, 1.0, 1.0], *tint);
+        o.image_corners(
+            *atlas,
+            [
+                corner(-hw, -hh),
+                corner(hw, -hh),
+                corner(-hw, hh),
+                corner(hw, hh),
+            ],
+            [0.0, 0.0, 1.0, 1.0],
+            *tint,
+        );
     }
 }
 
@@ -277,7 +389,16 @@ impl MapData {
     /// `zoom_uplift[0]` (close) to `[1]` (far), both from `/def/map_data.sii`. Its focal length
     /// is not in the game's files: [`MINI_FOCAL`] puts the horizon where a stock picture has it.
     #[allow(clippy::too_many_arguments)]
-    pub fn mini(&self, o: &mut Overlay, rect: [f32; 4], pos: [f64; 3], forward: [f32; 2], step: usize, u: f32, arrow: Option<&Img>) {
+    pub fn mini(
+        &self,
+        o: &mut Overlay,
+        rect: [f32; 4],
+        pos: [f64; 3],
+        forward: [f32; 2],
+        step: usize,
+        u: f32,
+        arrow: Option<&Img>,
+    ) {
         let t = step.min(MINI_STEPS - 1) as f32 / (MINI_STEPS - 1) as f32;
         let height = self.style.uplift[0] + (self.style.uplift[1] - self.style.uplift[0]) * t;
         let (sin, cos) = self.style.pitch.to_radians().sin_cos();
@@ -313,11 +434,22 @@ impl MapData {
         // Roads the truck has driven, over the gray (driven.rs).
         o.added_lines(0, o.added_line_count(), &view);
         // Stock colors the road band itself: the route covers the lane it follows, a little over so no gray shows beside it.
-        super::route::draw(o, &view, (LANE * 0.5 * view.width_scale * view.zoom + u).max(2.5 * u), 2.5 * u); // freight hook (ui/route.rs): the job's route
+        super::route::draw(
+            o,
+            &view,
+            (LANE * 0.5 * view.width_scale * view.zoom + u).max(2.5 * u),
+            2.5 * u,
+        ); // freight hook (ui/route.rs): the job's route
         if let Some(img) = arrow {
             // The arrow and its halo lie on the ground, so the tilt flattens them.
             let size = 41.0 * u;
-            turned(o, img, origin, [size * img.natural[0] / img.natural[1].max(1.0), size * sin], 0.0);
+            turned(
+                o,
+                img,
+                origin,
+                [size * img.natural[0] / img.natural[1].max(1.0), size * sin],
+                0.0,
+            );
         }
     }
 }
@@ -334,7 +466,12 @@ pub struct WorldMap {
 
 impl WorldMap {
     pub fn new() -> WorldMap {
-        WorldMap { open: false, center: [0.0, 0.0], scale: 40.0, placed: false }
+        WorldMap {
+            open: false,
+            center: [0.0, 0.0],
+            scale: 40.0,
+            placed: false,
+        }
     }
 
     /// Opens or closes it. Opening centers on the truck.
@@ -361,15 +498,29 @@ impl WorldMap {
     }
 
     /// Pans by a drag in pixels and zooms by wheel steps around the cursor.
-    pub fn input(&mut self, style: &MapStyle, window: (f32, f32), u: f32, drag: [f32; 2], wheel: f32, cursor: [f32; 2]) {
+    pub fn input(
+        &mut self,
+        style: &MapStyle,
+        window: (f32, f32),
+        u: f32,
+        drag: [f32; 2],
+        wheel: f32,
+        cursor: [f32; 2],
+    ) {
         let m_per_px = self.scale / f64::from(u);
         self.center[0] -= f64::from(drag[0]) * m_per_px;
         self.center[1] -= f64::from(drag[1]) * m_per_px;
         if wheel != 0.0 {
             // The game's closest and whole-map heights bound the zoom.
-            let (near, far) = (f64::from(style.uplift[4]) / 900.0, f64::from(style.uplift[7]) / 250.0);
+            let (near, far) = (
+                f64::from(style.uplift[4]) / 900.0,
+                f64::from(style.uplift[7]) / 250.0,
+            );
             let new = (self.scale * 0.8f64.powf(f64::from(wheel))).clamp(near, far);
-            let off = [f64::from(cursor[0] - window.0 * 0.5), f64::from(cursor[1] - window.1 * 0.5)];
+            let off = [
+                f64::from(cursor[0] - window.0 * 0.5),
+                f64::from(cursor[1] - window.1 * 0.5),
+            ];
             // The world point under the cursor stays under it.
             self.center[0] += off[0] * (self.scale - new) / f64::from(u);
             self.center[1] += off[1] * (self.scale - new) / f64::from(u);
@@ -379,34 +530,58 @@ impl WorldMap {
 
     /// Draws the map over the whole window.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&self, o: &mut Overlay, data: &MapData, window: (f32, f32), u: f32, pos: [f64; 3], forward: [f32; 2], font: Option<&Font>, arrow: Option<&Img>) {
+    pub fn draw(
+        &self,
+        o: &mut Overlay,
+        data: &MapData,
+        window: (f32, f32),
+        u: f32,
+        pos: [f64; 3],
+        forward: [f32; 2],
+        font: Option<&Font>,
+        arrow: Option<&Img>,
+    ) {
         let (w, h) = window;
         o.rect(0.0, 0.0, w, h, [38, 40, 44, 255]);
         let zoom = (f64::from(u) / self.scale) as f32;
         let origin = [w * 0.5, h * 0.5];
         // Far out, roads are drawn wider than they are, by the game's factors.
-        let far = ((self.scale.ln() - 2.0f64.ln()) / (150.0f64.ln() - 2.0f64.ln())).clamp(0.0, 1.0) as f32;
+        let far = ((self.scale.ln() - 2.0f64.ln()) / (150.0f64.ln() - 2.0f64.ln())).clamp(0.0, 1.0)
+            as f32;
         let mut view = LineView {
             clip: [0.0, 0.0, w, h],
             origin,
             center: [self.center[0] as f32, self.center[1] as f32],
             turn: 0.0,
             zoom,
-            width_scale: data.style.road_factor[4] + (data.style.road_factor[7] - data.style.road_factor[4]) * far,
+            width_scale: data.style.road_factor[4]
+                + (data.style.road_factor[7] - data.style.road_factor[4]) * far,
             min_half_px: 0.75 * u,
             grow_px: (1.0 * u).max(1.0),
-            over: [data.style.outline[0], data.style.outline[1], data.style.outline[2], 255],
+            over: [
+                data.style.outline[0],
+                data.style.outline[1],
+                data.style.outline[2],
+                255,
+            ],
             tilt: 0.0,
             squeeze: 1.0,
         };
         // Only the sectors in the window are drawn, as runs of neighbors in the
         // line set; a view of more runs than fit draws the whole set.
-        let half = [f64::from(w) * 0.5 / f64::from(zoom), f64::from(h) * 0.5 / f64::from(zoom)];
+        let half = [
+            f64::from(w) * 0.5 / f64::from(zoom),
+            f64::from(h) * 0.5 / f64::from(zoom),
+        ];
         let mut runs = [(0u32, 0u32); 40];
         let mut n = 0;
         for s in &data.sectors {
             let (x0, z0) = (f64::from(s.x) * SECTOR_SIZE, f64::from(s.z) * SECTOR_SIZE);
-            let seen = s.count > 0 && x0 < self.center[0] + half[0] && x0 + SECTOR_SIZE > self.center[0] - half[0] && z0 < self.center[1] + half[1] && z0 + SECTOR_SIZE > self.center[1] - half[1];
+            let seen = s.count > 0
+                && x0 < self.center[0] + half[0]
+                && x0 + SECTOR_SIZE > self.center[0] - half[0]
+                && z0 < self.center[1] + half[1]
+                && z0 + SECTOR_SIZE > self.center[1] - half[1];
             if !seen {
                 continue;
             }
@@ -433,8 +608,18 @@ impl WorldMap {
             }
         }
         o.added_lines(0, o.added_line_count(), &view); // roads the truck has driven (driven.rs)
-        super::route::draw(o, &view, (LANE * 0.5 * view.width_scale * view.zoom + u).max(3.0 * u), 3.0 * u); // freight hook (ui/route.rs): the job's route
-        let to_px = |x: f64, z: f64| [origin[0] +((x - self.center[0]) * f64::from(zoom)) as f32, origin[1] + ((z - self.center[1]) * f64::from(zoom)) as f32];
+        super::route::draw(
+            o,
+            &view,
+            (LANE * 0.5 * view.width_scale * view.zoom + u).max(3.0 * u),
+            3.0 * u,
+        ); // freight hook (ui/route.rs): the job's route
+        let to_px = |x: f64, z: f64| {
+            [
+                origin[0] + ((x - self.center[0]) * f64::from(zoom)) as f32,
+                origin[1] + ((z - self.center[1]) * f64::from(zoom)) as f32,
+            ]
+        };
         if let Some(font) = font {
             let px = font.scale * u * 1.05;
             let line = font.vert_span * px;
@@ -449,8 +634,18 @@ impl WorldMap {
                         continue;
                     }
                     let tw = font.width(px, &c.name);
-                    let r = [p[0] - tw * 0.5 - 4.0 * u, p[1] + 5.0 * u, tw + 8.0 * u, line];
-                    if placed[..n].iter().any(|q| r[0] < q[0] + q[2] && q[0] < r[0] + r[2] && r[1] < q[1] + q[3] && q[1] < r[1] + r[3]) {
+                    let r = [
+                        p[0] - tw * 0.5 - 4.0 * u,
+                        p[1] + 5.0 * u,
+                        tw + 8.0 * u,
+                        line,
+                    ];
+                    if placed[..n].iter().any(|q| {
+                        r[0] < q[0] + q[2]
+                            && q[0] < r[0] + r[2]
+                            && r[1] < q[1] + q[3]
+                            && q[1] < r[1] + r[3]
+                    }) {
                         continue;
                     }
                     if n == placed.len() {
@@ -460,25 +655,50 @@ impl WorldMap {
                     which[n] = i as u16;
                     n += 1;
                     let d = (3.0 * u).round();
-                    o.rect(p[0] - d - u, p[1] - d - u, 2.0 * (d + u), 2.0 * (d + u), [0, 0, 0, 255]);
+                    o.rect(
+                        p[0] - d - u,
+                        p[1] - d - u,
+                        2.0 * (d + u),
+                        2.0 * (d + u),
+                        [0, 0, 0, 255],
+                    );
                     o.rect(p[0] - d, p[1] - d, 2.0 * d, 2.0 * d, [255, 255, 255, 255]);
                     o.rect(r[0], r[1], r[2], r[3], [20, 22, 26, 170]);
                 }
                 // The names after every box: one batch of boxes and one of text, not two for each city.
                 for (r, i) in placed[..n].iter().zip(which) {
-                    font.draw(o, r[0] + 4.0 * u, r[1], px, [255, 255, 255, 255], &cities[usize::from(i)].name);
+                    font.draw(
+                        o,
+                        r[0] + 4.0 * u,
+                        r[1],
+                        px,
+                        [255, 255, 255, 255],
+                        &cities[usize::from(i)].name,
+                    );
                 }
             }
             let hint = "World map    drag: move    wheel or PageUp / PageDown: zoom    M: close";
             let tw = font.width(px, hint);
-            o.rect(12.0 * u, 12.0 * u, tw + 16.0 * u, line + 8.0 * u, [20, 22, 26, 220]);
+            o.rect(
+                12.0 * u,
+                12.0 * u,
+                tw + 16.0 * u,
+                line + 8.0 * u,
+                [20, 22, 26, 220],
+            );
             font.draw(o, 20.0 * u, 16.0 * u, px, [236, 236, 236, 255], hint);
         }
         if let Some(img) = arrow {
             let size = 26.0 * u;
             let at = to_px(pos[0], pos[2]);
             // North is up here, so the arrow turns with the truck.
-            turned(o, img, at, [size * img.natural[0] / img.natural[1].max(1.0), size], -heading_up(forward[0], forward[1]));
+            turned(
+                o,
+                img,
+                at,
+                [size * img.natural[0] / img.natural[1].max(1.0), size],
+                -heading_up(forward[0], forward[1]),
+            );
         }
     }
 }

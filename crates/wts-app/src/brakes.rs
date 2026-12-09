@@ -25,7 +25,11 @@ pub fn retarder(up: bool) {
         return;
     }
     let now = RETARDER.load(Relaxed);
-    let next = if up { (now + 1).min(levels) } else { now.saturating_sub(1) };
+    let next = if up {
+        (now + 1).min(levels)
+    } else {
+        now.saturating_sub(1)
+    };
     RETARDER.store(next, Relaxed);
     println!("retarder: level {next} of {levels}");
 }
@@ -42,12 +46,20 @@ pub fn apply(truck: &mut wts_drive::Truck) {
     LEVELS.store(levels, Relaxed);
     engine(truck);
     truck.set_engine_brake(f32::from(u8::from(ENGINE.load(Relaxed))));
-    truck.set_retarder(if levels == 0 { 0.0 } else { f32::from(RETARDER.load(Relaxed).min(levels)) / f32::from(levels) });
+    truck.set_retarder(if levels == 0 {
+        0.0
+    } else {
+        f32::from(RETARDER.load(Relaxed).min(levels)) / f32::from(levels)
+    });
 }
 
 /// Engine brake level for the sound, 0 to 1: it only works off the throttle.
 pub fn sound(throttle: f32) -> f32 {
-    if ENGINE.load(Relaxed) && throttle <= 0.01 { 1.0 } else { 0.0 }
+    if ENGINE.load(Relaxed) && throttle <= 0.01 {
+        1.0
+    } else {
+        0.0
+    }
 }
 
 // ---- engine key (stock E) ---------------------------------------------------------
@@ -70,7 +82,10 @@ pub fn engine(truck: &mut wts_drive::Truck) {
             println!("engine: off");
         } else if !truck.cranking() {
             truck.set_engine(true);
-            println!("engine: cranking for {:.1} s", wts_drive::truck::CRANK_SECONDS);
+            println!(
+                "engine: cranking for {:.1} s",
+                wts_drive::truck::CRANK_SECONDS
+            );
         }
     }
     let running = truck.engine_running();

@@ -25,11 +25,20 @@ fn census(cache: &PathBuf) -> Result<BTreeMap<String, (usize, BTreeSet<String>, 
     let store = store::open(&store::index_path(cache))?;
     let mut dec = Decoder::new()?;
     let mut out: BTreeMap<String, (usize, BTreeSet<String>, String)> = BTreeMap::new();
-    for e in store.entries().iter().filter(|e| e.kind == KIND_MATERIAL && e.status == STATUS_OK) {
-        let Some(m) = store.blob(e, &mut dec).ok().and_then(MaterialView::new) else { continue };
-        let row = out.entry(m.effect().to_string()).or_insert_with(|| (0, BTreeSet::new(), store.path(e).to_string()));
+    for e in store
+        .entries()
+        .iter()
+        .filter(|e| e.kind == KIND_MATERIAL && e.status == STATUS_OK)
+    {
+        let Some(m) = store.blob(e, &mut dec).ok().and_then(MaterialView::new) else {
+            continue;
+        };
+        let row = out
+            .entry(m.effect().to_string())
+            .or_insert_with(|| (0, BTreeSet::new(), store.path(e).to_string()));
         row.0 += 1;
-        row.1.extend(m.textures().map(|(slot, _, _)| slot.to_string()));
+        row.1
+            .extend(m.textures().map(|(slot, _, _)| slot.to_string()));
     }
     Ok(out)
 }
@@ -38,7 +47,10 @@ fn census(cache: &PathBuf) -> Result<BTreeMap<String, (usize, BTreeSet<String>, 
 fn model_materials(cache: &PathBuf, model: &str) -> Result<()> {
     let store = store::open(&store::index_path(cache))?;
     let (mut dec, mut dec2) = (Decoder::new()?, Decoder::new()?);
-    let mesh = store.mesh(model, &mut dec).and_then(wts_cook::blob::MeshView::new).with_context(|| format!("{model}: not in the cache"))?;
+    let mesh = store
+        .mesh(model, &mut dec)
+        .and_then(wts_cook::blob::MeshView::new)
+        .with_context(|| format!("{model}: not in the cache"))?;
     for look in 0..mesh.looks().len().max(1) {
         for slot in 0..mesh.header.material_slots as usize {
             let (_, path) = mesh.material(look, slot);
@@ -47,7 +59,13 @@ fn model_materials(cache: &PathBuf, model: &str) -> Result<()> {
                 continue;
             };
             let tex: Vec<String> = m.textures().map(|(s, _, p)| format!("{s}={p}")).collect();
-            println!("look {look} slot {slot}\t{path}\t{}\t{}\tdiffuse {:?}\ttint {:?}", m.effect(), tex.join(","), m.attribute("diffuse"), m.attribute("tint"));
+            println!(
+                "look {look} slot {slot}\t{path}\t{}\t{}\tdiffuse {:?}\ttint {:?}",
+                m.effect(),
+                tex.join(","),
+                m.attribute("diffuse"),
+                m.attribute("tint")
+            );
         }
     }
     Ok(())
@@ -62,12 +80,26 @@ fn main() -> Result<()> {
     let other = PathBuf::from(take(&mut args, "--other").context("--other DIR")?);
     let (a, b) = (census(&cache)?, census(&other)?);
     let only: Vec<_> = a.iter().filter(|(k, _)| !b.contains_key(*k)).collect();
-    println!("{} effects ({} materials) in {}; {} effects in {}", a.len(), a.values().map(|r| r.0).sum::<usize>(), cache.display(), b.len(), other.display());
-    println!("{} effects ({} materials) only in the first:", only.len(), only.iter().map(|(_, r)| r.0).sum::<usize>());
+    println!(
+        "{} effects ({} materials) in {}; {} effects in {}",
+        a.len(),
+        a.values().map(|r| r.0).sum::<usize>(),
+        cache.display(),
+        b.len(),
+        other.display()
+    );
+    println!(
+        "{} effects ({} materials) only in the first:",
+        only.len(),
+        only.iter().map(|(_, r)| r.0).sum::<usize>()
+    );
     let mut rows: Vec<_> = only.into_iter().collect();
     rows.sort_by(|x, y| y.1.0.cmp(&x.1.0));
     for (effect, (n, slots, first)) in rows {
-        println!("{n}\t{effect}\t{}\t{first}", slots.iter().cloned().collect::<Vec<_>>().join(","));
+        println!(
+            "{n}\t{effect}\t{}\t{first}",
+            slots.iter().cloned().collect::<Vec<_>>().join(",")
+        );
     }
     Ok(())
 }

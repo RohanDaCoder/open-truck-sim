@@ -103,7 +103,9 @@ pub struct Defs {
 }
 
 fn number(u: &Unit, key: &str) -> f32 {
-    u.get(key).and_then(|v| v.trim().trim_matches('"').parse().ok()).unwrap_or(0.0)
+    u.get(key)
+        .and_then(|v| v.trim().trim_matches('"').parse().ok())
+        .unwrap_or(0.0)
 }
 
 fn word(v: &str) -> String {
@@ -118,7 +120,11 @@ impl TrailerDef {
             .filter(|u| u.kind == "trailer_def")
             .map(|u| TrailerDef {
                 file: file.to_string(),
-                name: u.name.strip_prefix("trailer_def.").unwrap_or(&u.name).to_string(),
+                name: u
+                    .name
+                    .strip_prefix("trailer_def.")
+                    .unwrap_or(&u.name)
+                    .to_string(),
                 body_type: u.get("body_type").map(word).unwrap_or_default(),
                 chain_type: u.get("chain_type").map(word).unwrap_or_default(),
                 volume: number(&u, "volume"),
@@ -138,7 +144,27 @@ impl Defs {
         let cargoes = definitions(vfs, "/def", "cargo")
             .into_iter()
             .filter(|(_, u)| u.kind == "cargo_data")
-            .map(|(token, u)| (token.clone(), Cargo { token, volume: number(&u, "volume"), mass: number(&u, "mass"), unit_reward_per_km: number(&u, "unit_reward_per_km"), fragility: number(&u, "fragility"), valuable: u.get("valuable").is_some_and(|v| word(v) == "true"), adr_class: number(&u, "adr_class") as u32, body_types: u.all("body_types").map(word).collect(), prob_coef: u.get("prob_coef").map_or(1.0, |_| number(&u, "prob_coef")), min_km: number(&u, "minimum_distance") as u32, max_km: number(&u, "maximum_distance") as u32, heavy: ["overweight", "oversize"].iter().any(|k| u.get(k).is_some_and(|v| word(v) == "true")) }))
+            .map(|(token, u)| {
+                (
+                    token.clone(),
+                    Cargo {
+                        token,
+                        volume: number(&u, "volume"),
+                        mass: number(&u, "mass"),
+                        unit_reward_per_km: number(&u, "unit_reward_per_km"),
+                        fragility: number(&u, "fragility"),
+                        valuable: u.get("valuable").is_some_and(|v| word(v) == "true"),
+                        adr_class: number(&u, "adr_class") as u32,
+                        body_types: u.all("body_types").map(word).collect(),
+                        prob_coef: u.get("prob_coef").map_or(1.0, |_| number(&u, "prob_coef")),
+                        min_km: number(&u, "minimum_distance") as u32,
+                        max_km: number(&u, "maximum_distance") as u32,
+                        heavy: ["overweight", "oversize"]
+                            .iter()
+                            .any(|k| u.get(k).is_some_and(|v| word(v) == "true")),
+                    },
+                )
+            })
             .collect();
 
         let mut trailers = Vec::new();
@@ -154,7 +180,14 @@ impl Defs {
             .map(|(short, u)| {
                 // `company.permanent.42p_print`: the token is the last part.
                 let token = short.rsplit('.').next().unwrap_or(&short).to_string();
-                (token.clone(), Company { token, name: u.get("name").map(word).unwrap_or_default(), ..Company::default() })
+                (
+                    token.clone(),
+                    Company {
+                        token,
+                        name: u.get("name").map(word).unwrap_or_default(),
+                        ..Company::default()
+                    },
+                )
             })
             .collect();
         for c in companies.values_mut() {
@@ -162,7 +195,10 @@ impl Defs {
                 let folder = format!("/def/company/{}/{dir}", c.token);
                 let (files, _) = vfs.list(&folder);
                 for f in files.iter().filter(|f| f.ends_with(".sii")) {
-                    for u in units(vfs, &format!("{folder}/{f}")).into_iter().filter(|u| u.kind == "cargo_def") {
+                    for u in units(vfs, &format!("{folder}/{f}"))
+                        .into_iter()
+                        .filter(|u| u.kind == "cargo_def")
+                    {
                         if let Some(cargo) = u.get("cargo").map(word) {
                             list.push(cargo.strip_prefix("cargo.").unwrap_or(&cargo).to_string());
                         }
@@ -173,14 +209,45 @@ impl Defs {
             }
         }
 
-        let mut economy = Economy { fixed_revenue: 600.0, revenue_coef_per_km: 0.9, revenue_per_km_base: 15.0, avg_speed_kph: 62.0, from_game: false };
-        if let Some(u) = units(vfs, "/def/economy_data.sii").into_iter().find(|u| u.kind == "economy_data") {
-            let n = |key: &str, default: f64| u.get(key).and_then(|v| v.trim().parse().ok()).unwrap_or(default);
-            economy = Economy { fixed_revenue: n("fixed_revenue", economy.fixed_revenue), revenue_coef_per_km: n("revenue_coef_per_km", economy.revenue_coef_per_km), revenue_per_km_base: n("revenue_per_km_base", economy.revenue_per_km_base), avg_speed_kph: n("simulation_avg_speed", economy.avg_speed_kph), from_game: true };
+        let mut economy = Economy {
+            fixed_revenue: 600.0,
+            revenue_coef_per_km: 0.9,
+            revenue_per_km_base: 15.0,
+            avg_speed_kph: 62.0,
+            from_game: false,
+        };
+        if let Some(u) = units(vfs, "/def/economy_data.sii")
+            .into_iter()
+            .find(|u| u.kind == "economy_data")
+        {
+            let n = |key: &str, default: f64| {
+                u.get(key)
+                    .and_then(|v| v.trim().parse().ok())
+                    .unwrap_or(default)
+            };
+            economy = Economy {
+                fixed_revenue: n("fixed_revenue", economy.fixed_revenue),
+                revenue_coef_per_km: n("revenue_coef_per_km", economy.revenue_coef_per_km),
+                revenue_per_km_base: n("revenue_per_km_base", economy.revenue_per_km_base),
+                avg_speed_kph: n("simulation_avg_speed", economy.avg_speed_kph),
+                from_game: true,
+            };
         }
         let assets = crate::assets::resolve_all(vfs, &trailers);
-        let stock = crate::assets::STOCK.iter().find_map(|name| trailers.iter().position(|t| t.name == *name).filter(|&i| assets[i].is_some()));
-        Defs { cargoes, trailers, assets, stock, companies, economy }
+        let stock = crate::assets::STOCK.iter().find_map(|name| {
+            trailers
+                .iter()
+                .position(|t| t.name == *name)
+                .filter(|&i| assets[i].is_some())
+        });
+        Defs {
+            cargoes,
+            trailers,
+            assets,
+            stock,
+            companies,
+            economy,
+        }
     }
 
     /// The trailer a cargo goes on: the dry van `ots play` draws when the
@@ -192,12 +259,25 @@ impl Defs {
         // engine can draw it): the dry van first, then the base game's own (not a
         // DLC brand's), then the longer ones (48 ft and up), then by name.
         let drawable = (0..self.trailers.len())
-            .filter(|&i| self.assets[i].is_some() && self.trailers[i].chain_type == "single" && fits(&self.trailers[i]))
+            .filter(|&i| {
+                self.assets[i].is_some()
+                    && self.trailers[i].chain_type == "single"
+                    && fits(&self.trailers[i])
+            })
             .min_by_key(|&i| {
                 let t = &self.trailers[i];
-                (Some(i) != self.stock,!t.name.starts_with("scs."), t.length < 14.0, i)
+                (
+                    Some(i) != self.stock,
+                    !t.name.starts_with("scs."),
+                    t.length < 14.0,
+                    i,
+                )
             });
-        drawable.or_else(|| self.trailers.iter().position(|t| t.chain_type == "single" && fits(t)))
+        drawable.or_else(|| {
+            self.trailers
+                .iter()
+                .position(|t| t.chain_type == "single" && fits(t))
+        })
     }
 
     /// True when the engine can draw trailer `i` (its files were found).
@@ -209,9 +289,17 @@ impl Defs {
     /// many whole units as the trailer's volume holds, fewer when their mass
     /// would pass what the trailer may weigh over its own mass.
     pub fn load_of(&self, cargo: &Cargo, trailer: &TrailerDef) -> (u32, f32) {
-        let by_volume = if cargo.volume > 0.0 { (trailer.volume / cargo.volume).floor() } else { 1.0 };
+        let by_volume = if cargo.volume > 0.0 {
+            (trailer.volume / cargo.volume).floor()
+        } else {
+            1.0
+        };
         let room = trailer.gross_limit - trailer.chassis_mass - trailer.body_mass;
-        let by_mass = if cargo.mass > 0.0 && room > 0.0 { (room / cargo.mass).floor() } else { by_volume };
+        let by_mass = if cargo.mass > 0.0 && room > 0.0 {
+            (room / cargo.mass).floor()
+        } else {
+            by_volume
+        };
         let n = by_volume.min(by_mass).max(1.0);
         (n as u32, n * cargo.mass)
     }
@@ -227,7 +315,12 @@ impl Defs {
         let p0 = (self.economy.fixed_revenue as f32 * f).trunc();
         // Whole km: the game keeps distances as whole km plus a remainder (`rules.md` 1.6 trip counters); truncation of the planned route is not stated for `D` itself.
         let d = km.max(0.0).trunc() as f32;
-        let p1 = (units as f32 * f * cargo.unit_reward_per_km * d * self.economy.revenue_coef_per_km as f32).trunc();
+        let p1 = (units as f32
+            * f
+            * cargo.unit_reward_per_km
+            * d
+            * self.economy.revenue_coef_per_km as f32)
+            .trunc();
         f64::from(p0) + f64::from(p1)
     }
 }
@@ -237,12 +330,38 @@ mod tests {
     use super::*;
 
     fn defs() -> Defs {
-        let economy = Economy { fixed_revenue: 600.0, revenue_coef_per_km: 0.9, revenue_per_km_base: 15.0, avg_speed_kph: 62.0, from_game: false };
-        Defs { cargoes: BTreeMap::new(), trailers: Vec::new(), assets: Vec::new(), stock: None, companies: BTreeMap::new(), economy }
+        let economy = Economy {
+            fixed_revenue: 600.0,
+            revenue_coef_per_km: 0.9,
+            revenue_per_km_base: 15.0,
+            avg_speed_kph: 62.0,
+            from_game: false,
+        };
+        Defs {
+            cargoes: BTreeMap::new(),
+            trailers: Vec::new(),
+            assets: Vec::new(),
+            stock: None,
+            companies: BTreeMap::new(),
+            economy,
+        }
     }
 
     fn cargo(unit_reward_per_km: f32) -> Cargo {
-        Cargo { token: String::new(), volume: 1.0, mass: 1.0, unit_reward_per_km, fragility: 0.0, body_types: Vec::new(), valuable: false, adr_class: 0, prob_coef: 1.0, min_km: 0, max_km: 0, heavy: false }
+        Cargo {
+            token: String::new(),
+            volume: 1.0,
+            mass: 1.0,
+            unit_reward_per_km,
+            fragility: 0.0,
+            body_types: Vec::new(),
+            valuable: false,
+            adr_class: 0,
+            prob_coef: 1.0,
+            min_km: 0,
+            max_km: 0,
+            heavy: false,
+        }
     }
 
     #[test]

@@ -12,13 +12,21 @@ use anyhow::{Context, Result, anyhow, ensure};
 use crate::vfs::Vfs;
 
 fn u32_at(b: &[u8], at: usize) -> Result<u32> {
-    Ok(u32::from_le_bytes(b.get(at..at + 4).ok_or_else(|| anyhow!("cut short at {at:#x}"))?.try_into()?))
+    Ok(u32::from_le_bytes(
+        b.get(at..at + 4)
+            .ok_or_else(|| anyhow!("cut short at {at:#x}"))?
+            .try_into()?,
+    ))
 }
 fn i32_at(b: &[u8], at: usize) -> Result<i32> {
     Ok(u32_at(b, at)? as i32)
 }
 fn u64_at(b: &[u8], at: usize) -> Result<u64> {
-    Ok(u64::from_le_bytes(b.get(at..at + 8).ok_or_else(|| anyhow!("cut short at {at:#x}"))?.try_into()?))
+    Ok(u64::from_le_bytes(
+        b.get(at..at + 8)
+            .ok_or_else(|| anyhow!("cut short at {at:#x}"))?
+            .try_into()?,
+    ))
 }
 fn f32_at(b: &[u8], at: usize) -> Result<f32> {
     Ok(f32::from_bits(u32_at(b, at)?))
@@ -41,9 +49,13 @@ pub struct Descriptor {
 impl Descriptor {
     pub fn parse(data: &[u8]) -> Result<Self> {
         ensure!(u32_at(data, 0)? == 4, "pmd version {}", u32_at(data, 0)?);
-        let h: Vec<usize> = (0..15).map(|i| u32_at(data, 4 + 4 * i).map(|v| v as usize)).collect::<Result<_>>()?;
-        let (material_count, look_count, variant_count, part_count, attrib_count, value_size) = (h[0], h[1], h[3], h[4], h[5], h[6]);
-        let (looks_at, variants_at, ranges_at, values_at, attribs_at, table_at) = (h[8], h[9], h[10], h[11], h[12], h[13]);
+        let h: Vec<usize> = (0..15)
+            .map(|i| u32_at(data, 4 + 4 * i).map(|v| v as usize))
+            .collect::<Result<_>>()?;
+        let (material_count, look_count, variant_count, part_count, attrib_count, value_size) =
+            (h[0], h[1], h[3], h[4], h[5], h[6]);
+        let (looks_at, variants_at, ranges_at, values_at, attribs_at, table_at) =
+            (h[8], h[9], h[10], h[11], h[12], h[13]);
         let mut d = Descriptor::default();
         for i in 0..look_count {
             d.looks.push(u64_at(data, looks_at + 8 * i)?);
@@ -59,16 +71,22 @@ impl Descriptor {
         }
         let mut ranges = Vec::new();
         for i in 0..part_count {
-            ranges.push((u32_at(data, ranges_at + 8 * i)? as usize, u32_at(data, ranges_at + 8 * i + 4)? as usize));
+            ranges.push((
+                u32_at(data, ranges_at + 8 * i)? as usize,
+                u32_at(data, ranges_at + 8 * i + 4)? as usize,
+            ));
         }
         for v in 0..variant_count {
             let row = ranges
                 .iter()
                 .map(|&(a, b)| {
-                    (a..b).filter_map(|k| attribs.get(k)).find(|at| at.0 == visible_token).is_none_or(|at| {
-                        let o = values_at + v * value_size + at.1;
-                        data.get(o..o + 4).is_none_or(|b| b != [0, 0, 0, 0])
-                    })
+                    (a..b)
+                        .filter_map(|k| attribs.get(k))
+                        .find(|at| at.0 == visible_token)
+                        .is_none_or(|at| {
+                            let o = values_at + v * value_size + at.1;
+                            data.get(o..o + 4).is_none_or(|b| b != [0, 0, 0, 0])
+                        })
                 })
                 .collect();
             d.visible.push(row);
@@ -77,7 +95,10 @@ impl Descriptor {
             let mut row = Vec::new();
             for mat in 0..material_count {
                 let at = u32_at(data, table_at + 4 * (look * material_count + mat))? as usize;
-                let end = data.get(at..).and_then(|s| s.iter().position(|&b| b == 0)).ok_or_else(|| anyhow!("material path not terminated"))?;
+                let end = data
+                    .get(at..)
+                    .and_then(|s| s.iter().position(|&b| b == 0))
+                    .ok_or_else(|| anyhow!("material path not terminated"))?;
                 row.push(String::from_utf8_lossy(&data[at..at + end]).into_owned());
             }
             d.materials.push(row);
@@ -157,40 +178,67 @@ fn is_collision_part(name: u64) -> bool {
 /// model has no such part. Pieces are joined; triangles index the joined positions. `keep` picks
 /// parts by index: a model with variants can carry one `coll` part per variant (a gate shut and
 /// swung either way, `tx_gate_metal_05`), and only the drawn variant's parts stand.
-pub fn collision_mesh(pmg: &[u8], keep: &dyn Fn(usize) -> bool) -> Result<(Vec<[f32; 3]>, Vec<[u32; 3]>)> {
+pub fn collision_mesh(
+    pmg: &[u8],
+    keep: &dyn Fn(usize) -> bool,
+) -> Result<(Vec<[f32; 3]>, Vec<[u32; 3]>)> {
     collision_mesh_materials(pmg, keep).map(|(p, t, _)| (p, t))
 }
 
 /// [`collision_mesh`] with each triangle's material: its piece's index into the `.pmd` material list, which
 /// gives the piece's substance (spec item-collision-and-curves section 10).
 #[allow(clippy::type_complexity)]
-pub fn collision_mesh_materials(pmg: &[u8], keep: &dyn Fn(usize) -> bool) -> Result<(Vec<[f32; 3]>, Vec<[u32; 3]>, Vec<u32>)> {
+pub fn collision_mesh_materials(
+    pmg: &[u8],
+    keep: &dyn Fn(usize) -> bool,
+) -> Result<(Vec<[f32; 3]>, Vec<[u32; 3]>, Vec<u32>)> {
     ensure!(u32_at(pmg, 0)? == PMG_MAGIC, "not a 0x15 pmg");
     let (piece_count, part_count) = (u32_at(pmg, 4)? as usize, u32_at(pmg, 8)? as usize);
     let (part_off, piece_off) = (u32_at(pmg, 0x4c)? as usize, u32_at(pmg, 0x54)? as usize);
     let (mut points, mut tris, mut mats) = (Vec::new(), Vec::new(), Vec::new());
     for i in 0..part_count {
         let p = part_off + i * PMG_PART;
-        if !keep(i) || !crate::token_text(u64_at(pmg, p)?).starts_with("coll") && !crate::token_text(u64_at(pmg, p)?).starts_with("_col") {
+        if !keep(i)
+            || !crate::token_text(u64_at(pmg, p)?).starts_with("coll")
+                && !crate::token_text(u64_at(pmg, p)?).starts_with("_col")
+        {
             continue;
         }
         let (n, first) = (u32_at(pmg, p + 8)? as usize, u32_at(pmg, p + 12)? as usize);
         for k in first..(first + n).min(piece_count) {
             let q = piece_off + k * PMG_PIECE;
-            let (index_count, vertex_count) = (u32_at(pmg, q)? as usize, u32_at(pmg, q + 4)? as usize);
-            let (stride, sp, index_at) = (u32_at(pmg, q + 0x3c)? as usize, i32_at(pmg, q + 0x40)?, u32_at(pmg, q + 0x60)? as usize);
+            let (index_count, vertex_count) =
+                (u32_at(pmg, q)? as usize, u32_at(pmg, q + 4)? as usize);
+            let (stride, sp, index_at) = (
+                u32_at(pmg, q + 0x3c)? as usize,
+                i32_at(pmg, q + 0x40)?,
+                u32_at(pmg, q + 0x60)? as usize,
+            );
             if sp < 0 || vertex_count == 0 {
                 continue;
             }
-            ensure!(stride > 0 || vertex_count == 1, "piece {k} has {vertex_count} vertices and stride 0");
+            ensure!(
+                stride > 0 || vertex_count == 1,
+                "piece {k} has {vertex_count} vertices and stride 0"
+            );
             let base = points.len() as u32;
             for v in 0..vertex_count {
                 points.push(f32x3(pmg, sp as usize + v * stride)?);
             }
-            ensure!(index_at + 2 * index_count <= pmg.len(), "piece {k} indices out of range");
-            let ix: Vec<u32> = pmg[index_at..index_at + 2 * index_count].chunks_exact(2).map(|b| u32::from(u16::from_le_bytes([b[0], b[1]]))).collect();
+            ensure!(
+                index_at + 2 * index_count <= pmg.len(),
+                "piece {k} indices out of range"
+            );
+            let ix: Vec<u32> = pmg[index_at..index_at + 2 * index_count]
+                .chunks_exact(2)
+                .map(|b| u32::from(u16::from_le_bytes([b[0], b[1]])))
+                .collect();
             let before = tris.len();
-            tris.extend(ix.chunks_exact(3).filter(|t| t.iter().all(|&i| (i as usize) < vertex_count)).map(|t| [t[0] + base, t[1] + base, t[2] + base]));
+            tris.extend(
+                ix.chunks_exact(3)
+                    .filter(|t| t.iter().all(|&i| (i as usize) < vertex_count))
+                    .map(|t| [t[0] + base, t[1] + base, t[2] + base]),
+            );
             mats.resize(tris.len() - before + mats.len(), u32_at(pmg, q + 16)?);
         }
     }
@@ -206,13 +254,22 @@ const PMG_BONE: usize = 200;
 pub fn skeleton(pmg: &[u8]) -> Result<Vec<Bone>> {
     ensure!(u32_at(pmg, 0)? == PMG_MAGIC, "not a 0x15 pmg");
     let (count, off) = (u32_at(pmg, 0x0c)? as usize, u32_at(pmg, 0x48)? as usize);
-    ensure!(count <= pmg.len() / PMG_BONE, "bone count {count} does not fit the file");
+    ensure!(
+        count <= pmg.len() / PMG_BONE,
+        "bone count {count} does not fit the file"
+    );
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let o = off + i * PMG_BONE;
-        let fs = |at: usize, n: usize| (0..n).map(|k| f32_at(pmg, o + at + 4 * k)).collect::<Result<Vec<f32>>>();
+        let fs = |at: usize, n: usize| {
+            (0..n)
+                .map(|k| f32_at(pmg, o + at + 4 * k))
+                .collect::<Result<Vec<f32>>>()
+        };
         let r = fs(152, 4)?;
-        let parent = *pmg.get(o + 196).ok_or_else(|| anyhow!("bone {i} cut short"))? as usize;
+        let parent = *pmg
+            .get(o + 196)
+            .ok_or_else(|| anyhow!("bone {i} cut short"))? as usize;
         out.push(Bone {
             name: crate::token_text(u64_at(pmg, o)?),
             matrix: fs(8, 16)?.try_into().unwrap(),
@@ -231,14 +288,21 @@ impl Model {
     /// Parses a `.pmg` (version 0x15) with its descriptor.
     pub fn parse(path: &str, pmd: &[u8], pmg: &[u8]) -> Result<Self> {
         let desc = Descriptor::parse(pmd).with_context(|| format!("{path} (pmd)"))?;
-        ensure!(u32_at(pmg, 0)? == PMG_MAGIC, "{path}: not a 0x15 pmg ({:#x})", u32_at(pmg, 0)?);
+        ensure!(
+            u32_at(pmg, 0)? == PMG_MAGIC,
+            "{path}: not a 0x15 pmg ({:#x})",
+            u32_at(pmg, 0)?
+        );
         let piece_count = u32_at(pmg, 4)? as usize;
         let part_count = u32_at(pmg, 8)? as usize;
         let part_off = u32_at(pmg, 0x4c)? as usize;
         let piece_off = u32_at(pmg, 0x54)? as usize;
         let index_off = u32_at(pmg, 0x68)? as usize;
         let index_size = u32_at(pmg, 0x6c)? as usize;
-        ensure!(index_off + index_size <= pmg.len(), "{path}: index pool out of range");
+        ensure!(
+            index_off + index_size <= pmg.len(),
+            "{path}: index pool out of range"
+        );
         let mut m = Model {
             path: path.to_string(),
             desc,
@@ -247,7 +311,10 @@ impl Model {
             bones: skeleton(pmg)?,
             ..Default::default()
         };
-        ensure!(piece_count <= pmg.len() / PMG_PIECE, "{path}: piece count {piece_count} does not fit the file");
+        ensure!(
+            piece_count <= pmg.len() / PMG_PIECE,
+            "{path}: piece count {piece_count} does not fit the file"
+        );
         let mut piece_part = vec![0usize; piece_count];
         for i in 0..part_count {
             let p = part_off + i * PMG_PART;
@@ -266,39 +333,65 @@ impl Model {
             let uv_count = u32_at(pmg, p + 12)?;
             let material = u32_at(pmg, p + 16)? as usize;
             let stride = u32_at(pmg, p + 0x3c)? as usize;
-            let streams: Vec<i32> = (0..8).map(|s| i32_at(pmg, p + 0x40 + 4 * s)).collect::<Result<_>>()?;
+            let streams: Vec<i32> = (0..8)
+                .map(|s| i32_at(pmg, p + 0x40 + 4 * s))
+                .collect::<Result<_>>()?;
             let index_at = u32_at(pmg, p + 0x60)? as usize;
             // Collision pieces have no uv stream: nothing to draw. Road
             // templates keep collision in a `coll` part that still has uvs.
             if streams[0] < 0 || streams[1] < 0 || streams[2] < 0 || uv_count == 0 {
                 continue;
             }
-            if m.part_names.get(part).is_some_and(|&n| is_collision_part(n)) {
+            if m.part_names
+                .get(part)
+                .is_some_and(|&n| is_collision_part(n))
+            {
                 continue;
             }
-            let (sp, sn, su) = (streams[0] as usize, streams[1] as usize, streams[2] as usize);
+            let (sp, sn, su) = (
+                streams[0] as usize,
+                streams[1] as usize,
+                streams[2] as usize,
+            );
             let end = sp.max(sn).max(su) + vertex_count.saturating_sub(1) * stride + 12;
             ensure!(end <= pmg.len(), "{path}: piece {i} vertices out of range");
             // A zero stride passes the range check for any count: billions of copies of one vertex.
-            ensure!(stride > 0 || vertex_count <= 1, "{path}: piece {i} has {vertex_count} vertices and stride 0");
-            let mut piece = Piece { part, material, uv_mask: u32_at(pmg, p + 8)?, ..Default::default() };
+            ensure!(
+                stride > 0 || vertex_count <= 1,
+                "{path}: piece {i} has {vertex_count} vertices and stride 0"
+            );
+            let mut piece = Piece {
+                part,
+                material,
+                uv_mask: u32_at(pmg, p + 8)?,
+                ..Default::default()
+            };
             for v in 0..vertex_count {
                 piece.positions.push(f32x3(pmg, sp + v * stride)?);
                 piece.normals.push(f32x3(pmg, sn + v * stride)?);
-                piece.uvs.push([f32_at(pmg, su + v * stride)?, f32_at(pmg, su + v * stride + 4)?]);
+                piece.uvs.push([
+                    f32_at(pmg, su + v * stride)?,
+                    f32_at(pmg, su + v * stride + 4)?,
+                ]);
                 // UV sets follow each other in the texcoord stream, 8 bytes each. The
                 // colour stream (stream 3) is four bytes, red first (ConverterPIX
                 // `pmg_0x15.h`: `m_vert_color_offset`, `m_texcoord_width`).
                 let at = su + v * stride;
                 if uv_count >= 2 && at + 16 <= pmg.len() {
-                    piece.uv1.push([f32_at(pmg, at + 8)?, f32_at(pmg, at + 12)?]);
+                    piece
+                        .uv1
+                        .push([f32_at(pmg, at + 8)?, f32_at(pmg, at + 12)?]);
                 }
                 if uv_count >= 3 && at + 24 <= pmg.len() {
-                    piece.uv2.push([f32_at(pmg, at + 16)?, f32_at(pmg, at + 20)?]);
+                    piece
+                        .uv2
+                        .push([f32_at(pmg, at + 16)?, f32_at(pmg, at + 20)?]);
                 }
                 let n = (piece.uv_mask >> 24 & 0xF) as usize;
                 if n >= 2 && n < uv_count as usize && at + 8 * n + 8 <= pmg.len() {
-                    piece.uv_nmap.push([f32_at(pmg, at + 8 * n)?, f32_at(pmg, at + 8 * n + 4)?]);
+                    piece
+                        .uv_nmap
+                        .push([f32_at(pmg, at + 8 * n)?, f32_at(pmg, at + 8 * n + 4)?]);
                 }
                 if streams[3] >= 0 {
                     let c = streams[3] as usize + v * stride;
@@ -309,14 +402,20 @@ impl Model {
                 // Skin streams 6 and 7: four bone indexes and four weights, one byte each, low byte
                 // first (ConverterPIX `model.cpp`, `loadModel0x15`).
                 if streams[6] >= 0 && streams[7] >= 0 {
-                    let (bi, bw) = (streams[6] as usize + v * stride, streams[7] as usize + v * stride);
+                    let (bi, bw) = (
+                        streams[6] as usize + v * stride,
+                        streams[7] as usize + v * stride,
+                    );
                     if let (Some(i), Some(w)) = (pmg.get(bi..bi + 4), pmg.get(bw..bw + 4)) {
                         piece.bone_index.push([i[0], i[1], i[2], i[3]]);
                         piece.bone_weight.push([w[0], w[1], w[2], w[3]]);
                     }
                 }
             }
-            ensure!(index_at + 2 * index_count <= pmg.len(), "{path}: piece {i} indices out of range");
+            ensure!(
+                index_at + 2 * index_count <= pmg.len(),
+                "{path}: piece {i} indices out of range"
+            );
             piece.indices = pmg[index_at..index_at + 2 * index_count]
                 .chunks_exact(2)
                 .map(|b| u32::from(u16::from_le_bytes([b[0], b[1]])))
@@ -339,7 +438,11 @@ impl Model {
     pub fn load(vfs: &Vfs, pmd: &str) -> Result<Self> {
         let stem = pmd.trim_end_matches(".pmd");
         let pmg = format!("{stem}.pmg");
-        Self::parse(pmd, &vfs.read(pmd)?, &vfs.read(&pmg).with_context(|| pmg.clone())?)
+        Self::parse(
+            pmd,
+            &vfs.read(pmd)?,
+            &vfs.read(&pmg).with_context(|| pmg.clone())?,
+        )
     }
 
     pub fn look_index(&self, look: u64) -> usize {
@@ -347,12 +450,21 @@ impl Model {
     }
 
     pub fn variant_index(&self, variant: u64) -> usize {
-        self.desc.variants.iter().position(|&v| v == variant).unwrap_or(0)
+        self.desc
+            .variants
+            .iter()
+            .position(|&v| v == variant)
+            .unwrap_or(0)
     }
 
     /// Whether `part` shows in `variant`.
     pub fn shows(&self, variant: usize, part: usize) -> bool {
-        self.desc.visible.get(variant).and_then(|v| v.get(part)).copied().unwrap_or(true)
+        self.desc
+            .visible
+            .get(variant)
+            .and_then(|v| v.get(part))
+            .copied()
+            .unwrap_or(true)
     }
 }
 

@@ -2,8 +2,8 @@
 //! that decides which screen a loaded profile goes to. Numbers come from the player's install
 //! (`/def/initial_save/normal/game.sii`), never from here.
 
-use crate::access::{self, Access};
 use crate::Economy;
+use crate::access::{self, Access};
 use crate::bank::Bank;
 use crate::pay::Skills;
 
@@ -23,7 +23,11 @@ pub fn text_field(text: &str, field: &str) -> Option<i64> {
 
 /// A new career before anything is bought: the initial save's money, no XP, no loans, the starter lock list.
 pub fn new_career(initial_money: i64) -> (Economy, Access) {
-    let econ = Economy { bank: Bank::new(initial_money), xp: 0, skills: Skills::default() };
+    let econ = Economy {
+        bank: Bank::new(initial_money),
+        xp: 0,
+        skills: Skills::default(),
+    };
     (econ, Access::new_profile())
 }
 
@@ -54,7 +58,10 @@ pub fn start_router(p: &Profile) -> Start {
         Start::SelectHq
     } else if p.brand.is_empty() {
         Start::TruckPreference
-    } else if p.flags & access::FLAG_FIRST_JOB_PAST != 0 && p.flags & FLAG_BRANDING_DONE == 0 && (p.company_name.is_empty() || p.company_logo.is_empty()) {
+    } else if p.flags & access::FLAG_FIRST_JOB_PAST != 0
+        && p.flags & FLAG_BRANDING_DONE == 0
+        && (p.company_name.is_empty() || p.company_logo.is_empty())
+    {
         Start::CompanyBranding
     } else {
         Start::Enter
@@ -67,7 +74,11 @@ mod tests {
 
     #[test]
     fn a_new_career_starts_with_the_initial_save_money_and_the_starter_locks() {
-        let money = text_field("SiiNunit\n{\nbank : _nameless.1 {\n money_account: 1500\n}\n}", "money_account").unwrap();
+        let money = text_field(
+            "SiiNunit\n{\nbank : _nameless.1 {\n money_account: 1500\n}\n}",
+            "money_account",
+        )
+        .unwrap();
         let (e, a) = new_career(money);
         assert_eq!((e.bank.balance, e.xp), (1500, 0));
         assert_eq!(a.saved().len(), 38);

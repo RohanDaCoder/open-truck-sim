@@ -66,9 +66,22 @@ fn digest(p: &SectorPackage, store: &Store, dec: &mut Decoder, totals: &Mutex<To
             if let Some(t) = totals.lock().unwrap().model_tris.get(path) {
                 return t.clone();
             }
-            let t: Vec<u64> = store.mesh(path, dec).and_then(MeshView::new).map(|v| v.submeshes().iter().map(|s| u64::from(s.lods[0].index_count / 3)).collect()).unwrap_or_default();
+            let t: Vec<u64> = store
+                .mesh(path, dec)
+                .and_then(MeshView::new)
+                .map(|v| {
+                    v.submeshes()
+                        .iter()
+                        .map(|s| u64::from(s.lods[0].index_count / 3))
+                        .collect()
+                })
+                .unwrap_or_default();
             let t = Arc::new(t);
-            totals.lock().unwrap().model_tris.insert(path.clone(), t.clone());
+            totals
+                .lock()
+                .unwrap()
+                .model_tris
+                .insert(path.clone(), t.clone());
             t
         })
         .collect();
@@ -76,14 +89,21 @@ fn digest(p: &SectorPackage, store: &Store, dec: &mut Decoder, totals: &Mutex<To
     let mut m = CookedMesh::default();
     for (g, out) in gen_tris.iter_mut().enumerate() {
         p.decode_mesh(g, &mut m);
-        *out = m.submeshes.iter().map(|s| u64::from(s.lods[0].index_count / 3)).collect();
+        *out = m
+            .submeshes
+            .iter()
+            .map(|s| u64::from(s.lods[0].index_count / 3))
+            .collect();
     }
     let mut local: HashMap<u32, Row> = HashMap::new();
     for d in &p.draws {
         let r = local.entry(d.material).or_default();
         r.draws += 1;
         if (d.mesh as usize) < nm {
-            r.tris += model_tris[d.mesh as usize].get(d.submesh as usize).copied().unwrap_or(0);
+            r.tris += model_tris[d.mesh as usize]
+                .get(d.submesh as usize)
+                .copied()
+                .unwrap_or(0);
             r.kind[0] += 1;
             if r.first.is_empty() {
                 r.first = p.models[d.mesh as usize].clone();
@@ -126,16 +146,28 @@ fn main() -> Result<()> {
     });
     let t0 = Instant::now();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let game = take(&mut args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
-    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook".into()));
+    let game = take(&mut args, "--game")
+        .or_else(|| std::env::var("WTS_GAME").ok())
+        .unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let cook =
+        PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook".into()));
     let cache = PathBuf::from(take(&mut args, "--cache").context("--cache DIR is required")?);
     let out_path = take(&mut args, "--out").context("--out FILE is required")?;
     let whole_name = args.iter().any(|a| a == "--whole-name");
-    let ro: Vec<PathBuf> = take(&mut args, "--ro").map(|s| s.split(',').map(PathBuf::from).collect()).unwrap_or_default();
-    let route_path = take(&mut args, "--route").unwrap_or_else(|| "bench/route-ats-gate.json".into());
-    let route: serde_json::Value = serde_json::from_slice(&std::fs::read(&route_path).with_context(|| route_path.clone())?)?;
+    let ro: Vec<PathBuf> = take(&mut args, "--ro")
+        .map(|s| s.split(',').map(PathBuf::from).collect())
+        .unwrap_or_default();
+    let route_path =
+        take(&mut args, "--route").unwrap_or_else(|| "bench/route-ats-gate.json".into());
+    let route: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&route_path).with_context(|| route_path.clone())?)?;
     let map = route["map"].as_str().unwrap_or("usa").to_string();
-    let pts: Vec<[f64; 3]> = route["points"].as_array().context("points")?.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?, p[2].as_f64()?])).collect();
+    let pts: Vec<[f64; 3]> = route["points"]
+        .as_array()
+        .context("points")?
+        .iter()
+        .filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?, p[2].as_f64()?]))
+        .collect();
 
     wts_trace::init("main");
     let vfs = Arc::new(Vfs::open(game.as_ref()).with_context(|| game.clone())?);
@@ -144,7 +176,13 @@ fn main() -> Result<()> {
     let builder = SectorBuilder::new(vfs, defs, &cook.join("index.wtsi"), &jobs, &map, &cache)?;
     let store = Arc::new(wts_cook::open(&cook.join("index.wtsi"))?);
 
-    let mut ids: Vec<SectorId> = builder.sectors().filter(|&id| pts.iter().any(|p| sector_distance(id, p[0], p[2]) <= LOAD_RADIUS)).collect();
+    let mut ids: Vec<SectorId> = builder
+        .sectors()
+        .filter(|&id| {
+            pts.iter()
+                .any(|p| sector_distance(id, p[0], p[2]) <= LOAD_RADIUS)
+        })
+        .collect();
     ids.sort_by_key(|i| (i.x, i.z));
     let totals = Mutex::new(Totals::default());
     let next = AtomicUsize::new(0);
@@ -158,8 +196,14 @@ fn main() -> Result<()> {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(&id) = ids.get(i) else { break };
                     let key = builder.key(id);
-                    let name = builder.cache_path(id).file_name().map(PathBuf::from).unwrap_or_default();
-                    let from_ro = ro.iter().find_map(|d| builder.decode(&std::fs::read(d.join(&name)).ok()?, key, Instant::now()));
+                    let name = builder
+                        .cache_path(id)
+                        .file_name()
+                        .map(PathBuf::from)
+                        .unwrap_or_default();
+                    let from_ro = ro.iter().find_map(|d| {
+                        builder.decode(&std::fs::read(d.join(&name)).ok()?, key, Instant::now())
+                    });
                     if from_ro.is_none() {
                         built.fetch_add(1, Ordering::Relaxed);
                     }
@@ -187,17 +231,45 @@ fn main() -> Result<()> {
     for (name, row) in totals.rows {
         let (path, tint) = wts_world::terrain::split_tint(&name);
         tinted += u64::from(tint.is_some());
-        let path_in = store.material(path, &mut dec).and_then(MaterialView::new).is_some();
+        let path_in = store
+            .material(path, &mut dec)
+            .and_then(MaterialView::new)
+            .is_some();
         paths.insert(path.to_string(), path_in);
-        let found = if whole_name { store.material(&name, &mut dec).and_then(MaterialView::new).is_some() } else { path_in };
+        let found = if whole_name {
+            store
+                .material(&name, &mut dec)
+                .and_then(MaterialView::new)
+                .is_some()
+        } else {
+            path_in
+        };
         rows.push((name, found, row));
     }
     rows.sort_by(|a, b| b.2.draws.cmp(&a.2.draws).then_with(|| a.0.cmp(&b.0)));
-    let mut f = std::io::BufWriter::new(std::fs::File::create(&out_path).with_context(|| out_path.clone())?);
-    writeln!(f, "in_store\tdraws\ttris\tmodel\tcurve\troad\tground\tfirst\tname")?;
-    let (mut n_missing, mut d_all, mut d_miss, mut t_all, mut t_miss) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let mut f = std::io::BufWriter::new(
+        std::fs::File::create(&out_path).with_context(|| out_path.clone())?,
+    );
+    writeln!(
+        f,
+        "in_store\tdraws\ttris\tmodel\tcurve\troad\tground\tfirst\tname"
+    )?;
+    let (mut n_missing, mut d_all, mut d_miss, mut t_all, mut t_miss) =
+        (0u64, 0u64, 0u64, 0u64, 0u64);
     for (name, in_store, r) in &rows {
-        writeln!(f, "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t[{}]", u8::from(*in_store), r.draws, r.tris, r.kind[0], r.kind[1], r.kind[2], r.kind[3], r.first, name)?;
+        writeln!(
+            f,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t[{}]",
+            u8::from(*in_store),
+            r.draws,
+            r.tris,
+            r.kind[0],
+            r.kind[1],
+            r.kind[2],
+            r.kind[3],
+            r.first,
+            name
+        )?;
         d_all += r.draws;
         t_all += r.tris;
         if !in_store {
@@ -207,11 +279,41 @@ fn main() -> Result<()> {
         }
     }
     f.flush()?;
-    let pct = |a: u64, b: u64| if b > 0 { 100.0 * a as f64 / b as f64 } else { 0.0 };
-    println!("{} of {} sectors read ({} built here) in {:.0} s", read.load(Ordering::Relaxed), ids.len(), built.load(Ordering::Relaxed), t0.elapsed().as_secs_f32());
-    println!("materials: {}; not in the store: {n_missing}{}", rows.len(), if whole_name { " (whole name looked up)" } else { "" });
-    println!("names with a colour suffix: {tinted}; distinct .mat paths: {}; paths not in the store: {}", paths.len(), paths.values().filter(|&&v| !v).count());
-    println!("draws: {d_all}; with a material not in the store: {d_miss} ({:.2} %)", pct(d_miss, d_all));
-    println!("triangles (level 0): {t_all}; with a material not in the store: {t_miss} ({:.2} %)", pct(t_miss, t_all));
+    let pct = |a: u64, b: u64| {
+        if b > 0 {
+            100.0 * a as f64 / b as f64
+        } else {
+            0.0
+        }
+    };
+    println!(
+        "{} of {} sectors read ({} built here) in {:.0} s",
+        read.load(Ordering::Relaxed),
+        ids.len(),
+        built.load(Ordering::Relaxed),
+        t0.elapsed().as_secs_f32()
+    );
+    println!(
+        "materials: {}; not in the store: {n_missing}{}",
+        rows.len(),
+        if whole_name {
+            " (whole name looked up)"
+        } else {
+            ""
+        }
+    );
+    println!(
+        "names with a colour suffix: {tinted}; distinct .mat paths: {}; paths not in the store: {}",
+        paths.len(),
+        paths.values().filter(|&&v| !v).count()
+    );
+    println!(
+        "draws: {d_all}; with a material not in the store: {d_miss} ({:.2} %)",
+        pct(d_miss, d_all)
+    );
+    println!(
+        "triangles (level 0): {t_all}; with a material not in the store: {t_miss} ({:.2} %)",
+        pct(t_miss, t_all)
+    );
     Ok(())
 }

@@ -154,7 +154,10 @@ impl SectorPackage {
     /// it copies the pieces (once each) and walks the 12-byte copy records.
     pub fn gpu_bent(&self) -> GpuBent {
         wts_trace::span!("gpu bent");
-        let mut out = GpuBent { on_gpu: vec![false; self.meshes.len()], ..Default::default() };
+        let mut out = GpuBent {
+            on_gpu: vec![false; self.meshes.len()],
+            ..Default::default()
+        };
         if self.pieces.is_empty() {
             return out;
         }
@@ -164,7 +167,8 @@ impl SectorPackage {
         // A recipe is drawn on the GPU when its numbers fit a copy-list entry.
         for (i, m) in self.meshes.iter().enumerate() {
             if let StoredMesh::Bent(b) = m {
-                out.on_gpu[i] = b.params.len() <= MAX_CURVES && b.params.iter().all(|p| p.copies <= MAX_COPIES);
+                out.on_gpu[i] =
+                    b.params.len() <= MAX_CURVES && b.params.iter().all(|p| p.copies <= MAX_COPIES);
             }
         }
         // Package mesh -> number in `out.meshes`.
@@ -174,8 +178,12 @@ impl SectorPackage {
         // Pieces of the group being walked: piece, copies, next list entry.
         let mut used: Vec<(u32, u32, u32)> = Vec::new();
         for (di, d) in self.draws.iter().enumerate() {
-            let Some(mi) = d.mesh.checked_sub(first_generated).map(|m| m as usize) else { continue };
-            let Some(StoredMesh::Bent(b)) = self.meshes.get(mi) else { continue };
+            let Some(mi) = d.mesh.checked_sub(first_generated).map(|m| m as usize) else {
+                continue;
+            };
+            let Some(StoredMesh::Bent(b)) = self.meshes.get(mi) else {
+                continue;
+            };
             if !out.on_gpu[mi] {
                 continue;
             }
@@ -183,7 +191,11 @@ impl SectorPackage {
                 mesh_of[mi] = out.meshes.len() as u32;
                 let center = grid(DVec3::from(b.anchor) - origin);
                 let world = origin + center.as_dvec3();
-                out.meshes.push(GpuBentMesh { center: center.to_array(), first_curve: out.curves.len() as u32, curve_count: b.params.len() as u32 });
+                out.meshes.push(GpuBentMesh {
+                    center: center.to_array(),
+                    first_curve: out.curves.len() as u32,
+                    curve_count: b.params.len() as u32,
+                });
                 reach_first.push(reach.len());
                 for p in &b.params {
                     let (c, r) = curve(p, world);
@@ -195,7 +207,10 @@ impl SectorPackage {
             let mesh = mesh_of[mi];
             let m = out.meshes[mesh as usize];
             let reach = &reach[reach_first[mesh as usize]..][..b.params.len()];
-            let first: usize = b.submeshes[..d.submesh as usize].iter().map(|n| *n as usize).sum();
+            let first: usize = b.submeshes[..d.submesh as usize]
+                .iter()
+                .map(|n| *n as usize)
+                .sum();
             let segs = &b.segments[first..first + b.submeshes[d.submesh as usize] as usize];
             if segs.is_empty() {
                 continue;
@@ -217,28 +232,56 @@ impl SectorPackage {
                 .iter()
                 .map(|s| {
                     let r = reach[s.params as usize];
-                    r.mid.distance(mid) + r.reach + cross(&b.params[s.params as usize], &info[s.piece as usize])
+                    r.mid.distance(mid)
+                        + r.reach
+                        + cross(&b.params[s.params as usize], &info[s.piece as usize])
                 })
                 .fold(0.0f32, f32::max);
             // The sphere the CPU path measures from the bent vertices, when the package
             // carries it: the same LOD steps and size cut at the same distances. Without
             // it, the hull's sphere (larger: finer LODs further out than the CPU path).
             let (center, radius) = match b.bounds.get(d.submesh as usize) {
-                Some(s) => ((DVec3::from(b.anchor) - origin).as_vec3() + Vec3::new(s[0], s[1], s[2]), s[3]),
+                Some(s) => (
+                    (DVec3::from(b.anchor) - origin).as_vec3() + Vec3::new(s[0], s[1], s[2]),
+                    s[3],
+                ),
                 None => (Vec3::from(m.center) + mid, radius + 0.01),
             };
             let group = out.groups.len() as u32;
-            out.groups.push(GpuBentGroup { mesh, material: d.material, center: center.to_array(), radius, draw: di as u32 });
+            out.groups.push(GpuBentGroup {
+                mesh,
+                material: d.material,
+                center: center.to_array(),
+                radius,
+                draw: di as u32,
+            });
             // LOD steps of the whole submesh, the rule of `BentMesh::expand`:
             // a LOD is kept while it is at least a fifth smaller than the one before.
-            let size = |l: usize| -> u64 { used.iter().map(|u| (&info[u.0 as usize], u.1)).map(|(p, n)| u64::from(p.lods[l.min(p.lod_count as usize - 1)].index_count) * u64::from(n)).sum() };
+            let size = |l: usize| -> u64 {
+                used.iter()
+                    .map(|u| (&info[u.0 as usize], u.1))
+                    .map(|(p, n)| {
+                        u64::from(p.lods[l.min(p.lod_count as usize - 1)].index_count)
+                            * u64::from(n)
+                    })
+                    .sum()
+            };
             let mut lod_count = 1;
-            while lod_count < MAX_LODS && used.iter().any(|u| info[u.0 as usize].lod_count as usize > lod_count) && size(lod_count) * 5 <= size(lod_count - 1) * 4 {
+            while lod_count < MAX_LODS
+                && used
+                    .iter()
+                    .any(|u| info[u.0 as usize].lod_count as usize > lod_count)
+                && size(lod_count) * 5 <= size(lod_count - 1) * 4
+            {
                 lod_count += 1;
             }
             let mut errors = [0.0f32; MAX_LODS];
             for (l, e) in errors.iter_mut().enumerate().take(lod_count) {
-                *e = used.iter().map(|u| &info[u.0 as usize]).map(|p| p.lods[l.min(p.lod_count as usize - 1)].error).fold(0.0, f32::max);
+                *e = used
+                    .iter()
+                    .map(|u| &info[u.0 as usize])
+                    .map(|p| p.lods[l.min(p.lod_count as usize - 1)].error)
+                    .fold(0.0, f32::max);
             }
             // One draw and one copy list per piece.
             let first_draw = out.draws.len();
@@ -246,23 +289,45 @@ impl SectorPackage {
                 let p = &info[u.0 as usize];
                 let mut lods = [Lod::default(); MAX_LODS];
                 for (l, lod) in lods.iter_mut().enumerate().take(lod_count) {
-                    *lod = Lod { error: errors[l], ..p.lods[l.min(p.lod_count as usize - 1)] };
+                    *lod = Lod {
+                        error: errors[l],
+                        ..p.lods[l.min(p.lod_count as usize - 1)]
+                    };
                 }
                 u.2 = out.pieces.meshlet_vertices.len() as u32;
-                out.draws.push(GpuBentDraw { group, piece: p.submesh, first_copy: u.2, copies: u.1, batch: p.batch, lod_count: lod_count as u32, lods });
-                out.pieces.meshlet_vertices.resize(out.pieces.meshlet_vertices.len() + u.1 as usize, 0);
+                out.draws.push(GpuBentDraw {
+                    group,
+                    piece: p.submesh,
+                    first_copy: u.2,
+                    copies: u.1,
+                    batch: p.batch,
+                    lod_count: lod_count as u32,
+                    lods,
+                });
+                out.pieces
+                    .meshlet_vertices
+                    .resize(out.pieces.meshlet_vertices.len() + u.1 as usize, 0);
                 out.copies += u64::from(u.1);
             }
             for s in segs {
-                let u = used.iter_mut().find(|u| u.0 == s.piece).expect("counted above");
+                let u = used
+                    .iter_mut()
+                    .find(|u| u.0 == s.piece)
+                    .expect("counted above");
                 out.pieces.meshlet_vertices[u.2 as usize] = s.k | s.params << 12;
                 u.2 += 1;
             }
-            debug_assert!(out.draws[first_draw..].iter().zip(used.iter()).all(|(d, u)| d.first_copy + d.copies == u.2));
+            debug_assert!(
+                out.draws[first_draw..]
+                    .iter()
+                    .zip(used.iter())
+                    .all(|(d, u)| d.first_copy + d.copies == u.2)
+            );
             // Sorted (curve, then copy): the task stage bounds a run of entries by its first and last.
             for i in first_draw..out.draws.len() {
                 let d = out.draws[i];
-                out.pieces.meshlet_vertices[d.first_copy as usize..][..d.copies as usize].sort_unstable();
+                out.pieces.meshlet_vertices[d.first_copy as usize..][..d.copies as usize]
+                    .sort_unstable();
             }
         }
         out
@@ -272,18 +337,26 @@ impl SectorPackage {
 /// The farthest a vertex of the piece can sit from the curve.
 fn cross(p: &BendParams, piece: &PieceInfo) -> f32 {
     if p.kind == KIND_CURVE {
-        let x = piece.x[0].abs().max(piece.x[1].abs()) * p.scale.abs() + p.start_off[0].abs().max(p.end_off[0].abs());
+        let x = piece.x[0].abs().max(piece.x[1].abs()) * p.scale.abs()
+            + p.start_off[0].abs().max(p.end_off[0].abs());
         let y = piece.y_abs * p.scale.abs() + p.start_off[1].abs().max(p.end_off[1].abs());
         x.hypot(y)
     } else {
-        let x = (piece.x[0] + p.offset).abs().max((piece.x[1] + p.offset).abs());
+        let x = (piece.x[0] + p.offset)
+            .abs()
+            .max((piece.x[1] + p.offset).abs());
         x.hypot(piece.y_abs)
     }
 }
 
 fn curve(p: &BendParams, center: DVec3) -> (GpuCurve, Reach) {
     let c = &p.curve;
-    let (p0, m0, p1, m1) = (DVec3::from(c.p0), DVec3::from(c.m0), DVec3::from(c.p1), DVec3::from(c.m1));
+    let (p0, m0, p1, m1) = (
+        DVec3::from(c.p0),
+        DVec3::from(c.m0),
+        DVec3::from(c.p1),
+        DVec3::from(c.m1),
+    );
     // The curve as a cubic Bezier: it stays inside the hull of these four.
     let hull = [p0, p0 + m0 / 3.0, p1 - m1 / 3.0, p1];
     let mid = (hull[0] + hull[1] + hull[2] + hull[3]) * 0.25;
@@ -296,7 +369,11 @@ fn curve(p: &BendParams, center: DVec3) -> (GpuCurve, Reach) {
         m1: m1.as_vec3().to_array(),
         kind: p.kind,
         copies,
-        cover_copies: if p.kind == KIND_CURVE { (p.cover * f64::from(copies)) as f32 } else { 1.0 },
+        cover_copies: if p.kind == KIND_CURVE {
+            (p.cover * f64::from(copies)) as f32
+        } else {
+            1.0
+        },
         z_hi: p.z_hi,
         div: p.div,
         scale: p.scale,
@@ -306,7 +383,13 @@ fn curve(p: &BendParams, center: DVec3) -> (GpuCurve, Reach) {
         roll: [c.r0 as f32, c.r1 as f32],
     };
     // The 32-bit curve differs from the 64-bit one by micrometres.
-    (curve, Reach { mid: (mid - center).as_vec3(), reach: reach + 0.001 })
+    (
+        curve,
+        Reach {
+            mid: (mid - center).as_vec3(),
+            reach: reach + 0.001,
+        },
+    )
 }
 
 /// Lays every piece into `out`, one submesh each, and returns what the draws
@@ -321,8 +404,15 @@ fn piece_mesh(pieces: &[std::sync::Arc<SourcePiece>], out: &mut CookedMesh) -> V
             info.push(PieceInfo::default());
             continue;
         }
-        let (vertex_base, index_base, meshlet_base) = (out.vertices.len() as u32, out.indices.len() as u32, out.meshlets.len() as u32);
-        let (mv_base, mt_base) = (out.meshlet_vertices.len() as u32, out.meshlet_triangles.len() as u32);
+        let (vertex_base, index_base, meshlet_base) = (
+            out.vertices.len() as u32,
+            out.indices.len() as u32,
+            out.meshlets.len() as u32,
+        );
+        let (mv_base, mt_base) = (
+            out.meshlet_vertices.len() as u32,
+            out.meshlet_triangles.len() as u32,
+        );
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
         for p in &piece.pos {
             lo = lo.min(Vec3::from(*p));
@@ -330,35 +420,85 @@ fn piece_mesh(pieces: &[std::sync::Arc<SourcePiece>], out: &mut CookedMesh) -> V
         }
         out.min = Vec3::from(out.min).min(lo).to_array();
         out.max = Vec3::from(out.max).max(hi).to_array();
-        out.vertices.extend((0..piece.pos.len()).map(|i| Vertex { pos: piece.pos[i], normal: oct_encode(piece.nrm[i]), uv: piece.uv[i] }));
+        out.vertices.extend((0..piece.pos.len()).map(|i| Vertex {
+            pos: piece.pos[i],
+            normal: oct_encode(piece.nrm[i]),
+            uv: piece.uv[i],
+        }));
         out.indices.extend_from_slice(&piece.indices);
-        out.meshlet_vertices.extend_from_slice(&piece.meshlet_vertices);
-        out.meshlet_triangles.extend_from_slice(&piece.meshlet_triangles);
+        out.meshlet_vertices
+            .extend_from_slice(&piece.meshlet_vertices);
+        out.meshlet_triangles
+            .extend_from_slice(&piece.meshlet_triangles);
         let (mut most_v, mut most_t) = (1u32, 1u32);
         for m in &piece.meshlets {
             let (nv, nt) = (m[2] & 0xff, m[2] >> 8);
             most_v = most_v.max(nv);
             most_t = most_t.max(nt);
             // Bounds of the straight meshlet: the task shader takes its cross-section from them.
-            let pos = |k: u32| Vec3::from(piece.pos[piece.meshlet_vertices[(m[0] + k) as usize] as usize]);
+            let pos = |k: u32| {
+                Vec3::from(piece.pos[piece.meshlet_vertices[(m[0] + k) as usize] as usize])
+            };
             let (mut mlo, mut mhi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
             for k in 0..nv {
                 mlo = mlo.min(pos(k));
                 mhi = mhi.max(pos(k));
             }
             let center = (mlo + mhi) * 0.5;
-            let radius = (0..nv).map(|k| pos(k).distance_squared(center)).fold(0.0f32, f32::max).sqrt();
-            out.meshlets.push(GpuMeshlet { vertex_offset: m[0] + mv_base, triangle_offset: m[1] + mt_base, counts: m[2], _pad: 0, center: center.to_array(), radius, cone_axis: [0.0; 3], cone_cutoff: 1.0 });
+            let radius = (0..nv)
+                .map(|k| pos(k).distance_squared(center))
+                .fold(0.0f32, f32::max)
+                .sqrt();
+            out.meshlets.push(GpuMeshlet {
+                vertex_offset: m[0] + mv_base,
+                triangle_offset: m[1] + mt_base,
+                counts: m[2],
+                _pad: 0,
+                center: center.to_array(),
+                radius,
+                cone_axis: [0.0; 3],
+                cone_cutoff: 1.0,
+            });
         }
         let center = (lo + hi) * 0.5;
-        let radius = piece.pos.iter().map(|p| Vec3::from(*p).distance_squared(center)).fold(0.0f32, f32::max).sqrt();
-        let mut sub = Submesh { material: 0, part: 0, vertex_base, vertex_count: piece.pos.len() as u32, center: center.to_array(), radius, lod_count: piece.lod_count, ..Default::default() };
+        let radius = piece
+            .pos
+            .iter()
+            .map(|p| Vec3::from(*p).distance_squared(center))
+            .fold(0.0f32, f32::max)
+            .sqrt();
+        let mut sub = Submesh {
+            material: 0,
+            part: 0,
+            vertex_base,
+            vertex_count: piece.pos.len() as u32,
+            center: center.to_array(),
+            radius,
+            lod_count: piece.lod_count,
+            ..Default::default()
+        };
         for l in 0..piece.lod_count as usize {
             let lod = piece.lods[l];
-            sub.lods[l] = Lod { first_index: index_base + lod.first_index, index_count: lod.index_count, first_meshlet: meshlet_base + lod.first_meshlet, meshlet_count: lod.meshlet_count, error: lod.error, _pad: [0; 3] };
+            sub.lods[l] = Lod {
+                first_index: index_base + lod.first_index,
+                index_count: lod.index_count,
+                first_meshlet: meshlet_base + lod.first_meshlet,
+                meshlet_count: lod.meshlet_count,
+                error: lod.error,
+                _pad: [0; 3],
+            };
         }
-        let batch = (MESHLET_VERTICES as u32 / most_v).min(MESHLET_TRIANGLES as u32 / most_t).clamp(1, 31);
-        info.push(PieceInfo { submesh: out.submeshes.len() as u32, x: [lo.x, hi.x], y_abs: lo.y.abs().max(hi.y.abs()), batch, lod_count: sub.lod_count, lods: sub.lods });
+        let batch = (MESHLET_VERTICES as u32 / most_v)
+            .min(MESHLET_TRIANGLES as u32 / most_t)
+            .clamp(1, 31);
+        info.push(PieceInfo {
+            submesh: out.submeshes.len() as u32,
+            x: [lo.x, hi.x],
+            y_abs: lo.y.abs().max(hi.y.abs()),
+            batch,
+            lod_count: sub.lod_count,
+            lods: sub.lods,
+        });
         out.submeshes.push(sub);
     }
     info
@@ -368,7 +508,12 @@ fn piece_mesh(pieces: &[std::sync::Arc<SourcePiece>], out: &mut CookedMesh) -> V
 /// to the center of the curve's mesh, and the normal. Keep in step with `bend_vertex` in
 /// `wts-render/shaders/common.glsl`.
 pub fn bend_f32(c: &GpuCurve, k: u32, v: [f32; 3], n: [f32; 3]) -> (Vec3, Vec3) {
-    let (q0, d, m0, m1) = (Vec3::from(c.q0), Vec3::from(c.d), Vec3::from(c.m0), Vec3::from(c.m1));
+    let (q0, d, m0, m1) = (
+        Vec3::from(c.q0),
+        Vec3::from(c.d),
+        Vec3::from(c.m0),
+        Vec3::from(c.m1),
+    );
     let copies = c.copies as f32;
     let mut along = ((c.z_hi - v[2]) / c.div).clamp(0.0, 1.0);
     if along > 0.999999 {
@@ -395,7 +540,9 @@ pub fn bend_f32(c: &GpuCurve, k: u32, v: [f32; 3], n: [f32; 3]) -> (Vec3, Vec3) 
     let (t2, t3) = (t * t, t * t * t);
     let p = q0 + (3.0 * t2 - 2.0 * t3) * d + (t3 - 2.0 * t2 + t) * m0 + (t3 - t2) * m1;
     let dv = (6.0 * t - 6.0 * t2) * d + (3.0 * t2 - 4.0 * t + 1.0) * m0 + (3.0 * t2 - 2.0 * t) * m1;
-    let flat = Vec3::new(dv.x, 0.0, dv.z).try_normalize().unwrap_or(Vec3::NEG_Z);
+    let flat = Vec3::new(dv.x, 0.0, dv.z)
+        .try_normalize()
+        .unwrap_or(Vec3::NEG_Z);
     let right = Vec3::new(-flat.z, 0.0, flat.x);
     let fwd = dv.try_normalize().unwrap_or(Vec3::NEG_Z);
     let mut up = right.cross(fwd).try_normalize().unwrap_or(Vec3::Y);
@@ -433,7 +580,20 @@ mod tests {
         let mut idx = Vec::new();
         for i in 0..3u32 {
             let (a, b) = (i * 3, i * 3 + 3);
-            idx.extend([a, a + 1, b, a + 1, b + 1, b, a + 1, a + 2, b + 1, a + 2, b + 2, b + 1]);
+            idx.extend([
+                a,
+                a + 1,
+                b,
+                a + 1,
+                b + 1,
+                b,
+                a + 1,
+                a + 2,
+                b + 1,
+                a + 2,
+                b + 2,
+                b + 1,
+            ]);
         }
         SourcePiece::cook(&pos, &nrm, &uv, &idx)
     }
@@ -445,32 +605,107 @@ mod tests {
         let mut pkg = SectorPackage::default();
         pkg.origin = origin;
         pkg.pieces = vec![Arc::new(piece())];
-        let mesh = BentMesh { anchor, params, segments, submeshes: vec![n], bounds: Vec::new() };
-        pkg.meshes = vec![StoredMesh::Bent(BentMesh { bounds: mesh.measure(&pkg.pieces), ..mesh })];
+        let mesh = BentMesh {
+            anchor,
+            params,
+            segments,
+            submeshes: vec![n],
+            bounds: Vec::new(),
+        };
+        pkg.meshes = vec![StoredMesh::Bent(BentMesh {
+            bounds: mesh.measure(&pkg.pieces),
+            ..mesh
+        })];
         pkg.materials = vec!["/m.mat".into()];
-        pkg.instances = vec![SectorInstance { local: [2000.0, 0.0, 2000.0], basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] }];
-        pkg.draws = vec![SectorDraw { mesh: 0, submesh: 0, instance: 0, material: 0 }];
+        pkg.instances = vec![SectorInstance {
+            local: [2000.0, 0.0, 2000.0],
+            basis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        }];
+        pkg.draws = vec![SectorDraw {
+            mesh: 0,
+            submesh: 0,
+            instance: 0,
+            material: 0,
+        }];
         pkg
     }
 
     /// An S-bend that also climbs, far from the sector origin.
     fn bend() -> CurveRec {
-        CurveRec { p0: [-100_310.0, 12.0, 15_650.0], m0: [90.0, 6.0, -40.0], p1: [-100_230.0, 19.0, 15_600.0], m1: [40.0, -3.0, -90.0], r0: 0.0, r1: 0.0 }
+        CurveRec {
+            p0: [-100_310.0, 12.0, 15_650.0],
+            m0: [90.0, 6.0, -40.0],
+            p1: [-100_230.0, 19.0, 15_600.0],
+            m1: [40.0, -3.0, -90.0],
+            r0: 0.0,
+            r1: 0.0,
+        }
     }
 
     #[test]
     fn the_vertex_stage_matches_the_cpu_bend() {
         let kinds = [
-            BendParams { kind: KIND_CURVE, copies: 31, z_hi: 0.0, div: 3.0, scale: 1.3, start_off: [0.5, 0.1], end_off: [-0.7, 0.4], cover: 1.0 / 31.0, curve: bend(), ..Default::default() },
-            BendParams { kind: KIND_CURVE, copies: 12, z_hi: 0.0, div: 3.0, scale: 1.0, cover: 3.0 / 96.0, curve: bend(), ..Default::default() },
-            BendParams { kind: KIND_TEMPLATE_RIGHT, copies: 31, z_hi: 0.0, div: 3.0, offset: 7.5, curve: bend(), ..Default::default() },
-            BendParams { kind: KIND_TEMPLATE_LEFT, copies: 31, z_hi: 0.0, div: 3.0, offset: 7.5, curve: bend(), ..Default::default() },
+            BendParams {
+                kind: KIND_CURVE,
+                copies: 31,
+                z_hi: 0.0,
+                div: 3.0,
+                scale: 1.3,
+                start_off: [0.5, 0.1],
+                end_off: [-0.7, 0.4],
+                cover: 1.0 / 31.0,
+                curve: bend(),
+                ..Default::default()
+            },
+            BendParams {
+                kind: KIND_CURVE,
+                copies: 12,
+                z_hi: 0.0,
+                div: 3.0,
+                scale: 1.0,
+                cover: 3.0 / 96.0,
+                curve: bend(),
+                ..Default::default()
+            },
+            BendParams {
+                kind: KIND_TEMPLATE_RIGHT,
+                copies: 31,
+                z_hi: 0.0,
+                div: 3.0,
+                offset: 7.5,
+                curve: bend(),
+                ..Default::default()
+            },
+            BendParams {
+                kind: KIND_TEMPLATE_LEFT,
+                copies: 31,
+                z_hi: 0.0,
+                div: 3.0,
+                offset: 7.5,
+                curve: bend(),
+                ..Default::default()
+            },
         ];
         for p in kinds {
-            let segments = (0..p.copies).map(|k| Segment { params: 0, piece: 0, k }).collect();
+            let segments = (0..p.copies)
+                .map(|k| Segment {
+                    params: 0,
+                    piece: 0,
+                    k,
+                })
+                .collect();
             let pkg = package(vec![p], segments);
             let g = pkg.gpu_bent();
-            assert_eq!((g.meshes.len(), g.curves.len(), g.groups.len(), g.draws.len(), g.on_gpu[0]), (1, 1, 1, 1, true));
+            assert_eq!(
+                (
+                    g.meshes.len(),
+                    g.curves.len(),
+                    g.groups.len(),
+                    g.draws.len(),
+                    g.on_gpu[0]
+                ),
+                (1, 1, 1, 1, true)
+            );
             let (c, draw, group) = (&g.curves[0], &g.draws[0], &g.groups[0]);
             assert_eq!((draw.copies, g.copies), (p.copies, u64::from(p.copies)));
             let center = Vec3::from(g.meshes[0].center);
@@ -495,9 +730,14 @@ mod tests {
             let mut cpu = CookedMesh::default();
             pkg.decode_mesh(0, &mut cpu);
             let s = cpu.submeshes[0];
-            let at = (DVec3::new(-102_000.0, 0.0, 14_000.0) - DVec3::from(pkg.origin)).as_vec3() + Vec3::from(s.center);
+            let at = (DVec3::new(-102_000.0, 0.0, 14_000.0) - DVec3::from(pkg.origin)).as_vec3()
+                + Vec3::from(s.center);
             assert_eq!((group.center, group.radius), (at.to_array(), s.radius));
-            assert!(far <= f64::from(group.radius) + 3e-4, "{far} > {}", group.radius);
+            assert!(
+                far <= f64::from(group.radius) + 3e-4,
+                "{far} > {}",
+                group.radius
+            );
         }
     }
 
@@ -505,14 +745,39 @@ mod tests {
     fn copies_meet_without_a_gap() {
         // Where one copy ends and the next starts the two vertices are the same bits.
         for kind in [KIND_CURVE, KIND_TEMPLATE_RIGHT, KIND_TEMPLATE_LEFT] {
-            let p = BendParams { kind, copies: 37, z_hi: 0.0, div: 3.0, scale: 1.0, offset: 2.0, cover: 1.0 / 37.0, curve: bend(), ..Default::default() };
-            let pkg = package(vec![p], vec![Segment { params: 0, piece: 0, k: 0 }]);
+            let p = BendParams {
+                kind,
+                copies: 37,
+                z_hi: 0.0,
+                div: 3.0,
+                scale: 1.0,
+                offset: 2.0,
+                cover: 1.0 / 37.0,
+                curve: bend(),
+                ..Default::default()
+            };
+            let pkg = package(
+                vec![p],
+                vec![Segment {
+                    params: 0,
+                    piece: 0,
+                    k: 0,
+                }],
+            );
             let c = pkg.gpu_bent().curves[0];
             for k in 0..36 {
-                let (end, start) = if kind == KIND_TEMPLATE_LEFT { ([0.2, 0.0, 0.0], [0.2, 0.0, -3.0]) } else { ([0.2, 0.0, -3.0], [0.2, 0.0, 0.0]) };
+                let (end, start) = if kind == KIND_TEMPLATE_LEFT {
+                    ([0.2, 0.0, 0.0], [0.2, 0.0, -3.0])
+                } else {
+                    ([0.2, 0.0, -3.0], [0.2, 0.0, 0.0])
+                };
                 let a = bend_f32(&c, k, end, [0.0, 1.0, 0.0]).0;
                 let b = bend_f32(&c, k + 1, start, [0.0, 1.0, 0.0]).0;
-                assert_eq!(a.to_array().map(f32::to_bits), b.to_array().map(f32::to_bits), "kind {kind} copy {k}");
+                assert_eq!(
+                    a.to_array().map(f32::to_bits),
+                    b.to_array().map(f32::to_bits),
+                    "kind {kind} copy {k}"
+                );
             }
         }
     }
@@ -520,21 +785,75 @@ mod tests {
     #[test]
     fn a_piece_gets_one_draw_and_a_list_of_its_copies() {
         // Copies 0, 1, 2 and 5, 6 of one piece on the second of two curves.
-        let p = BendParams { kind: KIND_CURVE, copies: 8, z_hi: 0.0, div: 3.0, scale: 1.0, cover: 0.125, curve: bend(), ..Default::default() };
-        let pkg = package(vec![p, p], [0, 1, 2, 5, 6].iter().map(|k| Segment { params: 1, piece: 0, k: *k }).collect());
+        let p = BendParams {
+            kind: KIND_CURVE,
+            copies: 8,
+            z_hi: 0.0,
+            div: 3.0,
+            scale: 1.0,
+            cover: 0.125,
+            curve: bend(),
+            ..Default::default()
+        };
+        let pkg = package(
+            vec![p, p],
+            [0, 1, 2, 5, 6]
+                .iter()
+                .map(|k| Segment {
+                    params: 1,
+                    piece: 0,
+                    k: *k,
+                })
+                .collect(),
+        );
         let g = pkg.gpu_bent();
-        assert_eq!((g.curves.len(), g.draws.len(), g.copies, g.bent_vertices), (2, 1, 5, 60));
+        assert_eq!(
+            (g.curves.len(), g.draws.len(), g.copies, g.bent_vertices),
+            (2, 1, 5, 60)
+        );
         let d = &g.draws[0];
         let list = &g.pieces.meshlet_vertices[d.first_copy as usize..][..d.copies as usize];
-        assert_eq!(list, [1 << 12, 1 | 1 << 12, 2 | 1 << 12, 5 | 1 << 12, 6 | 1 << 12]);
+        assert_eq!(
+            list,
+            [1 << 12, 1 | 1 << 12, 2 | 1 << 12, 5 | 1 << 12, 6 | 1 << 12]
+        );
         // The piece mesh: 12 vertices, one submesh; the draw's LODs are the piece's.
         let s = g.pieces.submeshes[0];
-        assert_eq!((g.pieces.vertices.len(), g.pieces.submeshes.len(), s.vertex_count), (12, 1, 12));
-        assert_eq!((d.lods[0].first_index, d.lods[0].index_count, d.lods[0].meshlet_count), (s.lods[0].first_index, s.lods[0].index_count, s.lods[0].meshlet_count));
+        assert_eq!(
+            (
+                g.pieces.vertices.len(),
+                g.pieces.submeshes.len(),
+                s.vertex_count
+            ),
+            (12, 1, 12)
+        );
+        assert_eq!(
+            (
+                d.lods[0].first_index,
+                d.lods[0].index_count,
+                d.lods[0].meshlet_count
+            ),
+            (
+                s.lods[0].first_index,
+                s.lods[0].index_count,
+                s.lods[0].meshlet_count
+            )
+        );
         assert!(d.batch >= 1 && d.batch * 12 <= 64);
         // Too many copies for a list entry: left to the CPU path.
-        let long = BendParams { copies: MAX_COPIES + 1, ..p };
-        let g = package(vec![long], vec![Segment { params: 0, piece: 0, k: 0 }]).gpu_bent();
+        let long = BendParams {
+            copies: MAX_COPIES + 1,
+            ..p
+        };
+        let g = package(
+            vec![long],
+            vec![Segment {
+                params: 0,
+                piece: 0,
+                k: 0,
+            }],
+        )
+        .gpu_bent();
         assert!(!g.on_gpu[0] && g.draws.is_empty());
     }
 }

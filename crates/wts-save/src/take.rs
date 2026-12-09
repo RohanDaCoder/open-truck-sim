@@ -41,7 +41,10 @@ impl TextUnit {
     }
 
     pub fn get(&self, key: &str) -> Option<&[String]> {
-        self.fields.iter().find(|f| f.0 == key).map(|f| f.1.as_slice())
+        self.fields
+            .iter()
+            .find(|f| f.0 == key)
+            .map(|f| f.1.as_slice())
     }
 }
 
@@ -97,16 +100,28 @@ pub fn read_units(text: &str) -> Result<Vec<TextUnit>, String> {
                     Some(h) => (h.trim(), true),
                     None => (l, false),
                 };
-                let (k, name) = h.split_once(':').ok_or_else(|| format!("line {}: header without ':': {l}", n + 1))?;
-                let u = TextUnit { kind: k.trim().into(), name: name.trim().into(), fields: vec![] };
-                if open { cur = Some(u) } else { pending = Some(u) }
+                let (k, name) = h
+                    .split_once(':')
+                    .ok_or_else(|| format!("line {}: header without ':': {l}", n + 1))?;
+                let u = TextUnit {
+                    kind: k.trim().into(),
+                    name: name.trim().into(),
+                    fields: vec![],
+                };
+                if open {
+                    cur = Some(u)
+                } else {
+                    pending = Some(u)
+                }
             }
             Some(u) => {
                 if l == "}" {
                     out.push(cur.take().expect("in a unit"));
                     continue;
                 }
-                let (key, raw) = l.split_once(':').ok_or_else(|| format!("line {}: expected key: value: {l}", n + 1))?;
+                let (key, raw) = l
+                    .split_once(':')
+                    .ok_or_else(|| format!("line {}: expected key: value: {l}", n + 1))?;
                 let (key, raw) = (key.trim(), raw.trim().to_string());
                 if let Some((base, idx)) = key.strip_suffix(']').and_then(|k| k.split_once('[')) {
                     let f = match u.fields.iter().position(|f| f.0 == base) {
@@ -154,8 +169,16 @@ fn comment_at(l: &str) -> Option<usize> {
 /// Field lists of the kinds a take adds, as stock 1.62 saves define them (BSII type codes; spec
 /// save-job-take.md 2-4, measured on the p1/p2 test profiles). Used when the save has no such kind.
 fn schema(kind: &str) -> Option<Vec<Field>> {
-    let f = |ty: u32, name: &str| Field { ty, name: name.into(), ordinals: vec![] };
-    let o = |name: &str, table: &[(u32, &str)]| Field { ty: 0x37, name: name.into(), ordinals: table.iter().map(|(i, s)| (*i, s.to_string())).collect() };
+    let f = |ty: u32, name: &str| Field {
+        ty,
+        name: name.into(),
+        ordinals: vec![],
+    };
+    let o = |name: &str, table: &[(u32, &str)]| Field {
+        ty: 0x37,
+        name: name.into(),
+        ordinals: table.iter().map(|(i, s)| (*i, s.to_string())).collect(),
+    };
     // vehicle and trailer share their tail.
     let tail = || {
         vec![
@@ -272,10 +295,33 @@ fn schema(kind: &str) -> Option<Vec<Field>> {
             f(0x05, "length"),
             f(0x01, "source_name"),
         ],
-        "trailer_utilization_log" => vec![f(0x3a, "entries"), f(0x27, "total_driven_distance_km"), f(0x27, "total_transported_cargoes"), f(0x05, "total_transported_weight")],
-        "vehicle_drv_plate_accessory" => vec![f(0x01, "text"), f(0x04, "slot_name"), f(0x02, "slot_hookup"), f(0x09, "paint_color"), f(0x01, "data_path"), f(0x2f, "refund")],
-        "vehicle_addon_accessory" => vec![f(0x04, "slot_name"), f(0x02, "slot_hookup"), f(0x09, "paint_color"), f(0x01, "data_path"), f(0x2f, "refund")],
-        "vehicle_wheel_accessory" => vec![f(0x2b, "offset"), f(0x09, "paint_color"), f(0x01, "data_path"), f(0x2f, "refund")],
+        "trailer_utilization_log" => vec![
+            f(0x3a, "entries"),
+            f(0x27, "total_driven_distance_km"),
+            f(0x27, "total_transported_cargoes"),
+            f(0x05, "total_transported_weight"),
+        ],
+        "vehicle_drv_plate_accessory" => vec![
+            f(0x01, "text"),
+            f(0x04, "slot_name"),
+            f(0x02, "slot_hookup"),
+            f(0x09, "paint_color"),
+            f(0x01, "data_path"),
+            f(0x2f, "refund"),
+        ],
+        "vehicle_addon_accessory" => vec![
+            f(0x04, "slot_name"),
+            f(0x02, "slot_hookup"),
+            f(0x09, "paint_color"),
+            f(0x01, "data_path"),
+            f(0x2f, "refund"),
+        ],
+        "vehicle_wheel_accessory" => vec![
+            f(0x2b, "offset"),
+            f(0x09, "paint_color"),
+            f(0x01, "data_path"),
+            f(0x2f, "refund"),
+        ],
         "vehicle_paint_job_accessory" => vec![
             f(0x09, "mask_r_color"),
             f(0x09, "mask_g_color"),
@@ -291,10 +337,28 @@ fn schema(kind: &str) -> Option<Vec<Field>> {
             f(0x33, "model_seed"),
             o(
                 "loading_method",
-                &[(0, "area"), (1, "area_cont_20ft"), (2, "area_cont_40ft"), (3, "area_cont_45ft"), (4, "area_cont_53ft"), (5, "area_cylinder"), (6, "area_logger"), (7, "auxiliary_only"), (8, "bulk"), (9, "custom"), (10, "none")],
+                &[
+                    (0, "area"),
+                    (1, "area_cont_20ft"),
+                    (2, "area_cont_40ft"),
+                    (3, "area_cont_45ft"),
+                    (4, "area_cont_53ft"),
+                    (5, "area_cylinder"),
+                    (6, "area_logger"),
+                    (7, "auxiliary_only"),
+                    (8, "bulk"),
+                    (9, "custom"),
+                    (10, "none"),
+                ],
             ),
-            o("lashing_method", &[(0, "direct"), (2, "none"), (1, "top_over")]),
-            o("lashing_gear_type", &[(0, "chain"), (2, "none"), (1, "strap")]),
+            o(
+                "lashing_method",
+                &[(0, "direct"), (2, "none"), (1, "top_over")],
+            ),
+            o(
+                "lashing_gear_type",
+                &[(0, "chain"), (2, "none"), (1, "strap")],
+            ),
             f(0x09, "lashing_hook_angle_constraints"),
             f(0x05, "units_to_visualize"),
             f(0x27, "models_count"),
@@ -307,7 +371,11 @@ fn schema(kind: &str) -> Option<Vec<Field>> {
 }
 
 /// The value of a field of type `ty` when a unit does not give one.
-fn default_value(ty: u32, ordinals: &[(u32, String)], place: &dyn Fn([f64; 3], [f32; 4]) -> Vec<u32>) -> Value {
+fn default_value(
+    ty: u32,
+    ordinals: &[(u32, String)],
+    place: &dyn Fn([f64; 3], [f32; 4]) -> Vec<u32>,
+) -> Value {
     use Value::*;
     match ty {
         0x01 => Str(String::new()),
@@ -344,9 +412,19 @@ fn default_value(ty: u32, ordinals: &[(u32, String)], place: &dyn Fn([f64; 3], [
 }
 
 /// One raw SII item as a value of type `ty` (scalar types only).
-fn scalar_as(raw: &str, ty: u32, ordinals: &[(u32, String)], place: &dyn Fn([f64; 3], [f32; 4]) -> Vec<u32>) -> Option<Value> {
+fn scalar_as(
+    raw: &str,
+    ty: u32,
+    ordinals: &[(u32, String)],
+    place: &dyn Fn([f64; 3], [f32; 4]) -> Vec<u32>,
+) -> Option<Value> {
     use Value::*;
-    let unq = |s: &str| s.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(s).to_string();
+    let unq = |s: &str| {
+        s.strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(s)
+            .to_string()
+    };
     let v = crate::from_text::scalar_value(raw);
     let int = |v: &Value| -> Option<i64> {
         match v {
@@ -379,7 +457,10 @@ fn scalar_as(raw: &str, ty: u32, ordinals: &[(u32, String)], place: &dyn Fn([f64
         0x19 | 0x1a => match v {
             Place(p) if p.len() == 7 => {
                 let f = |i: usize| f32::from_bits(p[i]);
-                Place(place([f(0) as f64, f(1) as f64, f(2) as f64], [f(3), f(4), f(5), f(6)]))
+                Place(place(
+                    [f(0) as f64, f(1) as f64, f(2) as f64],
+                    [f(3), f(4), f(5), f(6)],
+                ))
             }
             _ => return None,
         },
@@ -397,7 +478,13 @@ fn scalar_as(raw: &str, ty: u32, ordinals: &[(u32, String)], place: &dyn Fn([f64
             Bool(b) => Bool(b),
             _ => Bool(u8::from(int(&v)? != 0)),
         },
-        0x37 => Ordinal(ordinals.iter().find(|o| o.1 == unq(raw)).map(|o| o.0).or_else(|| raw.parse().ok())?),
+        0x37 => Ordinal(
+            ordinals
+                .iter()
+                .find(|o| o.1 == unq(raw))
+                .map(|o| o.0)
+                .or_else(|| raw.parse().ok())?,
+        ),
         0x39 | 0x3a | 0x3b | 0x3c | 0x3d | 0x3e => match v {
             Id(i) => Id(i),
             Token(t) => Id(bsii::Id::Named(vec![t])),
@@ -409,13 +496,45 @@ fn scalar_as(raw: &str, ty: u32, ordinals: &[(u32, String)], place: &dyn Fn([f64
 }
 
 /// A whole field value from its raw items.
-fn value_as(items: &[String], is_arr: bool, ty: u32, ordinals: &[(u32, String)], place: &dyn Fn([f64; 3], [f32; 4]) -> Vec<u32>) -> Option<Value> {
+fn value_as(
+    items: &[String],
+    is_arr: bool,
+    ty: u32,
+    ordinals: &[(u32, String)],
+    place: &dyn Fn([f64; 3], [f32; 4]) -> Vec<u32>,
+) -> Option<Value> {
     use Value::*;
-    let each = |t| items.iter().map(|r| scalar_as(r, t, ordinals, place)).collect::<Option<Vec<_>>>();
-    let arr_ty = matches!(ty, 0x02 | 0x04 | 0x06 | 0x0a | 0x12 | 0x18 | 0x1a | 0x26 | 0x28 | 0x2c | 0x32 | 0x34 | 0x36 | 0x3a | 0x3c | 0x3e);
+    let each = |t| {
+        items
+            .iter()
+            .map(|r| scalar_as(r, t, ordinals, place))
+            .collect::<Option<Vec<_>>>()
+    };
+    let arr_ty = matches!(
+        ty,
+        0x02 | 0x04
+            | 0x06
+            | 0x0a
+            | 0x12
+            | 0x18
+            | 0x1a
+            | 0x26
+            | 0x28
+            | 0x2c
+            | 0x32
+            | 0x34
+            | 0x36
+            | 0x3a
+            | 0x3c
+            | 0x3e
+    );
     if !arr_ty {
         // A scalar field given as one array item still reads.
-        let raw = if is_arr { items.first()? } else { items.first()? };
+        let raw = if is_arr {
+            items.first()?
+        } else {
+            items.first()?
+        };
         return scalar_as(raw, ty, ordinals, place);
     }
     if !is_arr {
@@ -425,7 +544,11 @@ fn value_as(items: &[String], is_arr: bool, ty: u32, ordinals: &[(u32, String)],
     let vs = each(ty)?;
     macro_rules! arr {
         ($variant:ident, $inner:ident) => {
-            $variant(vs.into_iter().map(|v| if let $inner(x) = v { Some(x) } else { None }).collect::<Option<Vec<_>>>()?)
+            $variant(
+                vs.into_iter()
+                    .map(|v| if let $inner(x) = v { Some(x) } else { None })
+                    .collect::<Option<Vec<_>>>()?,
+            )
         };
     }
     Some(match ty {
@@ -527,13 +650,21 @@ impl GameSave {
         if self.id(player, "current_job")?.is_some() {
             return Err(Error::Take("the player already has a job".into()));
         }
-        let company = crate::text::parse_id(&t.company).ok_or_else(|| Error::Take(format!("bad company id {}", t.company)))?;
+        let company = crate::text::parse_id(&t.company)
+            .ok_or_else(|| Error::Take(format!("bad company id {}", t.company)))?;
         let cb = self.block_of(&company)?;
-        let offer = self.ids(cb, "job_offer")?.get(t.slot).cloned().ok_or_else(|| Error::Take(format!("{} has no offer slot {}", t.company, t.slot)))?;
+        let offer = self
+            .ids(cb, "job_offer")?
+            .get(t.slot)
+            .cloned()
+            .ok_or_else(|| Error::Take(format!("{} has no offer slot {}", t.company, t.slot)))?;
         let ob = self.block_of(&offer)?;
         let target = self.text(ob, "target")?;
         if target.is_empty() {
-            return Err(Error::Take(format!("offer slot {} of {} is empty", t.slot, t.company)));
+            return Err(Error::Take(format!(
+                "offer slot {} of {} is empty",
+                t.slot, t.company
+            )));
         }
         let raw = |s: &Self, f: &'static str| -> Result<String, Error> {
             Ok(match s.get(ob, f)? {
@@ -545,7 +676,19 @@ impl GameSave {
         };
 
         // Ids for every new unit, fresh and unique.
-        let mut next = self.by_id.keys().filter_map(|i| if let Id::Nameless(n) = i { Some(*n) } else { None }).max().unwrap_or(0) + 0x10;
+        let mut next = self
+            .by_id
+            .keys()
+            .filter_map(|i| {
+                if let Id::Nameless(n) = i {
+                    Some(*n)
+                } else {
+                    None
+                }
+            })
+            .max()
+            .unwrap_or(0)
+            + 0x10;
         let mut fresh = || {
             let id = Id::Nameless(next);
             next += 0x10;
@@ -561,27 +704,62 @@ impl GameSave {
         for g in &groups {
             names.push(g.iter().map(|u| (u.name.clone(), fresh())).collect());
         }
-        let root = |i: usize| groups[i].first().map(|u| names[i][&u.name].clone()).ok_or_else(|| Error::Take("no units".into()));
-        let truck_id = if t.truck.is_some() { Some(root(0)?) } else { None };
+        let root = |i: usize| {
+            groups[i]
+                .first()
+                .map(|u| names[i][&u.name].clone())
+                .ok_or_else(|| Error::Take("no units".into()))
+        };
+        let truck_id = if t.truck.is_some() {
+            Some(root(0)?)
+        } else {
+            None
+        };
         let trailer_id = root(groups.len() - 1)?;
 
         let empty_spot = "(0, 1e20, 0) (1; 0, 0, 0)".to_string();
         let spot = |p: &Option<Placement>| {
-            p.map_or(empty_spot.clone(), |p| format!("({}, {}, {}) ({}; {}, {}, {})", p.pos[0], p.pos[1], p.pos[2], p.rot[0], p.rot[1], p.rot[2], p.rot[3]))
+            p.map_or(empty_spot.clone(), |p| {
+                format!(
+                    "({}, {}, {}) ({}; {}, {}, {})",
+                    p.pos[0], p.pos[1], p.pos[2], p.rot[0], p.rot[1], p.rot[2], p.rot[3]
+                )
+            })
         };
-        let mut job = TextUnit { kind: "player_job".into(), name: job_id.to_string(), fields: vec![] };
-        job.set("company_truck", truck_id.as_ref().map_or("null".into(), |i| i.to_string()));
+        let mut job = TextUnit {
+            kind: "player_job".into(),
+            name: job_id.to_string(),
+            fields: vec![],
+        };
+        job.set(
+            "company_truck",
+            truck_id.as_ref().map_or("null".into(), |i| i.to_string()),
+        );
         job.set("company_trailer", trailer_id.to_string());
         job.set("target_placement", spot(&t.targets[0]));
         job.set("target_placement_medium", spot(&t.targets[1]));
         job.set("target_placement_hard", spot(&t.targets[2]));
         job.set("target_placement_rigid", empty_spot.clone());
-        job.set("selected_target", if self.text { "nil".to_string() } else { u32::MAX.to_string() });
+        job.set(
+            "selected_target",
+            if self.text {
+                "nil".to_string()
+            } else {
+                u32::MAX.to_string()
+            },
+        );
         job.set("time_lower_limit", t.time_lower_limit.to_string());
         job.set("time_upper_limit", t.time_upper_limit.to_string());
         job.set("last_reported_fuel", t.last_reported_fuel.to_string());
         job.set("is_trailer_loaded", "true");
-        job.set("online_job_id", if self.text { "nil".to_string() } else { u64::MAX.to_string() });
+        job.set(
+            "online_job_id",
+            if self.text {
+                "nil".to_string()
+            } else {
+                u64::MAX.to_string()
+            },
+        );
         job.set("autoload_used", "true");
         job.set("cargo", raw(self, "cargo")?);
         job.set("source_company", t.company.clone());
@@ -591,7 +769,13 @@ impl GameSave {
         job.set("is_cargo_market_job", "false");
         job.set("start_time", t.now.to_string());
         job.set("planned_distance_km", raw(self, "shortest_distance_km")?);
-        for f in ["ferry_time", "ferry_price", "urgency", "units_count", "fill_ratio"] {
+        for f in [
+            "ferry_time",
+            "ferry_price",
+            "urgency",
+            "units_count",
+            "fill_ratio",
+        ] {
             if self.has(ob, f) {
                 job.set(f, raw(self, f)?);
             }
@@ -599,14 +783,20 @@ impl GameSave {
 
         // Units: the job, then the truck's, then the trailer's.
         let mut new_structs: Vec<Struct> = vec![];
-        let mut units = vec![self.make_unit(&job, &HashMap::new(), job_id.clone(), &mut new_structs)?];
+        let mut units =
+            vec![self.make_unit(&job, &HashMap::new(), job_id.clone(), &mut new_structs)?];
         for (g, map) in groups.iter().zip(&names) {
             for u in g.iter() {
                 units.push(self.make_unit(u, map, map[&u.name].clone(), &mut new_structs)?);
             }
         }
         let at = self.first("driver_player").unwrap_or(self.doc.blocks.len());
-        let first_unit = self.doc.blocks.iter().position(|b| matches!(b, Block::Unit(_))).unwrap_or(self.doc.blocks.len());
+        let first_unit = self
+            .doc
+            .blocks
+            .iter()
+            .position(|b| matches!(b, Block::Unit(_)))
+            .unwrap_or(self.doc.blocks.len());
         let n_structs = new_structs.len();
         for (i, u) in units.into_iter().enumerate() {
             self.doc.blocks.insert(at + i, Block::Unit(u));
@@ -619,7 +809,14 @@ impl GameSave {
 
         // Unload spots straight from the poses (text would round them to f32).
         let jb = self.block_of(&job_id)?;
-        for (f, p) in ["target_placement", "target_placement_medium", "target_placement_hard"].into_iter().zip(&t.targets) {
+        for (f, p) in [
+            "target_placement",
+            "target_placement_medium",
+            "target_placement_hard",
+        ]
+        .into_iter()
+        .zip(&t.targets)
+        {
             if let Some(p) = p {
                 self.set(jb, f, Value::Place(self.encode_place(p.pos, p.rot)))?;
             }
@@ -631,7 +828,12 @@ impl GameSave {
         let poses = self.poses()?.ok_or(Error::NoUnit("player_vehicles"))?;
         let (rec, truck_f, trailer_f, attached_f) = match poses {
             Poses::Stored(pv) => (pv, "vehicle", "trailer", "stored_trailer_attached"),
-            Poses::Player(p) => (p, "assigned_truck", "assigned_trailer", "assigned_trailer_connected"),
+            Poses::Player(p) => (
+                p,
+                "assigned_truck",
+                "assigned_trailer",
+                "assigned_trailer_connected",
+            ),
         };
         if let Some(tid) = &truck_id {
             self.set_ordinal(player, "assigned_vehicles_mode", "truck")?;
@@ -701,7 +903,13 @@ impl GameSave {
         }
         // A job made for a company drops the trailer it holds as delivered (save-delivery.md 12.1 3a).
         let tc = format!("company.volatile.{target}");
-        if let Some(c) = self.by_id.keys().find(|i| i.to_string() == tc).cloned().and_then(|i| self.block_of(&i).ok()) {
+        if let Some(c) = self
+            .by_id
+            .keys()
+            .find(|i| i.to_string() == tc)
+            .cloned()
+            .and_then(|i| self.block_of(&i).ok())
+        {
             if self.has(c, "delivered_trailer") {
                 self.set(c, "delivered_trailer", Value::Id(Id::Named(vec![])))?;
             }
@@ -722,9 +930,12 @@ impl GameSave {
             return Err(Error::Take("the player already has a job".into()));
         }
         if self.driven_trailer()?.is_none() {
-            return Err(Error::Take("a Cargo Market job needs the player's own trailer".into()));
+            return Err(Error::Take(
+                "a Cargo Market job needs the player's own trailer".into(),
+            ));
         }
-        let company = crate::text::parse_id(&t.company).ok_or_else(|| Error::Take(format!("bad company id {}", t.company)))?;
+        let company = crate::text::parse_id(&t.company)
+            .ok_or_else(|| Error::Take(format!("bad company id {}", t.company)))?;
         let cb = self.block_of(&company)?;
         let mut seeds: Vec<u64> = match self.get(cb, "cargo_offer_seeds")? {
             Value::U32Arr(v) => v.iter().map(|&x| u64::from(x)).collect(),
@@ -734,16 +945,40 @@ impl GameSave {
             v => return Err(Error::Take(format!("cargo_offer_seeds is {v:?}"))),
         };
         if t.seed_index >= seeds.len() {
-            return Err(Error::Take(format!("{} has no cargo offer seed {}", t.company, t.seed_index)));
+            return Err(Error::Take(format!(
+                "{} has no cargo offer seed {}",
+                t.company, t.seed_index
+            )));
         }
 
-        let next = self.by_id.keys().filter_map(|i| if let Id::Nameless(n) = i { Some(*n) } else { None }).max().unwrap_or(0) + 0x10;
+        let next = self
+            .by_id
+            .keys()
+            .filter_map(|i| {
+                if let Id::Nameless(n) = i {
+                    Some(*n)
+                } else {
+                    None
+                }
+            })
+            .max()
+            .unwrap_or(0)
+            + 0x10;
         let job_id = Id::Nameless(next);
         let empty_spot = "(0, 1e20, 0) (1; 0, 0, 0)".to_string();
         let spot = |p: &Option<Placement>| {
-            p.map_or(empty_spot.clone(), |p| format!("({}, {}, {}) ({}; {}, {}, {})", p.pos[0], p.pos[1], p.pos[2], p.rot[0], p.rot[1], p.rot[2], p.rot[3]))
+            p.map_or(empty_spot.clone(), |p| {
+                format!(
+                    "({}, {}, {}) ({}; {}, {}, {})",
+                    p.pos[0], p.pos[1], p.pos[2], p.rot[0], p.rot[1], p.rot[2], p.rot[3]
+                )
+            })
         };
-        let mut job = TextUnit { kind: "player_job".into(), name: job_id.to_string(), fields: vec![] };
+        let mut job = TextUnit {
+            kind: "player_job".into(),
+            name: job_id.to_string(),
+            fields: vec![],
+        };
         job.set("company_truck", "null");
         job.set("company_trailer", "null");
         job.set("target_placement", spot(&t.targets[0]));
@@ -751,12 +986,26 @@ impl GameSave {
         job.set("target_placement_hard", spot(&t.targets[2]));
         job.set("target_placement_rigid", empty_spot.clone());
         job.set("source_placement", spot(&Some(t.source_placement)));
-        job.set("selected_target", if self.text { "nil".to_string() } else { u32::MAX.to_string() });
+        job.set(
+            "selected_target",
+            if self.text {
+                "nil".to_string()
+            } else {
+                u32::MAX.to_string()
+            },
+        );
         job.set("time_lower_limit", t.time_lower_limit.to_string());
         job.set("time_upper_limit", t.time_upper_limit.to_string());
         job.set("last_reported_fuel", t.last_reported_fuel.to_string());
         job.set("is_trailer_loaded", "false");
-        job.set("online_job_id", if self.text { "nil".to_string() } else { u64::MAX.to_string() });
+        job.set(
+            "online_job_id",
+            if self.text {
+                "nil".to_string()
+            } else {
+                u64::MAX.to_string()
+            },
+        );
         job.set("autoload_used", "false");
         job.set("cargo", t.cargo.clone());
         job.set("source_company", t.company.clone());
@@ -775,7 +1024,12 @@ impl GameSave {
         let mut new_structs: Vec<Struct> = vec![];
         let unit = self.make_unit(&job, &HashMap::new(), job_id.clone(), &mut new_structs)?;
         let at = self.first("driver_player").unwrap_or(self.doc.blocks.len());
-        let first_unit = self.doc.blocks.iter().position(|b| matches!(b, Block::Unit(_))).unwrap_or(self.doc.blocks.len());
+        let first_unit = self
+            .doc
+            .blocks
+            .iter()
+            .position(|b| matches!(b, Block::Unit(_)))
+            .unwrap_or(self.doc.blocks.len());
         self.doc.blocks.insert(at, Block::Unit(unit));
         for (i, s) in new_structs.into_iter().enumerate() {
             self.doc.blocks.insert(first_unit + i, Block::Struct(s));
@@ -784,7 +1038,12 @@ impl GameSave {
 
         // Spots straight from the poses (text would round them to f32).
         let jb = self.block_of(&job_id)?;
-        let places = [("source_placement", Some(t.source_placement)), ("target_placement", t.targets[0]), ("target_placement_medium", t.targets[1]), ("target_placement_hard", t.targets[2])];
+        let places = [
+            ("source_placement", Some(t.source_placement)),
+            ("target_placement", t.targets[0]),
+            ("target_placement_medium", t.targets[1]),
+            ("target_placement_hard", t.targets[2]),
+        ];
         for (f, p) in places {
             if let Some(p) = p {
                 self.set(jb, f, Value::Place(self.encode_place(p.pos, p.rot)))?;
@@ -808,7 +1067,9 @@ impl GameSave {
                 Value::U32(_) => Value::U32(s),
                 Value::I32(_) => Value::I32(s as i32),
                 Value::U64(_) => Value::U64(u64::from(s)),
-                _ if self.text => crate::from_text::text_value("reserved_trailer_slot", &[s.to_string()], false),
+                _ if self.text => {
+                    crate::from_text::text_value("reserved_trailer_slot", &[s.to_string()], false)
+                }
                 _ => Value::U32(s),
             };
             self.set(cb, "reserved_trailer_slot", v)?;
@@ -822,28 +1083,46 @@ impl GameSave {
     /// `trailer_definition`, then one unit per accessory with only its kind and `data_path` (what the
     /// load-model pick of 7.3 reads).
     pub fn driven_trailer_parts(&self) -> Result<Vec<Vec<TextUnit>>, Error> {
-        let kinds: HashMap<u32, String> = self.doc.structs().map(|s| (s.id, s.name.clone())).collect();
+        let kinds: HashMap<u32, String> =
+            self.doc.structs().map(|s| (s.id, s.name.clone())).collect();
         let mut out = vec![];
         let mut next = self.driven_trailer()?;
         while let Some(t) = next {
             if out.len() >= 16 {
                 break; // a looped slave_trailer chain
             }
-            let mut head = TextUnit { kind: "trailer".into(), name: format!(".own{}", out.len()), fields: vec![] };
+            let mut head = TextUnit {
+                kind: "trailer".into(),
+                name: format!(".own{}", out.len()),
+                fields: vec![],
+            };
             let def = self.trailer_def_name(t)?.unwrap_or_else(|| "null".into());
             head.set("trailer_definition", def);
             let mut m = vec![head];
-            for a in if self.has(t, "accessories") { self.ids(t, "accessories")? } else { vec![] } {
+            for a in if self.has(t, "accessories") {
+                self.ids(t, "accessories")?
+            } else {
+                vec![]
+            } {
                 let Ok(b) = self.block_of(&a) else { continue };
-                let Block::Unit(u) = &self.doc.blocks[b] else { continue };
-                let mut part = TextUnit { kind: kinds.get(&u.struct_id).cloned().unwrap_or_default(), name: a.to_string(), fields: vec![] };
+                let Block::Unit(u) = &self.doc.blocks[b] else {
+                    continue;
+                };
+                let mut part = TextUnit {
+                    kind: kinds.get(&u.struct_id).cloned().unwrap_or_default(),
+                    name: a.to_string(),
+                    fields: vec![],
+                };
                 if let Ok(p) = self.text(b, "data_path") {
                     part.set("data_path", format!("\"{p}\""));
                 }
                 m.push(part);
             }
             out.push(m);
-            next = match self.has(t, "slave_trailer").then(|| self.id(t, "slave_trailer")) {
+            next = match self
+                .has(t, "slave_trailer")
+                .then(|| self.id(t, "slave_trailer"))
+            {
                 Some(r) => r?.map(|id| self.block_of(&id)).transpose()?,
                 None => None,
             };
@@ -856,7 +1135,9 @@ impl GameSave {
     /// load model `loads[i].1` (a `vehicle_cargo_accessory`) added to its accessories.
     pub fn load_own_trailer(&mut self, loads: &[(f32, Option<TextUnit>)]) -> Result<(), Error> {
         let player = self.first("player")?;
-        let job = self.id(player, "current_job")?.ok_or_else(|| Error::Take("no job to load".into()))?;
+        let job = self
+            .id(player, "current_job")?
+            .ok_or_else(|| Error::Take("no job to load".into()))?;
         let jb = self.block_of(&job)?;
         self.set(jb, "is_trailer_loaded", Value::Bool(1))?;
         // Members first (block indices move once units go in).
@@ -866,17 +1147,38 @@ impl GameSave {
             if members.len() >= 16 {
                 break;
             }
-            let Block::Unit(u) = &self.doc.blocks[t] else { break };
+            let Block::Unit(u) = &self.doc.blocks[t] else {
+                break;
+            };
             members.push(u.id.clone());
-            next = match self.has(t, "slave_trailer").then(|| self.id(t, "slave_trailer")) {
+            next = match self
+                .has(t, "slave_trailer")
+                .then(|| self.id(t, "slave_trailer"))
+            {
                 Some(r) => r?.map(|id| self.block_of(&id)).transpose()?,
                 None => None,
             };
         }
         if members.len() != loads.len() {
-            return Err(Error::Take(format!("{} chain members, {} loads", members.len(), loads.len())));
+            return Err(Error::Take(format!(
+                "{} chain members, {} loads",
+                members.len(),
+                loads.len()
+            )));
         }
-        let mut next_id = self.by_id.keys().filter_map(|i| if let Id::Nameless(n) = i { Some(*n) } else { None }).max().unwrap_or(0) + 0x10;
+        let mut next_id = self
+            .by_id
+            .keys()
+            .filter_map(|i| {
+                if let Id::Nameless(n) = i {
+                    Some(*n)
+                } else {
+                    None
+                }
+            })
+            .max()
+            .unwrap_or(0)
+            + 0x10;
         for (m, (mass, model)) in members.iter().zip(loads) {
             let b = self.block_of(m)?;
             if self.has(b, "cargo_mass") {
@@ -892,14 +1194,23 @@ impl GameSave {
             let mut new_structs: Vec<Struct> = vec![];
             let unit = self.make_unit(model, &HashMap::new(), id.clone(), &mut new_structs)?;
             let at = self.first("driver_player").unwrap_or(self.doc.blocks.len());
-            let first_unit = self.doc.blocks.iter().position(|b| matches!(b, Block::Unit(_))).unwrap_or(self.doc.blocks.len());
+            let first_unit = self
+                .doc
+                .blocks
+                .iter()
+                .position(|b| matches!(b, Block::Unit(_)))
+                .unwrap_or(self.doc.blocks.len());
             self.doc.blocks.insert(at, Block::Unit(unit));
             for (i, s) in new_structs.into_iter().enumerate() {
                 self.doc.blocks.insert(first_unit + i, Block::Struct(s));
             }
             self.reindex();
             let b = self.block_of(m)?;
-            let mut acc = if self.has(b, "accessories") { self.ids(b, "accessories")? } else { vec![] };
+            let mut acc = if self.has(b, "accessories") {
+                self.ids(b, "accessories")?
+            } else {
+                vec![]
+            };
             acc.push(id);
             self.set(b, "accessories", Value::IdArr(acc))?;
         }
@@ -911,9 +1222,16 @@ impl GameSave {
     /// timers left alone, then the 12.5 finish ([`Self::load_own_trailer`]). `autopark` marks the job
     /// `autoload_used`. Dynamic loading's player flag (14.3) is cleared. The caller writes the second
     /// `autosave_job` after this, so it carries the time after the skip.
-    pub fn finish_pickup(&mut self, loads: &[(f32, Option<TextUnit>)], load_minutes: u32, autopark: bool) -> Result<(), Error> {
+    pub fn finish_pickup(
+        &mut self,
+        loads: &[(f32, Option<TextUnit>)],
+        load_minutes: u32,
+        autopark: bool,
+    ) -> Result<(), Error> {
         let player = self.first("player")?;
-        let job = self.id(player, "current_job")?.ok_or_else(|| Error::Take("no job to load".into()))?;
+        let job = self
+            .id(player, "current_job")?
+            .ok_or_else(|| Error::Take("no job to load".into()))?;
         if autopark {
             let jb = self.block_of(&job)?;
             if self.has(jb, "autoload_used") {
@@ -935,9 +1253,14 @@ impl GameSave {
             return Ok(());
         }
         let old = self.int(player, "flags")?;
-        let f = if on { old | 0x80_0000 } else { old & !0x80_0000 };
+        let f = if on {
+            old | 0x80_0000
+        } else {
+            old & !0x80_0000
+        };
         if f != old {
-            let nv = super::like(self.get(player, "flags")?, f).ok_or(Error::Type("player".into(), "flags"))?;
+            let nv = super::like(self.get(player, "flags")?, f)
+                .ok_or(Error::Type("player".into(), "flags"))?;
             self.set(player, "flags", nv)?;
         }
         Ok(())
@@ -945,16 +1268,42 @@ impl GameSave {
 
     /// A save unit of `u`'s kind with id `id`; names in `map` (the group's `.local` names) become
     /// the new ids.
-    pub(super) fn make_unit(&self, u: &TextUnit, map: &HashMap<String, Id>, id: Id, new_structs: &mut Vec<Struct>) -> Result<Unit, Error> {
+    pub(super) fn make_unit(
+        &self,
+        u: &TextUnit,
+        map: &HashMap<String, Id>,
+        id: Id,
+        new_structs: &mut Vec<Struct>,
+    ) -> Result<Unit, Error> {
         let place = |p: [f64; 3], r: [f32; 4]| self.encode_place(p, r);
         let (sid, fields) = match self.struct_ids.get(&u.kind).and_then(|v| v.first()) {
-            Some(&s) => (s, self.doc.structs().find(|x| x.id == s).map(|x| x.fields.clone()).unwrap_or_default()),
+            Some(&s) => (
+                s,
+                self.doc
+                    .structs()
+                    .find(|x| x.id == s)
+                    .map(|x| x.fields.clone())
+                    .unwrap_or_default(),
+            ),
             None => match new_structs.iter().find(|s| s.name == u.kind) {
                 Some(s) => (s.id, s.fields.clone()),
                 None => {
-                    let fields = schema(&u.kind).ok_or_else(|| Error::Take(format!("no field list for unit kind {}", u.kind)))?;
-                    let id = self.doc.structs().map(|s| s.id).chain(new_structs.iter().map(|s| s.id)).max().unwrap_or(0) + 1;
-                    new_structs.push(Struct { id, name: u.kind.clone(), fields: fields.clone() });
+                    let fields = schema(&u.kind).ok_or_else(|| {
+                        Error::Take(format!("no field list for unit kind {}", u.kind))
+                    })?;
+                    let id = self
+                        .doc
+                        .structs()
+                        .map(|s| s.id)
+                        .chain(new_structs.iter().map(|s| s.id))
+                        .max()
+                        .unwrap_or(0)
+                        + 1;
+                    new_structs.push(Struct {
+                        id,
+                        name: u.kind.clone(),
+                        fields: fields.clone(),
+                    });
                     (id, fields)
                 }
             },
@@ -971,14 +1320,22 @@ impl GameSave {
                     }
                     // A paint job the def leaves them out of: flake (0, 1, 0), flip (1, 0, 0) (570 of
                     // 571 paint parts in p1, p2 and qj1, 2026-12-08; the one other came from its def).
-                    if u.kind == "vehicle_paint_job_accessory" && (f.name == "flake_color" || f.name == "flip_color") {
+                    if u.kind == "vehicle_paint_job_accessory"
+                        && (f.name == "flake_color" || f.name == "flip_color")
+                    {
                         let flake = f.name == "flake_color";
                         match f.ty {
                             // A text save types integer-looking vectors as V3i.
-                            0x11 => return Ok(Value::V3i(if flake { [0, 1, 0] } else { [1, 0, 0] })),
+                            0x11 => {
+                                return Ok(Value::V3i(if flake { [0, 1, 0] } else { [1, 0, 0] }));
+                            }
                             0x09 => {
                                 let (one, zero) = (1f32.to_bits(), 0f32.to_bits());
-                                return Ok(Value::V3(if flake { [zero, one, zero] } else { [one, zero, zero] }));
+                                return Ok(Value::V3(if flake {
+                                    [zero, one, zero]
+                                } else {
+                                    [one, zero, zero]
+                                }));
                             }
                             _ => {}
                         }
@@ -996,11 +1353,23 @@ impl GameSave {
                     }
                 }
                 value_as(&items, *arr, f.ty, &f.ordinals, &place)
-                    .or_else(|| self.text.then(|| crate::from_text::text_value(&f.name, &items, *arr)))
-                    .ok_or_else(|| Error::Take(format!("{} {}: {:?} does not read as type {:#x}", u.kind, f.name, items, f.ty)))
+                    .or_else(|| {
+                        self.text
+                            .then(|| crate::from_text::text_value(&f.name, &items, *arr))
+                    })
+                    .ok_or_else(|| {
+                        Error::Take(format!(
+                            "{} {}: {:?} does not read as type {:#x}",
+                            u.kind, f.name, items, f.ty
+                        ))
+                    })
             })
             .collect::<Result<Vec<_>, Error>>()?;
-        Ok(Unit { struct_id: sid, id, values })
+        Ok(Unit {
+            struct_id: sid,
+            id,
+            values,
+        })
     }
 }
 
@@ -1015,7 +1384,11 @@ pub fn parked_at(point: [f64; 3], rot: [f32; 4], spot: &Placement) -> bool {
 
 /// The local -z axis of a (w, x, y, z) rotation.
 fn forward([w, x, y, z]: [f32; 4]) -> [f32; 3] {
-    [-(2.0 * (x * z + w * y)), -(2.0 * (y * z - w * x)), -(1.0 - 2.0 * (x * x + y * y))]
+    [
+        -(2.0 * (x * z + w * y)),
+        -(2.0 * (y * z - w * x)),
+        -(1.0 - 2.0 * (x * x + y * y)),
+    ]
 }
 
 fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -1029,7 +1402,10 @@ mod pickup_tests {
     /// 14.1 step 2: 1.2 m across the ground (height ignored), 10 degrees of heading, reversed fails.
     #[test]
     fn parked_test_follows_the_tolerances() {
-        let spot = Placement { pos: [100.0, 5.0, 200.0], rot: [1.0, 0.0, 0.0, 0.0] };
+        let spot = Placement {
+            pos: [100.0, 5.0, 200.0],
+            rot: [1.0, 0.0, 0.0, 0.0],
+        };
         let id = [1.0, 0.0, 0.0, 0.0];
         assert!(parked_at([101.1, 9.0, 200.0], id, &spot));
         assert!(!parked_at([101.0, 5.0, 200.7], id, &spot));
@@ -1047,5 +1423,9 @@ mod pickup_tests {
 /// its local +z (backwards), so the trailer's rear is what must sit on the loading spot.
 pub fn rear_point(pos: [f64; 3], rot: [f32; 4], z_rear: f32) -> [f64; 3] {
     let f = forward(rot);
-    [pos[0] - f64::from(f[0] * z_rear), pos[1] - f64::from(f[1] * z_rear), pos[2] - f64::from(f[2] * z_rear)]
+    [
+        pos[0] - f64::from(f[0] * z_rear),
+        pos[1] - f64::from(f[1] * z_rear),
+        pos[2] - f64::from(f[2] * z_rear),
+    ]
 }

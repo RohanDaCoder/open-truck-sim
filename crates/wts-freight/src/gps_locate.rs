@@ -5,7 +5,7 @@
 //! else is read from the GPS graph. Places where the lane graph cannot say what the map's navigation data says
 //! are marked "equivalent" below.
 
-use wts_nav::gps::shown::{DROP_M, DIRECTION_SPEED, MATCH_AHEAD, MATCH_BEHIND, Entry};
+use wts_nav::gps::shown::{DIRECTION_SPEED, DROP_M, Entry, MATCH_AHEAD, MATCH_BEHIND};
 use wts_nav::gps::{GpsGraph, NONE, ikind, vehicle};
 
 use crate::route::curve_t;
@@ -76,21 +76,32 @@ fn node_item(gps: &GpsGraph, node: u32, dir: Option<u8>) -> u64 {
 /// not in the GPS graph's data, so none of those flips is made.
 fn road_toward(gps: &GpsGraph, item: u32, t: &TruckIn) -> Option<u32> {
     let it = gps.items.get(item as usize)?;
-    if let Some(Under { uid, lane: Some(l), .. }) = t.under
+    if let Some(Under {
+        uid, lane: Some(l), ..
+    }) = t.under
         && uid == it.uid
     {
         let (a, b) = (gps.node_pos(it.node0), gps.node_pos(it.node1));
-        return Some(if dist(a, l.end) <= dist(b, l.end) { it.node0 } else { it.node1 });
+        return Some(if dist(a, l.end) <= dist(b, l.end) {
+            it.node0
+        } else {
+            it.node1
+        });
     }
     let c = gps.road_curve(item)?;
     let s = curve_t(&c, t.pos);
     let at = |s: f64| {
         let u = 1.0 - s;
         let w = [u * u * u, 3.0 * u * u * s, 3.0 * u * s * s, s * s * s];
-        (0..3).map(|i| (0..4).map(|k| w[k] * c[k][i]).sum::<f64>()).collect::<Vec<_>>()
+        (0..3)
+            .map(|i| (0..4).map(|k| w[k] * c[k][i]).sum::<f64>())
+            .collect::<Vec<_>>()
     };
     let (p, q) = (at(s), at((s + 1e-3).min(1.0)));
-    let (d, r) = ([q[0] - p[0], q[2] - p[2]], [t.pos[0] - p[0], t.pos[2] - p[2]]);
+    let (d, r) = (
+        [q[0] - p[0], q[2] - p[2]],
+        [t.pos[0] - p[0], t.pos[2] - p[2]],
+    );
     let d = if d[0] == 0.0 && d[1] == 0.0 {
         let p2 = at((s - 1e-3).max(0.0));
         [p[0] - p2[0], p[2] - p2[2]]
@@ -98,12 +109,18 @@ fn road_toward(gps: &GpsGraph, item: u32, t: &TruckIn) -> Option<u32> {
         d
     };
     let right = [-d[1], d[0]];
-    Some(if r[0] * right[0] + r[1] * right[1] > 0.0 { it.node1 } else { it.node0 })
+    Some(if r[0] * right[0] + r[1] * right[1] > 0.0 {
+        it.node1
+    } else {
+        it.node0
+    })
 }
 
 /// 7.8 step 2c: a road is tested (every road: the graph does not say which have lanes); any other item passes.
 fn position_ok(gps: &GpsGraph, entry: &Entry, item_uid: u64, t: &TruckIn) -> bool {
-    let Some(item) = gps.item_by_uid(item_uid) else { return true };
+    let Some(item) = gps.item_by_uid(item_uid) else {
+        return true;
+    };
     if gps.items[item as usize].kind != ikind::ROAD {
         return true;
     }
@@ -127,7 +144,10 @@ pub fn locate(gps: &GpsGraph, t: &TruckIn) -> Loc {
             if !u.prefab && kind == ikind::ROAD {
                 if let Some(node) = road_toward(gps, item, t) {
                     let dir = u8::from(gps.nodes[node as usize].fwd == u.uid);
-                    return Loc::Node { node, dir: Some(dir) };
+                    return Loc::Node {
+                        node,
+                        dir: Some(dir),
+                    };
                 }
             } else if kind == ikind::PREFAB {
                 // The nav curve under the truck: our single lane stands for the curve's group choice.
@@ -142,17 +162,30 @@ pub fn locate(gps: &GpsGraph, t: &TruckIn) -> Loc {
                         true
                     };
                     if ok {
-                        let near = gps.item_nodes(item).iter().copied().min_by(|&a, &b| dist(gps.node_pos(a), l.end).total_cmp(&dist(gps.node_pos(b), l.end)));
+                        let near = gps.item_nodes(item).iter().copied().min_by(|&a, &b| {
+                            dist(gps.node_pos(a), l.end).total_cmp(&dist(gps.node_pos(b), l.end))
+                        });
                         if let Some(node) = near {
                             let n = &gps.nodes[node as usize];
-                            let dir = if n.vnode != u16::MAX { 0 } else { dir_for(gps, node, u.uid) };
-                            return Loc::Node { node, dir: Some(dir) };
+                            let dir = if n.vnode != u16::MAX {
+                                0
+                            } else {
+                                dir_for(gps, node, u.uid)
+                            };
+                            return Loc::Node {
+                                node,
+                                dir: Some(dir),
+                            };
                         }
                     }
                 }
                 // Fallback position: the prefab's exit point nearest the truck, else its map node with items on
                 // both sides nearest the truck, else the truck.
-                let exit = gps.exits.get(&u.uid).and_then(|v| v.iter().copied().min_by(|a, b| dist(*a, t.pos).total_cmp(&dist(*b, t.pos))));
+                let exit = gps.exits.get(&u.uid).and_then(|v| {
+                    v.iter()
+                        .copied()
+                        .min_by(|a, b| dist(*a, t.pos).total_cmp(&dist(*b, t.pos)))
+                });
                 let both = || {
                     gps.item_nodes(item)
                         .iter()
@@ -169,7 +202,8 @@ pub fn locate(gps: &GpsGraph, t: &TruckIn) -> Loc {
     }
     // Equivalent: no item under the truck uses the truck position with the 200 m box (the ferry, company-zone and
     // marker-item cases of the spec are not in this data).
-    gps.nearest_map_node(pos, NEAR_BOX_M, vehicle::TRUCK).map_or(Loc::None, |node| Loc::Node { node, dir: None })
+    gps.nearest_map_node(pos, NEAR_BOX_M, vehicle::TRUCK)
+        .map_or(Loc::None, |node| Loc::Node { node, dir: None })
 }
 
 fn dir_matches(state: u32, dir: Option<u8>) -> bool {
@@ -177,16 +211,26 @@ fn dir_matches(state: u32, dir: Option<u8>) -> bool {
 }
 
 /// 7.8 step 2: the state match, then the item match, from `cur`. `None` when both miss or the rematch gives up.
-pub fn rematch(gps: &GpsGraph, entries: &[Entry], cur: usize, loc: Loc, t: &TruckIn) -> Option<usize> {
+pub fn rematch(
+    gps: &GpsGraph,
+    entries: &[Entry],
+    cur: usize,
+    loc: Loc,
+    t: &TruckIn,
+) -> Option<usize> {
     let n = entries.len();
     if n == 0 || cur >= n {
         return None;
     }
-    let ahead = || (cur..(cur + MATCH_AHEAD + 1).min(n)).chain((cur.saturating_sub(MATCH_BEHIND)..cur).rev());
+    let ahead = || {
+        (cur..(cur + MATCH_AHEAD + 1).min(n)).chain((cur.saturating_sub(MATCH_BEHIND)..cur).rev())
+    };
     let under_uid = t.under.map_or(0, |u| u.uid);
     let item = match loc {
         Loc::Node { node, dir } => {
-            if let Some(k) = ahead().find(|&k| GpsGraph::node_of(entries[k].state) == node && dir_matches(entries[k].state, dir)) {
+            if let Some(k) = ahead().find(|&k| {
+                GpsGraph::node_of(entries[k].state) == node && dir_matches(entries[k].state, dir)
+            }) {
                 return Some(k);
             }
             node_item(gps, node, dir)
@@ -196,7 +240,13 @@ pub fn rematch(gps: &GpsGraph, entries: &[Entry], cur: usize, loc: Loc, t: &Truc
     if item == 0 {
         return None;
     }
-    let entry_item = |k: usize| node_item(gps, GpsGraph::node_of(entries[k].state), Some((entries[k].state & 1) as u8));
+    let entry_item = |k: usize| {
+        node_item(
+            gps,
+            GpsGraph::node_of(entries[k].state),
+            Some((entries[k].state & 1) as u8),
+        )
+    };
     let ok = |k: usize| entry_item(k) == item && position_ok(gps, &entries[k], item, t);
     if ok(cur) {
         return Some(cur);
@@ -227,9 +277,19 @@ fn flood_prefab(gps: &GpsGraph, from: u32, prefab: u64) -> Vec<u32> {
 }
 
 /// 7.8 step 5: the location in the whole route from `front`; the largest entry index of the item's points.
-pub fn full_locate(gps: &GpsGraph, entries: &[Entry], front: usize, loc: Loc, t: &TruckIn) -> Option<usize> {
+pub fn full_locate(
+    gps: &GpsGraph,
+    entries: &[Entry],
+    front: usize,
+    loc: Loc,
+    t: &TruckIn,
+) -> Option<usize> {
     let range = front.min(entries.len())..entries.len();
-    let at = |node: u32, dir: Option<u8>| range.clone().find(|&k| GpsGraph::node_of(entries[k].state) == node && dir_matches(entries[k].state, dir));
+    let at = |node: u32, dir: Option<u8>| {
+        range.clone().find(|&k| {
+            GpsGraph::node_of(entries[k].state) == node && dir_matches(entries[k].state, dir)
+        })
+    };
     if let Loc::Node { node, dir } = loc {
         if let Some(k) = at(node, dir) {
             return Some(k);
@@ -248,7 +308,11 @@ pub fn full_locate(gps: &GpsGraph, entries: &[Entry], front: usize, loc: Loc, t:
     }
     let item = gps.item_by_uid(t.under?.uid)?;
     let road = gps.items[item as usize].kind == ikind::ROAD;
-    let toward = if road { road_toward(gps, item, t) } else { None };
+    let toward = if road {
+        road_toward(gps, item, t)
+    } else {
+        None
+    };
     let mut best: Option<usize> = None;
     for &p in gps.item_nodes(item) {
         if road && toward != Some(p) {
@@ -263,8 +327,14 @@ pub fn full_locate(gps: &GpsGraph, entries: &[Entry], front: usize, loc: Loc, t:
 
 /// A prefab none of whose nodes links to another item (7.8 step 4).
 fn isolated(gps: &GpsGraph, uid: u64) -> bool {
-    let Some(item) = gps.item_by_uid(uid) else { return false };
-    gps.item_nodes(item).iter().map(|&n| &gps.nodes[n as usize]).filter(|n| n.vnode == u16::MAX).all(|n| [n.fwd, n.back].iter().all(|&o| o == 0 || o == uid))
+    let Some(item) = gps.item_by_uid(uid) else {
+        return false;
+    };
+    gps.item_nodes(item)
+        .iter()
+        .map(|&n| &gps.nodes[n as usize])
+        .filter(|n| n.vnode == u16::MAX)
+        .all(|n| [n.fwd, n.back].iter().all(|&o| o == 0 || o == uid))
 }
 
 /// The result of one update: the new current entry (or none) and whether the route is to be dropped and searched
@@ -277,22 +347,43 @@ pub struct Located {
 
 /// One update (7.8 steps 2-5, off-route test of 7.3): `plan_item` is the prefab the route was planned on (0 none),
 /// `front` the first entry of the list.
-pub fn update(gps: &GpsGraph, entries: &[Entry], cur: Option<usize>, front: usize, plan_item: u64, t: &TruckIn) -> Located {
+pub fn update(
+    gps: &GpsGraph,
+    entries: &[Entry],
+    cur: Option<usize>,
+    front: usize,
+    plan_item: u64,
+    t: &TruckIn,
+) -> Located {
     let Some(under) = t.under else {
         // 7.8 step 4: no current map item keeps the route; the match still runs for the location.
         let loc = locate(gps, t);
-        let hit = cur.and_then(|c| rematch(gps, entries, c, loc, t)).or_else(|| full_locate(gps, entries, front, loc, t));
-        return Located { cur: hit.or(cur), drop: false };
+        let hit = cur
+            .and_then(|c| rematch(gps, entries, c, loc, t))
+            .or_else(|| full_locate(gps, entries, front, loc, t));
+        return Located {
+            cur: hit.or(cur),
+            drop: false,
+        };
     };
     let first = entries.get(front).map_or(t.pos, |e| e.pos);
-    if under.prefab && isolated(gps, under.uid) && under.uid != plan_item && dist(t.pos, first).powi(2) > DROP_M * DROP_M {
+    if under.prefab
+        && isolated(gps, under.uid)
+        && under.uid != plan_item
+        && dist(t.pos, first).powi(2) > DROP_M * DROP_M
+    {
         return Located { cur, drop: true };
     }
     let loc = locate(gps, t);
-    let hit = cur.and_then(|c| rematch(gps, entries, c, loc, t)).or_else(|| full_locate(gps, entries, front, loc, t));
+    let hit = cur
+        .and_then(|c| rematch(gps, entries, c, loc, t))
+        .or_else(|| full_locate(gps, entries, front, loc, t));
     if hit.is_none() && under.prefab && under.uid == plan_item {
         // 7.3 planning-item exemption: on route before the match. Equivalent: the current entry stays.
         return Located { cur, drop: false };
     }
-    Located { cur: hit, drop: hit.is_none() }
+    Located {
+        cur: hit,
+        drop: hit.is_none(),
+    }
 }

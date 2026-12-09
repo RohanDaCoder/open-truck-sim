@@ -20,7 +20,15 @@ pub struct Locale(HashMap<String, String>);
 impl Locale {
     pub fn load(vfs: &Vfs) -> Locale {
         let mut map = HashMap::new();
-        for path in ["/locale/common.sui", "/locale/en_us/localization.sui", "/locale/en_us/local.sii", "/locale/en_us/local.override.sii", "/locale/en_us/academy.sui", "/locale/en_us/tutorial_hints.sui", "/locale/en_us/local.steam.sii"] {
+        for path in [
+            "/locale/common.sui",
+            "/locale/en_us/localization.sui",
+            "/locale/en_us/local.sii",
+            "/locale/en_us/local.override.sii",
+            "/locale/en_us/academy.sui",
+            "/locale/en_us/tutorial_hints.sui",
+            "/locale/en_us/local.steam.sii",
+        ] {
             let Ok(bytes) = vfs.read(path) else { continue };
             let text = String::from_utf8_lossy(&bytes);
             let quoted = |line: &str| {
@@ -112,18 +120,28 @@ impl Templates {
             while let Some(line) = lines.next() {
                 let t = line.trim();
                 if let Some(rest) = t.strip_prefix("ui::button_template") {
-                    current = rest.trim_start_matches([' ', ':']).split_whitespace().next().map(str::to_string);
+                    current = rest
+                        .trim_start_matches([' ', ':'])
+                        .split_whitespace()
+                        .next()
+                        .map(str::to_string);
                     if let Some(n) = &current {
                         buttons.entry(n.clone()).or_default();
                     }
                     continue;
                 }
                 let Some(name) = &current else { continue };
-                let Some((key, value)) = t.split_once(':') else { continue };
+                let Some((key, value)) = t.split_once(':') else {
+                    continue;
+                };
                 if !matches!(key.trim(), "n_pml" | "s_pml" | "s2_pml" | "p_pml" | "d_pml") {
                     continue;
                 }
-                let mut v = value.trim().strip_prefix('"').unwrap_or(value.trim()).to_string();
+                let mut v = value
+                    .trim()
+                    .strip_prefix('"')
+                    .unwrap_or(value.trim())
+                    .to_string();
                 while !v.ends_with('"') {
                     let Some(next) = lines.next() else { break };
                     v.push('\n');
@@ -163,8 +181,15 @@ pub enum Look {
 
 enum Kind {
     /// `source`: the text template with its `%N` slots still in it, for `set_value`.
-    Text { markup: Markup, args: Vec<String>, source: String },
-    Button { looks: [Markup; 4], values: [String; 2] },
+    Text {
+        markup: Markup,
+        args: Vec<String>,
+        source: String,
+    },
+    Button {
+        looks: [Markup; 4],
+        values: [String; 2],
+    },
 }
 
 pub struct Item {
@@ -197,17 +222,29 @@ pub struct Fit {
 impl Fit {
     pub fn new(window: (f32, f32)) -> Fit {
         let u = (window.0 / DESIGN_WIDTH).min(window.1 / DESIGN_HEIGHT);
-        Fit { u, ox: ((window.0 - DESIGN_WIDTH * u) * 0.5).round(), oy: ((window.1 - DESIGN_HEIGHT * u) * 0.5).round() }
+        Fit {
+            u,
+            ox: ((window.0 - DESIGN_WIDTH * u) * 0.5).round(),
+            oy: ((window.1 - DESIGN_HEIGHT * u) * 0.5).round(),
+        }
     }
 
     /// A rectangle (left, right, top, bottom; y up) as window pixels (x, y, w, h).
     pub fn rect(&self, c: [f32; 4]) -> [f32; 4] {
-        [self.ox + c[0] * self.u, self.oy + (DESIGN_HEIGHT - c[2]) * self.u, (c[1] - c[0]) * self.u, (c[2] - c[3]) * self.u]
+        [
+            self.ox + c[0] * self.u,
+            self.oy + (DESIGN_HEIGHT - c[2]) * self.u,
+            (c[1] - c[0]) * self.u,
+            (c[2] - c[3]) * self.u,
+        ]
     }
 
     /// A window point as design units, y up.
     pub fn design(&self, p: [f32; 2]) -> [f32; 2] {
-        [(p[0] - self.ox) / self.u, DESIGN_HEIGHT - (p[1] - self.oy) / self.u]
+        [
+            (p[0] - self.ox) / self.u,
+            DESIGN_HEIGHT - (p[1] - self.oy) / self.u,
+        ]
     }
 }
 
@@ -217,47 +254,114 @@ pub struct Screen {
 
 impl Screen {
     /// Loads `path` (a `/ui/*.sii`). Units of kinds not listed in the module's doc are left out.
-    pub fn load(vfs: &Vfs, path: &str, assets: &mut Assets, locale: &Locale, templates: &Templates, o: &mut Overlay, r: &mut Renderer) -> anyhow::Result<Screen> {
+    pub fn load(
+        vfs: &Vfs,
+        path: &str,
+        assets: &mut Assets,
+        locale: &Locale,
+        templates: &Templates,
+        o: &mut Overlay,
+        r: &mut Renderer,
+    ) -> anyhow::Result<Screen> {
         let script = Script::load(vfs, path)?;
         let mut items = Vec::new();
         for e in &script.elements {
-            let layer = e.unit.get("layer").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+            let layer = e
+                .unit
+                .get("layer")
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(0);
             let template = e.unit.get("look_template").unwrap_or("");
             let kind = match e.kind.as_str() {
                 "ui::text" => match e.unit.get("text") {
-                    Some(t) if !t.is_empty() => Kind::Text { markup: assets.compile(vfs, o, r, &locale.expand(t)), args: Vec::new(), source: String::new() },
+                    Some(t) if !t.is_empty() => Kind::Text {
+                        markup: assets.compile(vfs, o, r, &locale.expand(t)),
+                        args: Vec::new(),
+                        source: String::new(),
+                    },
                     _ => continue,
                 },
                 "ui::text_common" => {
-                    let Some(t) = assets.template(template).map(str::to_string) else { continue };
-                    let t = t.trim_start_matches(|c: char| c == '"' || c.is_whitespace()).to_string();
+                    let Some(t) = assets.template(template).map(str::to_string) else {
+                        continue;
+                    };
+                    let t = t
+                        .trim_start_matches(|c: char| c == '"' || c.is_whitespace())
+                        .to_string();
                     if e.unit.get("value").is_some_and(|v| v.contains("busy.mat")) {
                         continue; // the loading spinner of an online wait: nothing is loading here
                     }
-                    let mut args: Vec<String> = e.unit.get("value").unwrap_or("").split('|').map(|a| locale.expand(a)).collect();
+                    let mut args: Vec<String> = e
+                        .unit
+                        .get("value")
+                        .unwrap_or("")
+                        .split('|')
+                        .map(|a| locale.expand(a))
+                        .collect();
                     let mut t = locale.expand(&t);
-                    wrap_args(vfs, assets, o, r, &mut t, &mut args, e.coords[1] - e.coords[0]);
-                    Kind::Text { markup: assets.compile(vfs, o, r, &t), args, source: t }
+                    wrap_args(
+                        vfs,
+                        assets,
+                        o,
+                        r,
+                        &mut t,
+                        &mut args,
+                        e.coords[1] - e.coords[0],
+                    );
+                    Kind::Text {
+                        markup: assets.compile(vfs, o, r, &t),
+                        args,
+                        source: t,
+                    }
                 }
                 "ui::button_common" => {
                     let own = |k: &str| e.unit.get(k).unwrap_or("").to_string();
                     let base = templates.buttons.get(template).cloned().unwrap_or_default();
-                    let pick = |own: String, base: &str| if own.is_empty() { base.to_string() } else { own };
-                    let (n, s, p, d) = (pick(own("n_pml"), &base.n), pick(own("s_pml"), &base.s), pick(own("p_pml"), &base.p), pick(own("d_pml"), &base.d));
+                    let pick = |own: String, base: &str| {
+                        if own.is_empty() {
+                            base.to_string()
+                        } else {
+                            own
+                        }
+                    };
+                    let (n, s, p, d) = (
+                        pick(own("n_pml"), &base.n),
+                        pick(own("s_pml"), &base.s),
+                        pick(own("p_pml"), &base.p),
+                        pick(own("d_pml"), &base.d),
+                    );
                     // A value that is itself markup (an icon: `<img src=...>`) goes into the look in place of `%0`: arguments are plain text.
                     let value = locale.expand(&own("value"));
                     let inline = value.contains('<');
-                    let mut c = |m: &str| if inline { assets.compile(vfs, o, r, &locale.expand(m).replace("%0", &value)) } else { assets.compile(vfs, o, r, &locale.expand(m)) };
+                    let mut c = |m: &str| {
+                        if inline {
+                            assets.compile(vfs, o, r, &locale.expand(m).replace("%0", &value))
+                        } else {
+                            assets.compile(vfs, o, r, &locale.expand(m))
+                        }
+                    };
                     if !inline && value.contains('|') {
                         // A card button: its value is the title, the description and the icon.
                         let args: Vec<String> = value.split('|').map(str::to_string).collect();
                         let width = e.coords[1] - e.coords[0];
-                        let mut fill = |m: &str| { let t = fill_args(vfs, assets, o, r, &locale.expand(m), &args, width); assets.compile(vfs, o, r, &t) };
+                        let mut fill = |m: &str| {
+                            let t = fill_args(vfs, assets, o, r, &locale.expand(m), &args, width);
+                            assets.compile(vfs, o, r, &t)
+                        };
                         let looks = [fill(&n), fill(&s), fill(&p), fill(&d)];
-                        Kind::Button { looks, values: [String::new(), String::new()] }
+                        Kind::Button {
+                            looks,
+                            values: [String::new(), String::new()],
+                        }
                     } else {
-                    let looks = [c(&n), c(&s), c(&p), c(&d)];
-                    Kind::Button { looks, values: [if inline { String::new() } else { value }, locale.expand(&own("value2"))] }
+                        let looks = [c(&n), c(&s), c(&p), c(&d)];
+                        Kind::Button {
+                            looks,
+                            values: [
+                                if inline { String::new() } else { value },
+                                locale.expand(&own("value2")),
+                            ],
+                        }
                     }
                 }
                 _ => continue,
@@ -266,9 +370,23 @@ impl Screen {
             let mut at = e.parent.clone();
             while !at.is_empty() && ancestors.len() < 32 {
                 ancestors.push(at.clone());
-                at = script.elements.iter().find(|p| p.name == at).map(|p| p.parent.clone()).unwrap_or_default();
+                at = script
+                    .elements
+                    .iter()
+                    .find(|p| p.name == at)
+                    .map(|p| p.parent.clone())
+                    .unwrap_or_default();
             }
-            items.push(Item { id: e.id, ancestors, name: e.name.clone(), layer, coords: e.coords, visible: true, enabled: true, kind });
+            items.push(Item {
+                id: e.id,
+                ancestors,
+                name: e.name.clone(),
+                layer,
+                coords: e.coords,
+                visible: true,
+                enabled: true,
+                kind,
+            });
         }
         items.sort_by_key(|i| i.layer);
         Ok(Screen { items })
@@ -276,57 +394,143 @@ impl Screen {
 
     /// Replaces the values of a card button (`|` values written into its look: the title, picture and so on).
     #[allow(clippy::too_many_arguments)]
-    pub fn set_card(&mut self, vfs: &Vfs, assets: &mut Assets, locale: &Locale, templates: &Templates, o: &mut Overlay, r: &mut Renderer, id: i32, template: &str, value: &str) {
+    pub fn set_card(
+        &mut self,
+        vfs: &Vfs,
+        assets: &mut Assets,
+        locale: &Locale,
+        templates: &Templates,
+        o: &mut Overlay,
+        r: &mut Renderer,
+        id: i32,
+        template: &str,
+        value: &str,
+    ) {
         let base = templates.buttons.get(template).cloned().unwrap_or_default();
-        let Some(item) = self.items.iter_mut().find(|i| i.id == id && id != 0) else { return };
+        let Some(item) = self.items.iter_mut().find(|i| i.id == id && id != 0) else {
+            return;
+        };
         let width = item.coords[1] - item.coords[0];
-        let args: Vec<String> = locale.expand(value).split('|').map(str::to_string).collect();
+        let args: Vec<String> = locale
+            .expand(value)
+            .split('|')
+            .map(str::to_string)
+            .collect();
         let mut fill = |m: &str| {
             let t = fill_args(vfs, assets, o, r, &locale.expand(m), &args, width);
             assets.compile(vfs, o, r, &t)
         };
         let looks = [fill(&base.n), fill(&base.s), fill(&base.p), fill(&base.d)];
-        item.kind = Kind::Button { looks, values: [String::new(), String::new()] };
+        item.kind = Kind::Button {
+            looks,
+            values: [String::new(), String::new()],
+        };
     }
 
     /// Adds a button the script does not have (a row the game's code makes), drawn with the look template `template`.
     #[allow(clippy::too_many_arguments)]
-    pub fn add_button(&mut self, vfs: &Vfs, assets: &mut Assets, locale: &Locale, templates: &Templates, o: &mut Overlay, r: &mut Renderer, id: i32, template: &str, value: &str, coords: [f32; 4], layer: i32) {
+    pub fn add_button(
+        &mut self,
+        vfs: &Vfs,
+        assets: &mut Assets,
+        locale: &Locale,
+        templates: &Templates,
+        o: &mut Overlay,
+        r: &mut Renderer,
+        id: i32,
+        template: &str,
+        value: &str,
+        coords: [f32; 4],
+        layer: i32,
+    ) {
         let base = templates.buttons.get(template).cloned().unwrap_or_default();
         // A value that is itself markup (an icon) goes into the look in place of `%0`.
         let value = locale.expand(value);
         let inline = value.contains('<');
-        let mut c = |m: &str| if inline { assets.compile(vfs, o, r, &locale.expand(m).replace("%0", &value)) } else { assets.compile(vfs, o, r, &locale.expand(m)) };
+        let mut c = |m: &str| {
+            if inline {
+                assets.compile(vfs, o, r, &locale.expand(m).replace("%0", &value))
+            } else {
+                assets.compile(vfs, o, r, &locale.expand(m))
+            }
+        };
         let looks = [c(&base.n), c(&base.s), c(&base.p), c(&base.d)];
-        self.items.push(Item { id, ancestors: Vec::new(), name: String::new(), layer, coords, visible: true, enabled: true, kind: Kind::Button { looks, values: [if inline { String::new() } else { value }, String::new()] } });
+        self.items.push(Item {
+            id,
+            ancestors: Vec::new(),
+            name: String::new(),
+            layer,
+            coords,
+            visible: true,
+            enabled: true,
+            kind: Kind::Button {
+                looks,
+                values: [if inline { String::new() } else { value }, String::new()],
+            },
+        });
         self.items.sort_by_key(|i| i.layer);
     }
 
     /// Adds a text the script does not have, drawn with the text template `template`; `args` are its `|` values.
     #[allow(clippy::too_many_arguments)]
-    pub fn add_text(&mut self, vfs: &Vfs, assets: &mut Assets, locale: &Locale, o: &mut Overlay, r: &mut Renderer, id: i32, template: &str, args: &[&str], coords: [f32; 4], layer: i32) {
+    pub fn add_text(
+        &mut self,
+        vfs: &Vfs,
+        assets: &mut Assets,
+        locale: &Locale,
+        o: &mut Overlay,
+        r: &mut Renderer,
+        id: i32,
+        template: &str,
+        args: &[&str],
+        coords: [f32; 4],
+        layer: i32,
+    ) {
         let Some(t) = assets.template(template).map(str::to_string) else {
             eprintln!("ots ui: no text template {template}: item {id} is not drawn");
             return;
         };
-        let t = t.trim_start_matches(|c: char| c == '"' || c.is_whitespace()).to_string();
+        let t = t
+            .trim_start_matches(|c: char| c == '"' || c.is_whitespace())
+            .to_string();
         let t = locale.expand(&t);
         let markup = assets.compile(vfs, o, r, &t);
         let args = args.iter().map(|a| locale.expand(a)).collect();
-        self.items.push(Item { id, ancestors: Vec::new(), name: String::new(), layer, coords, visible: true, enabled: true, kind: Kind::Text { markup, args, source: t } });
+        self.items.push(Item {
+            id,
+            ancestors: Vec::new(),
+            name: String::new(),
+            layer,
+            coords,
+            visible: true,
+            enabled: true,
+            kind: Kind::Text {
+                markup,
+                args,
+                source: t,
+            },
+        });
         self.items.sort_by_key(|i| i.layer);
     }
 
     /// Hides every item whose top edge is at or below `top` (design units, y up) except the ids in `keep`.
     pub fn hide_below(&mut self, top: f32, keep: &[i32]) {
-        for i in self.items.iter_mut().filter(|i| i.coords[2] <= top && !keep.contains(&i.id)) {
+        for i in self
+            .items
+            .iter_mut()
+            .filter(|i| i.coords[2] <= top && !keep.contains(&i.id))
+        {
             i.visible = false;
         }
     }
 
     /// Hides the items with these ids.
     pub fn hide_ids(&mut self, ids: &[i32]) {
-        for i in self.items.iter_mut().filter(|i| i.id != 0 && ids.contains(&i.id)) {
+        for i in self
+            .items
+            .iter_mut()
+            .filter(|i| i.id != 0 && ids.contains(&i.id))
+        {
             i.visible = false;
         }
     }
@@ -344,7 +548,11 @@ impl Screen {
 
     /// Hides or shows every item under the unit named `name`.
     pub fn show_under(&mut self, name: &str, on: bool) {
-        for i in self.items.iter_mut().filter(|i| i.ancestors.iter().any(|a| a == name)) {
+        for i in self
+            .items
+            .iter_mut()
+            .filter(|i| i.ancestors.iter().any(|a| a == name))
+        {
             i.visible = on;
         }
     }
@@ -366,18 +574,46 @@ impl Screen {
 
     /// The topmost enabled, visible button under a design point.
     pub fn hit(&self, p: [f32; 2]) -> Option<i32> {
-        self.items.iter().rev().find(|i| i.is_button() && i.visible && i.enabled && i.id != 0 && p[0] >= i.coords[0] && p[0] <= i.coords[1] && p[1] <= i.coords[2] && p[1] >= i.coords[3]).map(|i| i.id)
+        self.items
+            .iter()
+            .rev()
+            .find(|i| {
+                i.is_button()
+                    && i.visible
+                    && i.enabled
+                    && i.id != 0
+                    && p[0] >= i.coords[0]
+                    && p[0] <= i.coords[1]
+                    && p[1] <= i.coords[2]
+                    && p[1] >= i.coords[3]
+            })
+            .map(|i| i.id)
     }
 
     /// Ids of the visible, enabled buttons, top to bottom (the keyboard's order).
     pub fn focus_order(&self) -> Vec<i32> {
-        let mut v: Vec<&Item> = self.items.iter().filter(|i| i.is_button() && i.visible && i.enabled && i.id != 0).collect();
-        v.sort_by(|a, b| b.coords[2].total_cmp(&a.coords[2]).then(a.coords[0].total_cmp(&b.coords[0])));
+        let mut v: Vec<&Item> = self
+            .items
+            .iter()
+            .filter(|i| i.is_button() && i.visible && i.enabled && i.id != 0)
+            .collect();
+        v.sort_by(|a, b| {
+            b.coords[2]
+                .total_cmp(&a.coords[2])
+                .then(a.coords[0].total_cmp(&b.coords[0]))
+        });
         v.into_iter().map(|i| i.id).collect()
     }
 
     /// Draws every visible item. `selected` is the button under the mouse or the keyboard's focus; `pressed` the one held down.
-    pub fn draw(&self, o: &mut Overlay, assets: &Assets, fit: Fit, selected: Option<i32>, pressed: Option<i32>) {
+    pub fn draw(
+        &self,
+        o: &mut Overlay,
+        assets: &Assets,
+        fit: Fit,
+        selected: Option<i32>,
+        pressed: Option<i32>,
+    ) {
         for i in self.items.iter().filter(|i| i.visible) {
             let rect = fit.rect(i.coords);
             match &i.kind {
@@ -425,11 +661,21 @@ pub fn fix_text_templates(vfs: &Vfs, assets: &mut Assets) {
         while let Some(line) = lines.next() {
             let t = line.trim();
             if let Some(rest) = t.strip_prefix("ui::text_template") {
-                current = rest.trim_start_matches([' ', ':']).split_whitespace().next().map(str::to_string);
+                current = rest
+                    .trim_start_matches([' ', ':'])
+                    .split_whitespace()
+                    .next()
+                    .map(str::to_string);
                 continue;
             }
-            let (Some(name), Some(value)) = (&current, t.strip_prefix("text:")) else { continue };
-            let mut v = value.trim().strip_prefix('"').unwrap_or(value.trim()).to_string();
+            let (Some(name), Some(value)) = (&current, t.strip_prefix("text:")) else {
+                continue;
+            };
+            let mut v = value
+                .trim()
+                .strip_prefix('"')
+                .unwrap_or(value.trim())
+                .to_string();
             if v.ends_with('"') {
                 continue; // one line: already right
             }
@@ -448,8 +694,21 @@ impl Screen {
     /// Sets the values of a text item the way stock's `value:` does when they carry markup (`<color value=...>`):
     /// the values go into the template before it is compiled, so their tags are read as tags.
     #[allow(clippy::too_many_arguments)]
-    pub fn set_value(&mut self, vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer, id: i32, values: &[&str]) {
-        if let Some(Kind::Text { markup, args, source }) = self.item_mut(id).map(|i| &mut i.kind) {
+    pub fn set_value(
+        &mut self,
+        vfs: &Vfs,
+        assets: &mut Assets,
+        o: &mut Overlay,
+        r: &mut Renderer,
+        id: i32,
+        values: &[&str],
+    ) {
+        if let Some(Kind::Text {
+            markup,
+            args,
+            source,
+        }) = self.item_mut(id).map(|i| &mut i.kind)
+        {
             let mut t = source.clone();
             for (n, v) in values.iter().enumerate().rev() {
                 t = t.replace(&format!("%{n}"), v);
@@ -469,19 +728,46 @@ impl Screen {
 
 /// A button look with its `|` values written into it: a value in a text slot breaks into lines of at most `width`
 /// (measured in the font the slot is drawn in), any other (an icon path) goes in as it is.
-fn fill_args(vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer, look: &str, args: &[String], width: f32) -> String {
+fn fill_args(
+    vfs: &Vfs,
+    assets: &mut Assets,
+    o: &mut Overlay,
+    r: &mut Renderer,
+    look: &str,
+    args: &[String],
+    width: f32,
+) -> String {
     let mut out = look.to_string();
     for (n, a) in args.iter().enumerate() {
         let slot = format!("%{n}");
         while let Some(at) = out.find(&slot) {
-            let face = out[..at].rfind("font face=").and_then(|p| out[p + 10..].split(['>', ' ']).next()).map(str::to_string);
+            let face = out[..at]
+                .rfind("font face=")
+                .and_then(|p| out[p + 10..].split(['>', ' ']).next())
+                .map(str::to_string);
             // A margin before the slot narrows the line: `left`, then `right` (negative: from the right edge).
             let room = out[..at].rfind("<margin").map_or(width, |p| {
-                let attr = |k: &str| out[p..].split('>').next().and_then(|t| t.split(k).nth(1)).and_then(|v| v.split([' ', '>']).next()).and_then(|v| v.trim_start_matches('=').parse::<f32>().ok()).unwrap_or(0.0);
+                let attr = |k: &str| {
+                    out[p..]
+                        .split('>')
+                        .next()
+                        .and_then(|t| t.split(k).nth(1))
+                        .and_then(|v| v.split([' ', '>']).next())
+                        .and_then(|v| v.trim_start_matches('=').parse::<f32>().ok())
+                        .unwrap_or(0.0)
+                };
                 let (l, r) = (attr("left"), attr("right"));
-                if r < 0.0 { width + r - l } else if r > 0.0 { r - l } else { width - l }
+                if r < 0.0 {
+                    width + r - l
+                } else if r > 0.0 {
+                    r - l
+                } else {
+                    width - l
+                }
             });
-            let in_img = out[..at].rfind('<').is_some_and(|p| out[p..].starts_with("<img"));
+            let in_img = out[..at]
+                .rfind('<')
+                .is_some_and(|p| out[p..].starts_with("<img"));
             let mut text = a.clone();
             if !in_img && let Some(font) = face.and_then(|f| assets.load_font(vfs, o, r, &f)) {
                 let f = assets.font(font);
@@ -506,9 +792,26 @@ fn fill_args(vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer, 
 
 /// Stock's texts break at the edge of their place; the markup engine does not. A text argument that is wider
 /// than `width` (design units) goes into the template with `<br>` between its lines, measured in the template's font.
-fn wrap_args(vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer, template: &mut String, args: &mut [String], width: f32) {
-    let Some(face) = template.split("font face=").nth(1).and_then(|f| f.split(['>', ' ']).next()).map(str::to_string) else { return };
-    let Some(font) = assets.load_font(vfs, o, r, &face) else { return };
+fn wrap_args(
+    vfs: &Vfs,
+    assets: &mut Assets,
+    o: &mut Overlay,
+    r: &mut Renderer,
+    template: &mut String,
+    args: &mut [String],
+    width: f32,
+) {
+    let Some(face) = template
+        .split("font face=")
+        .nth(1)
+        .and_then(|f| f.split(['>', ' ']).next())
+        .map(str::to_string)
+    else {
+        return;
+    };
+    let Some(font) = assets.load_font(vfs, o, r, &face) else {
+        return;
+    };
     for (n, a) in args.iter_mut().enumerate() {
         let slot = format!("%{n}");
         if a.contains('<') || !template.contains(&slot) {

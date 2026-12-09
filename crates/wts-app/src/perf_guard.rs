@@ -69,12 +69,18 @@ mod enabled {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         ips[..frames].hash(&mut hash);
         let key = hash.finish();
-        let new = SITES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).insert(key);
+        let new = SITES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(HashSet::new)
+            .insert(key);
         if new {
             eprintln!("ALLOC GUARD violation {key:016x}");
             backtrace::trace(|frame| {
                 backtrace::resolve(frame.ip(), |symbol| {
-                    let name = symbol.name().map_or_else(|| "<unknown>".into(), |n| n.to_string());
+                    let name = symbol
+                        .name()
+                        .map_or_else(|| "<unknown>".into(), |n| n.to_string());
                     if let (Some(file), Some(line)) = (symbol.filename(), symbol.lineno()) {
                         eprintln!("  {name} at {}:{line}", file.display());
                     } else {

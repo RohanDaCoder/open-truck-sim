@@ -46,4 +46,7 @@ pub mod truck_sound;
 pub mod truck_synth;
 pub mod vorbis_setup;
 
-pub use mixer::{Command, Config, Handle, Listener, Mixer, QueueFull, Sound, Spatial, Stats, VoiceId, VoiceParams};
+pub use mixer::{
+    Command, Config, Handle, Listener, Mixer, QueueFull, Sound, Spatial, Stats, VoiceId,
+    VoiceParams,
+};

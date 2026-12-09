@@ -23,7 +23,9 @@ pub fn lane_slots(g: &Graph) -> Vec<(u8, u8)> {
     };
     // Edges of one road item: grouped by item (the build keeps them in sector order,
     // so sort an index list).
-    let mut order: Vec<u32> = (0..g.edges.len() as u32).filter(|&i| road(i as usize)).collect();
+    let mut order: Vec<u32> = (0..g.edges.len() as u32)
+        .filter(|&i| road(i as usize))
+        .collect();
     order.sort_by_key(|&i| g.edges[i as usize].item);
     for group in order.chunk_by(|a, b| g.edges[*a as usize].item == g.edges[*b as usize].item) {
         let reference = dir(group[0]);
@@ -48,15 +50,57 @@ mod tests {
     use wts_nav::{Edge, SectorInfo};
 
     fn edge(first_point: u32, item: u32, lane: i16) -> Edge {
-        Edge { first_point, succ_start: 0, length: 100.0, item, curve_flags: 0, sector: 0, point_count: 2, flags: eflag::MAIN, def: 0, lane_type: u16::MAX, traffic_rule: u16::MAX, lane, succ_count: 0, kind: kind::ROAD, speed_kph: 0, semaphore: -1, truck_kph: 0, country: 0, reserved: [0; 2] }
+        Edge {
+            first_point,
+            succ_start: 0,
+            length: 100.0,
+            item,
+            curve_flags: 0,
+            sector: 0,
+            point_count: 2,
+            flags: eflag::MAIN,
+            def: 0,
+            lane_type: u16::MAX,
+            traffic_rule: u16::MAX,
+            lane,
+            succ_count: 0,
+            kind: kind::ROAD,
+            speed_kph: 0,
+            semaphore: -1,
+            truck_kph: 0,
+            country: 0,
+            reserved: [0; 2],
+        }
     }
 
     #[test]
     fn counts_lanes_per_direction_of_one_road() {
         // Road 7: two lanes east, one lane west; road 9: one lane east.
-        let points = vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [0.0, 0.0, 4.0], [100.0, 0.0, 4.0], [100.0, 0.0, -4.0], [0.0, 0.0, -4.0], [0.0, 0.0, 50.0], [100.0, 0.0, 50.0]];
+        let points = vec![
+            [0.0, 0.0, 0.0],
+            [100.0, 0.0, 0.0],
+            [0.0, 0.0, 4.0],
+            [100.0, 0.0, 4.0],
+            [100.0, 0.0, -4.0],
+            [0.0, 0.0, -4.0],
+            [0.0, 0.0, 50.0],
+            [100.0, 0.0, 50.0],
+        ];
         let edges = vec![edge(0, 7, 0), edge(2, 7, 1), edge(4, 7, 0), edge(6, 9, 0)];
-        let g = Graph { sectors: vec![SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 4, point_start: 0, point_count: 8 }].into(), points: points.into(), edges: edges.into(), ..Graph::default() };
+        let g = Graph {
+            sectors: vec![SectorInfo {
+                x: 0,
+                z: 0,
+                edge_start: 0,
+                edge_count: 4,
+                point_start: 0,
+                point_count: 8,
+            }]
+            .into(),
+            points: points.into(),
+            edges: edges.into(),
+            ..Graph::default()
+        };
         assert_eq!(lane_slots(&g), vec![(1, 2), (2, 2), (1, 1), (1, 1)]);
     }
 }

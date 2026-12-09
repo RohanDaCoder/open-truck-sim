@@ -54,11 +54,19 @@ impl InputState {
     /// Ctrl released or a mouse moved with the menu closed is right when it opens again.
     pub fn track(&mut self, event: &WindowEvent) {
         match event {
-            WindowEvent::CursorMoved { position, .. } => self.cursor = Some([position.x as f32, position.y as f32]),
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = Some([position.x as f32, position.y as f32])
+            }
             WindowEvent::CursorLeft { .. } => self.cursor = None,
             WindowEvent::ModifiersChanged(m) => {
                 let s: ModifiersState = m.state();
-                self.mods = Modifiers { alt: s.alt_key(), ctrl: s.control_key(), shift: s.shift_key(), mac_cmd: false, command: s.control_key() };
+                self.mods = Modifiers {
+                    alt: s.alt_key(),
+                    ctrl: s.control_key(),
+                    shift: s.shift_key(),
+                    mac_cmd: false,
+                    command: s.control_key(),
+                };
             }
             _ => {}
         }
@@ -83,27 +91,43 @@ impl InputState {
                     _ => return,
                 };
                 if let Some(p) = self.cursor {
-                    self.events.push(Pending::Button(p, b, *state == ElementState::Pressed));
+                    self.events
+                        .push(Pending::Button(p, b, *state == ElementState::Pressed));
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let (v, unit) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (Vec2::new(*x, *y), MouseWheelUnit::Line),
-                    MouseScrollDelta::PixelDelta(p) => (Vec2::new(p.x as f32, p.y as f32), MouseWheelUnit::Point),
+                    MouseScrollDelta::PixelDelta(p) => {
+                        (Vec2::new(p.x as f32, p.y as f32), MouseWheelUnit::Point)
+                    }
                 };
                 self.events.push(Pending::Wheel(v, unit));
             }
             WindowEvent::ModifiersChanged(m) => {
                 let s: ModifiersState = m.state();
-                self.mods = Modifiers { alt: s.alt_key(), ctrl: s.control_key(), shift: s.shift_key(), mac_cmd: false, command: s.control_key() };
-                self.events.push(Pending::Ready(Event::ModifiersChanged(self.mods)));
+                self.mods = Modifiers {
+                    alt: s.alt_key(),
+                    ctrl: s.control_key(),
+                    shift: s.shift_key(),
+                    mac_cmd: false,
+                    command: s.control_key(),
+                };
+                self.events
+                    .push(Pending::Ready(Event::ModifiersChanged(self.mods)));
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 let pressed = event.state == ElementState::Pressed;
                 if let PhysicalKey::Code(code) = event.physical_key
                     && let Some(key) = key_of(code)
                 {
-                    self.events.push(Pending::Ready(Event::Key { key, physical_key: Some(key), pressed, repeat: event.repeat, modifiers: self.mods }));
+                    self.events.push(Pending::Ready(Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed,
+                        repeat: event.repeat,
+                        modifiers: self.mods,
+                    }));
                 }
                 if pressed
                     && !self.mods.ctrl
@@ -127,14 +151,38 @@ impl InputState {
             events.push(match e {
                 Pending::Ready(e) => e,
                 Pending::Move(p) => Event::PointerMoved(pt(p)),
-                Pending::Button(p, button, pressed) => Event::PointerButton { pos: pt(p), button, pressed, modifiers: self.mods },
-                Pending::Wheel(delta, unit) => Event::MouseWheel { unit, delta, source: egui::MouseWheelSource::Unknown, phase: egui::TouchPhase::Move, modifiers: self.mods },
+                Pending::Button(p, button, pressed) => Event::PointerButton {
+                    pos: pt(p),
+                    button,
+                    pressed,
+                    modifiers: self.mods,
+                },
+                Pending::Wheel(delta, unit) => Event::MouseWheel {
+                    unit,
+                    delta,
+                    source: egui::MouseWheelSource::Unknown,
+                    phase: egui::TouchPhase::Move,
+                    modifiers: self.mods,
+                },
                 Pending::Leave => Event::PointerGone,
             });
         }
-        let mut raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(window.0 as f32 / ppp, window.1 as f32 / ppp))), time: Some(self.time), predicted_dt: dt.max(1e-4), events, focused: true, ..Default::default() };
+        let mut raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(window.0 as f32 / ppp, window.1 as f32 / ppp),
+            )),
+            time: Some(self.time),
+            predicted_dt: dt.max(1e-4),
+            events,
+            focused: true,
+            ..Default::default()
+        };
         raw.max_texture_side = Some(4096);
-        raw.viewports.entry(raw.viewport_id).or_default().native_pixels_per_point = Some(ppp);
+        raw.viewports
+            .entry(raw.viewport_id)
+            .or_default()
+            .native_pixels_per_point = Some(ppp);
         raw
     }
 }

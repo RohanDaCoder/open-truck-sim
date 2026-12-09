@@ -13,7 +13,10 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Instant;
-use wts_stream::{FakeLoader, SECTOR_SIZE, SectorId, SectorIndex, StreamConfig, StreamStats, Streamer, WorldPos, to_render_space};
+use wts_stream::{
+    FakeLoader, SECTOR_SIZE, SectorId, SectorIndex, StreamConfig, StreamStats, Streamer, WorldPos,
+    to_render_space,
+};
 
 // Counts this thread's heap allocations, so other threads (Tracy) don't show up.
 thread_local! {
@@ -63,16 +66,30 @@ fn ats_index() -> Option<&'static SectorIndex> {
     static IX: OnceLock<Option<SectorIndex>> = OnceLock::new();
     IX.get_or_init(|| {
         wts_trace::init("test");
-        let dir = std::env::var_os("WTS_ATS_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"F:\Steam\steamapps\common\American Truck Simulator"));
+        let dir = std::env::var_os("WTS_ATS_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(r"F:\Steam\steamapps\common\American Truck Simulator")
+            });
         if !dir.join("base.scs").exists() {
-            eprintln!("SKIPPED: no ATS install at {} (set WTS_ATS_DIR)", dir.display());
+            eprintln!(
+                "SKIPPED: no ATS install at {} (set WTS_ATS_DIR)",
+                dir.display()
+            );
             return None;
         }
         let vfs = wts_formats::vfs::Vfs::open(&dir).expect("open ATS archives");
         let (files, _) = vfs.list("map/usa");
         let ix = SectorIndex::from_file_names(&files);
         let (lo, hi) = ix.bounds();
-        println!("ATS map/usa: {} sectors, x {}..={}, z {}..={}", ix.len(), lo.x, hi.x, lo.z, hi.z);
+        println!(
+            "ATS map/usa: {} sectors, x {}..={}, z {}..={}",
+            ix.len(),
+            lo.x,
+            hi.x,
+            lo.z,
+            hi.z
+        );
         Some(ix)
     })
     .as_ref()
@@ -99,7 +116,11 @@ fn synthetic_route(ix: &SectorIndex, miles: f64) -> Vec<[f64; 3]> {
     let mut left = miles * MILE;
     let mut out: Vec<[f64; 3]> = Vec::new();
     for s in order[start..].iter().chain(order[..start].iter().rev()) {
-        let p = [f64::from(s.x) * SECTOR_SIZE + 2000.0, 100.0, f64::from(s.z) * SECTOR_SIZE + 2000.0];
+        let p = [
+            f64::from(s.x) * SECTOR_SIZE + 2000.0,
+            100.0,
+            f64::from(s.z) * SECTOR_SIZE + 2000.0,
+        ];
         if let Some(&q) = out.last() {
             let d = ((p[0] - q[0]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
             if d >= left {
@@ -133,7 +154,10 @@ struct Fly {
 
 impl Fly {
     fn ok(&self) -> bool {
-        self.bad_frames == 0 && self.stats.thrash == 0 && self.stats.peak_used_bytes <= BUDGET && self.stats.over_budget_frames == 0
+        self.bad_frames == 0
+            && self.stats.thrash == 0
+            && self.stats.peak_used_bytes <= BUDGET
+            && self.stats.over_budget_frames == 0
     }
     fn mean_ns(&self) -> f64 {
         self.ns.iter().map(|&n| f64::from(n)).sum::<f64>() / self.ns.len() as f64
@@ -145,7 +169,10 @@ impl Fly {
 
 /// Flies `route` at `speed` m/s and checks every frame.
 fn fly(ix: &SectorIndex, route: &[[f64; 3]], speed: f64, cfg: StreamConfig) -> Fly {
-    let total: f64 = route.windows(2).map(|w| (DVec3::from(w[1]) - DVec3::from(w[0])).length()).sum();
+    let total: f64 = route
+        .windows(2)
+        .map(|w| (DVec3::from(w[1]) - DVec3::from(w[0])).length())
+        .sum();
     let mut st = Streamer::new(ix, cfg);
     let mut loader = FakeLoader::new(LOAD_DELAY_S, UNLOAD_DELAY_S, SIZE_MIN, SIZE_SPREAD, 4096);
     let mut ns: Vec<u32> = Vec::with_capacity((total / (speed * DT)) as usize + 16);
@@ -174,7 +201,11 @@ fn fly(ix: &SectorIndex, route: &[[f64; 3]], speed: f64, cfg: StreamConfig) -> F
         allocs_in_update += allocs() - before;
         ns.push(dt.as_nanos().min(u128::from(u32::MAX)) as u32);
 
-        assert!(st.used_bytes() <= BUDGET, "over budget at t={:.1}s", st.now());
+        assert!(
+            st.used_bytes() <= BUDGET,
+            "over budget at t={:.1}s",
+            st.now()
+        );
         let c = cam.sector();
         let n = (VIEW_RADIUS / SECTOR_SIZE).ceil() as i32;
         let mut bad = false;
@@ -194,7 +225,15 @@ fn fly(ix: &SectorIndex, route: &[[f64; 3]], speed: f64, cfg: StreamConfig) -> F
         bad_frames += u64::from(bad);
     }
     ns.sort_unstable();
-    Fly { frames: ns.len(), bad_frames, first_bad, stats: *st.stats(), allocs: allocs_in_update, ns, peak_in_flight: loader.peak_in_flight }
+    Fly {
+        frames: ns.len(),
+        bad_frames,
+        first_bad,
+        stats: *st.stats(),
+        allocs: allocs_in_update,
+        ns,
+        peak_in_flight: loader.peak_in_flight,
+    }
 }
 
 /// The configuration for a load-ahead distance `d`: sectors load `d` beyond the
@@ -232,13 +271,25 @@ fn render_space_is_identical_1e7_m_away() {
         // A camera within 8 km of the sector, on a 1/1024 m grid so that both
         // the near and the far position are exact in f64.
         let q = |v: f64| (v * 1024.0).round() / 1024.0;
-        let cam = WorldPos(s.origin() + DVec3::new(q(rnd() * 16_000.0 - 8000.0), q(rnd() * 2000.0 - 200.0), q(rnd() * 16_000.0 - 8000.0)));
+        let cam = WorldPos(
+            s.origin()
+                + DVec3::new(
+                    q(rnd() * 16_000.0 - 8000.0),
+                    q(rnd() * 2000.0 - 200.0),
+                    q(rnd() * 16_000.0 - 8000.0),
+                ),
+        );
         let near = to_render_space(cam, s);
         for (sx, sz) in [(1, 1), (-1, 1), (1, -1), (-1, -1), (1, 0), (0, -1)] {
-            let far_cam = WorldPos(cam.0 + DVec3::new(SHIFT_M * f64::from(sx), 0.0, SHIFT_M * f64::from(sz)));
+            let far_cam =
+                WorldPos(cam.0 + DVec3::new(SHIFT_M * f64::from(sx), 0.0, SHIFT_M * f64::from(sz)));
             let far_sector = SectorId::new(s.x + SHIFT_SECTORS * sx, s.z + SHIFT_SECTORS * sz);
             let far = to_render_space(far_cam, far_sector);
-            assert_eq!(near.to_array().map(f32::to_bits), far.to_array().map(f32::to_bits), "sector {s:?} camera {cam:?} shift ({sx},{sz})");
+            assert_eq!(
+                near.to_array().map(f32::to_bits),
+                far.to_array().map(f32::to_bits),
+                "sector {s:?} camera {cam:?} shift ({sx},{sz})"
+            );
             checked += 1;
         }
     }
@@ -246,11 +297,24 @@ fn render_space_is_identical_1e7_m_away() {
     // about 2e-9 m steps there); the offset then differs by at most one f32 step.
     for _ in 0..200_000 {
         let s = SectorId::new((rnd() * 200.0) as i32 - 100, (rnd() * 200.0) as i32 - 100);
-        let cam = WorldPos(s.origin() + DVec3::new(rnd() * 16_000.0 - 8000.0, rnd() * 300.0, rnd() * 16_000.0 - 8000.0));
+        let cam = WorldPos(
+            s.origin()
+                + DVec3::new(
+                    rnd() * 16_000.0 - 8000.0,
+                    rnd() * 300.0,
+                    rnd() * 16_000.0 - 8000.0,
+                ),
+        );
         let near = to_render_space(cam, s);
-        let far = to_render_space(WorldPos(cam.0 + DVec3::new(SHIFT_M, 0.0, SHIFT_M)), SectorId::new(s.x + SHIFT_SECTORS, s.z + SHIFT_SECTORS));
+        let far = to_render_space(
+            WorldPos(cam.0 + DVec3::new(SHIFT_M, 0.0, SHIFT_M)),
+            SectorId::new(s.x + SHIFT_SECTORS, s.z + SHIFT_SECTORS),
+        );
         for (n, f) in near.to_array().iter().zip(far.to_array()) {
-            assert!((n.to_bits() as i64 - f.to_bits() as i64).abs() <= 1, "{n} vs {f}");
+            assert!(
+                (n.to_bits() as i64 - f.to_bits() as i64).abs() <= 1,
+                "{n} vs {f}"
+            );
         }
     }
     println!("to_render_space: {checked} shifted cases bit-identical");
@@ -267,7 +331,10 @@ fn ats_sector_index() {
         assert_eq!(ix.slot(id), Some(i as u32));
     }
     let (lo, hi) = ix.bounds();
-    assert!(!ix.contains(SectorId::new(lo.x - 1, lo.z)) && !ix.contains(SectorId::new(hi.x + 1, hi.z + 1)));
+    assert!(
+        !ix.contains(SectorId::new(lo.x - 1, lo.z))
+            && !ix.contains(SectorId::new(hi.x + 1, hi.z + 1))
+    );
 }
 
 /// (b) and (c): the fly at 150 and 600 mph, the smallest load-ahead distance
@@ -276,8 +343,15 @@ fn ats_sector_index() {
 fn fly_500_miles_at_150_and_600_mph() {
     let Some(ix) = ats_index() else { return };
     let route = route(ix);
-    let miles: f64 = route.windows(2).map(|w| (DVec3::from(w[1]) - DVec3::from(w[0])).length()).sum::<f64>() / MILE;
-    println!("route: {} points, {miles:.1} miles (synthetic, through sector middles)", route.len());
+    let miles: f64 = route
+        .windows(2)
+        .map(|w| (DVec3::from(w[1]) - DVec3::from(w[0])).length())
+        .sum::<f64>()
+        / MILE;
+    println!(
+        "route: {} points, {miles:.1} miles (synthetic, through sector middles)",
+        route.len()
+    );
     assert!((miles - ROUTE_MILES).abs() < 0.01);
     println!(
         "view radius {VIEW_RADIUS} m, warm-up {WARM_UP_S} s, fake loader {LOAD_DELAY_S} s per load, {} to {} MiB per sector, 8 in flight, budget {} MiB",
@@ -298,15 +372,24 @@ fn fly_500_miles_at_150_and_600_mph() {
                 break;
             }
             let (t, id) = f.first_bad.unwrap_or((0.0, SectorId::default()));
-            println!("  {mph} mph, load-ahead {d} m: fails ({} bad frames, first at {t:.1} s {id:?}, thrash {})", f.bad_frames, f.stats.thrash);
+            println!(
+                "  {mph} mph, load-ahead {d} m: fails ({} bad frames, first at {t:.1} s {id:?}, thrash {})",
+                f.bad_frames, f.stats.thrash
+            );
             d += 250.0;
         }
         let needed = needed.expect("no load-ahead distance up to 5 km passes");
         println!("{mph} mph: smallest load-ahead distance that passes = {needed} m");
 
         // The shipped defaults must pass with room to spare.
-        let cfg = StreamConfig { budget_bytes: BUDGET, ..StreamConfig::default() };
-        assert!(cfg.load_radius - VIEW_RADIUS >= needed, "default load radius gives less load-ahead than {needed} m");
+        let cfg = StreamConfig {
+            budget_bytes: BUDGET,
+            ..StreamConfig::default()
+        };
+        assert!(
+            cfg.load_radius - VIEW_RADIUS >= needed,
+            "default load radius gives less load-ahead than {needed} m"
+        );
         let f = fly(ix, &route, speed, cfg);
         let s = &f.stats;
         println!(
@@ -331,7 +414,11 @@ fn fly_500_miles_at_150_and_600_mph() {
             f.pct_ns(1.0),
             f.allocs
         );
-        assert_eq!(f.bad_frames, 0, "a sector in view was not Ready, first: {:?}", f.first_bad);
+        assert_eq!(
+            f.bad_frames, 0,
+            "a sector in view was not Ready, first: {:?}",
+            f.first_bad
+        );
         assert_eq!(s.thrash, 0);
         assert!(s.peak_used_bytes <= BUDGET && s.over_budget_frames == 0);
         assert_eq!(f.allocs, 0, "update allocated");

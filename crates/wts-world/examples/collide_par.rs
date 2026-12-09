@@ -36,11 +36,21 @@ fn main() -> Result<()> {
         std::process::exit(3);
     });
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let game = take(&mut args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
-    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()));
-    let cache = PathBuf::from(take(&mut args, "--cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
+    let game = take(&mut args, "--game")
+        .or_else(|| std::env::var("WTS_GAME").ok())
+        .unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let cook = PathBuf::from(
+        take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()),
+    );
+    let cache = PathBuf::from(
+        take(&mut args, "--cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()),
+    );
     let map = take(&mut args, "--map").unwrap_or_else(|| "usa".into());
-    let ids: Vec<SectorId> = args.iter().filter_map(|a| a.split_once(',')).filter_map(|(x, z)| Some(SectorId::new(x.parse().ok()?, z.parse().ok()?))).collect();
+    let ids: Vec<SectorId> = args
+        .iter()
+        .filter_map(|a| a.split_once(','))
+        .filter_map(|(x, z)| Some(SectorId::new(x.parse().ok()?, z.parse().ok()?)))
+        .collect();
     wts_trace::init("main");
     let vfs = Arc::new(Vfs::open(game.as_ref()).with_context(|| game.clone())?);
     let defs = Arc::new(WorldDefs::load(&vfs));
@@ -60,7 +70,8 @@ fn main() -> Result<()> {
         let many_ms = t.elapsed().as_secs_f64() * 1e3;
         let cpu_ms = (wts_jobs::process_cpu_seconds() - cpu) * 1e3;
         let same = one.fingerprint() == many.fingerprint();
-        let file = collide::load_cached(&builder, id).map(|c| c.fingerprint() == many.fingerprint());
+        let file =
+            collide::load_cached(&builder, id).map(|c| c.fingerprint() == many.fingerprint());
         differ += usize::from(!same) + usize::from(file == Some(false));
         println!(
             "sector {} {}: one thread {one_ms:.0} ms, {} workers {many_ms:.0} ms ({:.1}x, {cpu_ms:.0} ms of CPU); {:.1} MiB, {} triangles; same bytes: {same}; same as the cache file: {}",

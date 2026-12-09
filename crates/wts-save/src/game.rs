@@ -18,10 +18,13 @@ use crate::bsii::{self, Block, Document, Id, Value};
 
 #[path = "take.rs"]
 mod take;
-pub use take::{cargo_load_minutes, parked_at, read_units, rear_point, CargoTake, Take, TextUnit};
+pub use take::{CargoTake, Take, TextUnit, cargo_load_minutes, parked_at, read_units, rear_point};
 #[path = "take_parts.rs"]
 mod take_parts;
-pub use take_parts::{chain_members, fill_chain, flatten_chain, job_trailer, seed as take_seed, unit_tree, MemberJob, TruckWear};
+pub use take_parts::{
+    MemberJob, TruckWear, chain_members, fill_chain, flatten_chain, job_trailer, seed as take_seed,
+    unit_tree,
+};
 #[path = "select.rs"]
 mod select;
 pub use select::JobPick;
@@ -30,7 +33,7 @@ mod buy;
 pub use buy::{Purchase, TrailerPurchase};
 #[path = "cheat.rs"]
 mod cheat;
-pub use cheat::{facing, SKILLS};
+pub use cheat::{SKILLS, facing};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -123,7 +126,9 @@ pub struct ProfileMirror {
 
 /// `volvo.vnl` from `/def/vehicle/truck/volvo.vnl/data.sii`.
 fn model_of(path: &str) -> String {
-    path.trim_start_matches("/def/vehicle/truck/").trim_end_matches("/data.sii").to_string()
+    path.trim_start_matches("/def/vehicle/truck/")
+        .trim_end_matches("/data.sii")
+        .to_string()
 }
 
 /// The parts of a save `ots` starts from.
@@ -199,7 +204,15 @@ impl LogEntry {
     /// A free-roam report (save-delivery.md 2, "other writers"): game time, XP, km, #11 1, #22 -1.0,
     /// the rest 0 or "".
     pub fn free_roam(game_min: u32, xp: u64, km: u32) -> Self {
-        let mut p: Vec<String> = (0..24).map(|i| if [1, 2, 3, 16, 19, 20].contains(&i) { String::new() } else { "0".into() }).collect();
+        let mut p: Vec<String> = (0..24)
+            .map(|i| {
+                if [1, 2, 3, 16, 19, 20].contains(&i) {
+                    String::new()
+                } else {
+                    "0".into()
+                }
+            })
+            .collect();
         p[0] = game_min.to_string();
         p[4] = xp.to_string();
         p[6] = km.to_string();
@@ -228,7 +241,13 @@ impl ProfitEntry {
     /// cargo count #23 (units).
     pub fn delivery(e: &LogEntry) -> Option<Self> {
         let n = |i: usize| e.0.get(i)?.parse::<f64>().ok();
-        Some(ProfitEntry { revenue: n(5)? as i64, fuel: 0, distance: n(6)?.max(0.0) as u32, on_job: true, cargo_count: n(23)?.max(0.0) as u32 })
+        Some(ProfitEntry {
+            revenue: n(5)? as i64,
+            fuel: 0,
+            distance: n(6)?.max(0.0) as u32,
+            on_job: true,
+            cargo_count: n(23)?.max(0.0) as u32,
+        })
     }
 }
 
@@ -266,16 +285,27 @@ impl GameSave {
                     by_id.insert(u.id.clone(), i);
                 }
                 Block::Struct(s) => {
-                    struct_ids.entry(s.name.clone()).or_insert_with(Vec::new).push(s.id);
+                    struct_ids
+                        .entry(s.name.clone())
+                        .or_insert_with(Vec::new)
+                        .push(s.id);
                 }
             }
         }
-        GameSave { doc, by_id, struct_ids, text: false }
+        GameSave {
+            doc,
+            by_id,
+            struct_ids,
+            text: false,
+        }
     }
 
     /// A save read from SII text; written back as text.
     pub fn from_text(doc: Document) -> Self {
-        GameSave { text: true, ..GameSave::new(doc) }
+        GameSave {
+            text: true,
+            ..GameSave::new(doc)
+        }
     }
 
     pub fn is_text(&self) -> bool {
@@ -288,7 +318,11 @@ impl GameSave {
     }
 
     fn kind_name(&self, struct_id: u32) -> String {
-        self.doc.structs().find(|s| s.id == struct_id).map(|s| s.name.clone()).unwrap_or_default()
+        self.doc
+            .structs()
+            .find(|s| s.id == struct_id)
+            .map(|s| s.name.clone())
+            .unwrap_or_default()
     }
 
     /// Block index of the first unit of this kind.
@@ -303,18 +337,27 @@ impl GameSave {
 
     /// Block indices of every unit of this kind.
     pub fn all(&self, kind: &str) -> Vec<usize> {
-        let Some(sids) = self.struct_ids.get(kind) else { return vec![] };
+        let Some(sids) = self.struct_ids.get(kind) else {
+            return vec![];
+        };
         (0..self.doc.blocks.len())
-            .filter(|&i| matches!(&self.doc.blocks[i], Block::Unit(u) if sids.contains(&u.struct_id)))
+            .filter(
+                |&i| matches!(&self.doc.blocks[i], Block::Unit(u) if sids.contains(&u.struct_id)),
+            )
             .collect()
     }
 
     pub fn block_of(&self, id: &Id) -> Result<usize, Error> {
-        self.by_id.get(id).copied().ok_or_else(|| Error::Dangling(id.clone()))
+        self.by_id
+            .get(id)
+            .copied()
+            .ok_or_else(|| Error::Dangling(id.clone()))
     }
 
     pub fn get(&self, block: usize, field: &'static str) -> Result<&Value, Error> {
-        let Block::Unit(u) = &self.doc.blocks[block] else { unreachable!("unit index") };
+        let Block::Unit(u) = &self.doc.blocks[block] else {
+            unreachable!("unit index")
+        };
         let i = self
             .field_index(u.struct_id, field)
             .ok_or_else(|| Error::NoField(self.kind_name(u.struct_id), field))?;
@@ -326,8 +369,12 @@ impl GameSave {
             Block::Unit(u) => u.struct_id,
             _ => unreachable!("unit index"),
         };
-        let i = self.field_index(sid, field).ok_or_else(|| Error::NoField(self.kind_name(sid), field))?;
-        let Block::Unit(u) = &mut self.doc.blocks[block] else { unreachable!() };
+        let i = self
+            .field_index(sid, field)
+            .ok_or_else(|| Error::NoField(self.kind_name(sid), field))?;
+        let Block::Unit(u) = &mut self.doc.blocks[block] else {
+            unreachable!()
+        };
         if !self.text && std::mem::discriminant(&u.values[i]) != std::mem::discriminant(&v) {
             return Err(Error::Type(self.kind_name(sid), field));
         }
@@ -405,7 +452,9 @@ impl GameSave {
     }
 
     fn has(&self, block: usize, field: &str) -> bool {
-        let Block::Unit(u) = &self.doc.blocks[block] else { return false };
+        let Block::Unit(u) = &self.doc.blocks[block] else {
+            return false;
+        };
         self.field_index(u.struct_id, field).is_some()
     }
 
@@ -432,7 +481,8 @@ impl GameSave {
         let econ = self.first("economy")?;
         let player = self.first("player")?;
         let bank = self.bank()?;
-        let (mut truck, mut trailer, mut attached, mut truck_def, mut trailer_def) = (None, None, false, None, None);
+        let (mut truck, mut trailer, mut attached, mut truck_def, mut trailer_def) =
+            (None, None, false, None, None);
         let poses = self.poses()?;
         if let Some(Poses::Player(p)) = poses {
             truck = Some(self.place(p, "truck_placement")?);
@@ -441,7 +491,8 @@ impl GameSave {
             }
             if let Some(t) = self.id(p, "assigned_trailer")? {
                 trailer = Some(self.place(p, "trailer_placement")?);
-                attached = matches!(self.get(p, "assigned_trailer_connected")?, Value::Bool(b) if *b != 0);
+                attached =
+                    matches!(self.get(p, "assigned_trailer_connected")?, Value::Bool(b) if *b != 0);
                 trailer_def = self.trailer_def_name(self.block_of(&t)?)?;
             }
         }
@@ -453,7 +504,8 @@ impl GameSave {
                     Placement { pos, rot }
                 });
             }
-            attached = matches!(self.get(pv, "stored_trailer_attached")?, Value::Bool(b) if *b != 0);
+            attached =
+                matches!(self.get(pv, "stored_trailer_attached")?, Value::Bool(b) if *b != 0);
             if let Some(v) = self.id(pv, "vehicle")? {
                 truck_def = self.truck_def(self.block_of(&v)?)?;
             }
@@ -466,13 +518,19 @@ impl GameSave {
                 let j = self.block_of(&j)?;
                 // The whole chain's load: each member carries its mass_ratio share (save-job-take.md 7.2).
                 let mut mass = 0.0;
-                let mut next = self.id(j, "company_trailer")?.map(|t| self.block_of(&t)).transpose()?;
+                let mut next = self
+                    .id(j, "company_trailer")?
+                    .map(|t| self.block_of(&t))
+                    .transpose()?;
                 for _ in 0..16 {
                     let Some(t) = next else { break };
                     if let Value::F32(b) = self.get(t, "cargo_mass")? {
                         mass += f32::from_bits(*b);
                     }
-                    next = match self.has(t, "slave_trailer").then(|| self.id(t, "slave_trailer")) {
+                    next = match self
+                        .has(t, "slave_trailer")
+                        .then(|| self.id(t, "slave_trailer"))
+                    {
                         Some(r) => r?.map(|id| self.block_of(&id)).transpose()?,
                         None => None,
                     };
@@ -493,10 +551,20 @@ impl GameSave {
         for g in self.all("garage") {
             let status = self.int(g, "status")? as u32;
             if status != 0 {
-                let Block::Unit(u) = &self.doc.blocks[g] else { unreachable!() };
+                let Block::Unit(u) = &self.doc.blocks[g] else {
+                    unreachable!()
+                };
                 let city = u.id.to_string().trim_start_matches("garage.").to_string();
-                let n = |f| self.ids(g, f).map(|v| v.iter().filter(|x| !x.is_null()).count());
-                garages_owned.push(Garage { city, status, vehicles: n("vehicles")?, drivers: n("drivers")? });
+                let n = |f| {
+                    self.ids(g, f)
+                        .map(|v| v.iter().filter(|x| !x.is_null()).count())
+                };
+                garages_owned.push(Garage {
+                    city,
+                    status,
+                    vehicles: n("vehicles")?,
+                    drivers: n("drivers")?,
+                });
             }
         }
         Ok(Summary {
@@ -566,7 +634,9 @@ impl GameSave {
     /// with `fuel` = price goes to the player's logs. Returns the price paid (0 when the employer
     /// pays).
     pub fn pay_refuel(&mut self, litres: f64, pump_total: f64) -> Result<i64, Error> {
-        let Some(t) = self.driven_truck()? else { return Ok(0) };
+        let Some(t) = self.driven_truck()? else {
+            return Ok(0);
+        };
         let player = self.first("player")?;
         let tid = match &self.doc.blocks[t] {
             Block::Unit(u) => u.id.clone(),
@@ -581,14 +651,22 @@ impl GameSave {
         let econ = self.first("economy")?;
         for (f, add) in [("total_fuel_litres", l), ("total_fuel_price", price)] {
             if self.has(econ, f) {
-                let nv = like(self.get(econ, f)?, self.int(econ, f)? + add).ok_or(Error::Type("economy".into(), f))?;
+                let nv = like(self.get(econ, f)?, self.int(econ, f)? + add)
+                    .ok_or(Error::Type("economy".into(), f))?;
                 self.set(econ, f, nv)?;
             }
         }
         let player = self.first("player")?;
-        let truck_mode = !self.has(player, "assigned_vehicles_mode") || self.ordinal_is(player, "assigned_vehicles_mode", "truck");
+        let truck_mode = !self.has(player, "assigned_vehicles_mode")
+            || self.ordinal_is(player, "assigned_vehicles_mode", "truck");
         if truck_mode {
-            self.add_profit_entry(ProfitEntry { revenue: 0, fuel: price, distance: 0, on_job: false, cargo_count: 0 })?;
+            self.add_profit_entry(ProfitEntry {
+                revenue: 0,
+                fuel: price,
+                distance: 0,
+                on_job: false,
+                cargo_count: 0,
+            })?;
         }
         Ok(price)
     }
@@ -602,7 +680,11 @@ impl GameSave {
         let turn = qmul(to.rot, qconj(from.rot));
         let carry = |p: &Vec<u32>| {
             let (pos, rot) = bsii::placement(p);
-            let rel = [pos[0] - from.pos[0], pos[1] - from.pos[1], pos[2] - from.pos[2]];
+            let rel = [
+                pos[0] - from.pos[0],
+                pos[1] - from.pos[1],
+                pos[2] - from.pos[2],
+            ];
             let r = qrot(turn, rel);
             let np = [to.pos[0] + r[0], to.pos[1] + r[1], to.pos[2] + r[2]];
             self.encode_place(np, qmul(turn, rot))
@@ -613,8 +695,14 @@ impl GameSave {
             _ => return Ok(()),
         };
         // A chain in the player layout keeps its dollies and rear trailers in a second array.
-        let slaves = match (matches!(poses, Poses::Player(_)) && self.has(b, "slave_trailer_placements")).then(|| self.get(b, "slave_trailer_placements")).transpose()? {
-            Some(Value::PlaceArr(a)) if !a.is_empty() => Some(Value::PlaceArr(a.iter().map(carry).collect())),
+        let slaves = match (matches!(poses, Poses::Player(_))
+            && self.has(b, "slave_trailer_placements"))
+        .then(|| self.get(b, "slave_trailer_placements"))
+        .transpose()?
+        {
+            Some(Value::PlaceArr(a)) if !a.is_empty() => {
+                Some(Value::PlaceArr(a.iter().map(carry).collect()))
+            }
             _ => None,
         };
         self.set(b, trailer_f, moved)?;
@@ -631,17 +719,32 @@ impl GameSave {
             Poses::Player(p) => {
                 if self.id(p, "assigned_trailer")?.is_some() {
                     let from = self.place(p, "trailer_placement")?;
-                    self.set(p, "trailer_placement", Value::Place(self.encode_place(to.pos, to.rot)))?;
+                    self.set(
+                        p,
+                        "trailer_placement",
+                        Value::Place(self.encode_place(to.pos, to.rot)),
+                    )?;
                     // The rest of a chain keeps its layout behind the head trailer.
                     if self.has(p, "slave_trailer_placements") {
-                        if let Value::PlaceArr(a) = self.get(p, "slave_trailer_placements")?.clone() {
+                        if let Value::PlaceArr(a) = self.get(p, "slave_trailer_placements")?.clone()
+                        {
                             let turn = qmul(to.rot, qconj(from.rot));
                             let moved: Vec<_> = a
                                 .iter()
                                 .map(|s| {
                                     let (pos, rot) = bsii::placement(s);
-                                    let r = qrot(turn, [pos[0] - from.pos[0], pos[1] - from.pos[1], pos[2] - from.pos[2]]);
-                                    self.encode_place([to.pos[0] + r[0], to.pos[1] + r[1], to.pos[2] + r[2]], qmul(turn, rot))
+                                    let r = qrot(
+                                        turn,
+                                        [
+                                            pos[0] - from.pos[0],
+                                            pos[1] - from.pos[1],
+                                            pos[2] - from.pos[2],
+                                        ],
+                                    );
+                                    self.encode_place(
+                                        [to.pos[0] + r[0], to.pos[1] + r[1], to.pos[2] + r[2]],
+                                        qmul(turn, rot),
+                                    )
                                 })
                                 .collect();
                             self.set(p, "slave_trailer_placements", Value::PlaceArr(moved))?;
@@ -678,14 +781,18 @@ impl GameSave {
     /// either way, so a refuel raises it without touching `fuel_consumed`. Returns false when the
     /// save has no driven truck with a `fuel_relative` field.
     pub fn set_fuel(&mut self, relative: f32, tank_litres: f32) -> Result<bool, Error> {
-        let Some(t) = self.driven_truck()? else { return Ok(false) };
+        let Some(t) = self.driven_truck()? else {
+            return Ok(false);
+        };
         if !self.has(t, "fuel_relative") {
             return Ok(false);
         }
         let relative = relative.clamp(0.0, 1.0);
         self.set(t, "fuel_relative", Value::F32(relative.to_bits()))?;
         let player = self.first("player")?;
-        let Some(job) = self.id(player, "current_job")? else { return Ok(true) };
+        let Some(job) = self.id(player, "current_job")? else {
+            return Ok(true);
+        };
         let job = self.block_of(&job)?;
         let flt = |s: &Self, f: &'static str| match s.get(job, f) {
             Ok(Value::F32(b)) => Some(f32::from_bits(*b)),
@@ -693,10 +800,18 @@ impl GameSave {
             Ok(Value::I32(x)) if s.text => Some(*x as f32),
             _ => None,
         };
-        let (Some(last), Some(used)) = (flt(self, "last_reported_fuel"), flt(self, "fuel_consumed")) else { return Ok(true) };
+        let (Some(last), Some(used)) =
+            (flt(self, "last_reported_fuel"), flt(self, "fuel_consumed"))
+        else {
+            return Ok(true);
+        };
         let now = tank_litres * relative;
         if now < last {
-            self.set(job, "fuel_consumed", Value::F32((used + (last - now)).to_bits()))?;
+            self.set(
+                job,
+                "fuel_consumed",
+                Value::F32((used + (last - now)).to_bits()),
+            )?;
         }
         self.set(job, "last_reported_fuel", Value::F32(now.to_bits()))?;
         Ok(true)
@@ -709,7 +824,8 @@ impl GameSave {
         if !self.has(econ, "stored_camera_mode") {
             return Ok(());
         }
-        let nv = like(self.get(econ, "stored_camera_mode")?, i64::from(mode)).ok_or(Error::Type("economy".into(), "stored_camera_mode"))?;
+        let nv = like(self.get(econ, "stored_camera_mode")?, i64::from(mode))
+            .ok_or(Error::Type("economy".into(), "stored_camera_mode"))?;
         self.set(econ, "stored_camera_mode", nv)
     }
 
@@ -729,16 +845,30 @@ impl GameSave {
             experience: self.int(econ, "experience_points")?.max(0) as u64,
             distance: sum("total_distances_by_mode")?.max(0) as u64,
             game_time: self.int(econ, "game_time")?.max(0) as u32,
-            relations: self.ints(econ, "relations")?.iter().map(|&v| v.clamp(0, 255) as u8).collect(),
-            deliveries: self.int(self.first("delivery_log")?, "cached_jobs_count")?.max(0) as u32,
-            trucks: self.ids(player, "trucks")?.iter().filter(|i| !i.is_null()).count() as u32,
+            relations: self
+                .ints(econ, "relations")?
+                .iter()
+                .map(|&v| v.clamp(0, 255) as u8)
+                .collect(),
+            deliveries: self
+                .int(self.first("delivery_log")?, "cached_jobs_count")?
+                .max(0) as u32,
+            trucks: self
+                .ids(player, "trucks")?
+                .iter()
+                .filter(|i| !i.is_null())
+                .count() as u32,
             garages_small: 0,
             garages_large: 0,
             game_minutes: sum("total_game_times_by_mode")?.max(0) as u64,
             real_minutes: sum("total_real_times_by_mode")?.max(0) as u64,
             truck_model: String::new(),
             models_owned: String::new(),
-            trailers: self.ids(player, "trailers")?.iter().filter(|i| !i.is_null()).count() as u32,
+            trailers: self
+                .ids(player, "trailers")?
+                .iter()
+                .filter(|i| !i.is_null())
+                .count() as u32,
         };
         for g in self.all("garage") {
             let status = self.int(g, "status")?;
@@ -753,7 +883,11 @@ impl GameSave {
             }
         }
         // The own truck of the truck mode: `my_vehicles[0].vehicle`.
-        if let Some(first) = self.ids(player, "my_vehicles")?.first().filter(|i| !i.is_null()) {
+        if let Some(first) = self
+            .ids(player, "my_vehicles")?
+            .first()
+            .filter(|i| !i.is_null())
+        {
             let pv = self.block_of(first)?;
             if let Some(v) = self.id(pv, "vehicle")? {
                 if let Some(path) = self.truck_def(self.block_of(&v)?)? {
@@ -765,14 +899,23 @@ impl GameSave {
         for t in self.ids(player, "trucks")?.iter().filter(|i| !i.is_null()) {
             let Ok(b) = self.block_of(t) else { continue };
             let vehicle = self.id(b, "vehicle").ok().flatten();
-            let Some(path) = vehicle.and_then(|v| self.block_of(&v).ok()).and_then(|v| self.truck_def(v).ok().flatten()) else { continue };
+            let Some(path) = vehicle
+                .and_then(|v| self.block_of(&v).ok())
+                .and_then(|v| self.truck_def(v).ok().flatten())
+            else {
+                continue;
+            };
             let model = model_of(&path);
             match owned.iter_mut().find(|(m, _)| *m == model) {
                 Some((_, n)) => *n += 1,
                 None => owned.push((model, 1)),
             }
         }
-        mirror.models_owned = owned.iter().map(|(m, n)| format!("{m}:{n}")).collect::<Vec<_>>().join(",");
+        mirror.models_owned = owned
+            .iter()
+            .map(|(m, n)| format!("{m}:{n}"))
+            .collect::<Vec<_>>()
+            .join(",");
         Ok(mirror)
     }
 
@@ -807,8 +950,16 @@ impl GameSave {
                 _ => return None,
             } as i64)
         };
-        let visited = if self.has(econ, "visited_cities_count") { self.int(econ, "visited_cities_count").ok() } else { None };
-        Ok([visited, len("unlocked_dealers"), len("unlocked_recruitments")])
+        let visited = if self.has(econ, "visited_cities_count") {
+            self.int(econ, "visited_cities_count").ok()
+        } else {
+            None
+        };
+        Ok([
+            visited,
+            len("unlocked_dealers"),
+            len("unlocked_recruitments"),
+        ])
     }
 
     pub fn game_time(&self) -> Result<u32, Error> {
@@ -830,34 +981,53 @@ impl GameSave {
             Some(t) => self.add_odometer(t, d.distance_km.max(0.0))?,
             None => d.distance_km.max(0.0) as u32,
         };
-        if let Some(t) = self.driven_trailer()?.filter(|&t| self.has(t, "odometer") && self.has(t, "odometer_float_part")) {
+        if let Some(t) = self
+            .driven_trailer()?
+            .filter(|&t| self.has(t, "odometer") && self.has(t, "odometer_float_part"))
+        {
             self.add_odometer(t, d.trailer_km.max(0.0))?;
         }
         let job = match self.has(player, "current_job") {
-            true => self.id(player, "current_job")?.map(|j| self.block_of(&j)).transpose()?,
+            true => self
+                .id(player, "current_job")?
+                .map(|j| self.block_of(&j))
+                .transpose()?,
             false => None,
         };
-        let online = job.is_some_and(|j| self.has(j, "online_job_id") && self.int(j, "online_job_id").is_ok_and(|v| v != -1));
+        let online = job.is_some_and(|j| {
+            self.has(j, "online_job_id") && self.int(j, "online_job_id").is_ok_and(|v| v != -1)
+        });
         if !online && self.has(econ, "total_distances_by_mode") {
             self.add_to_mode(econ, "total_distances_by_mode", km)?;
         } else if !online && self.has(econ, "total_distance") {
             // Older saves keep one legacy counter; the game moves it into
             // `total_distances_by_mode[0]` when it loads them (save-format.md 9.2).
             let v = self.int(econ, "total_distance")? + i64::from(km);
-            let nv = like(self.get(econ, "total_distance")?, v).ok_or(Error::Type("economy".into(), "total_distance"))?;
+            let nv = like(self.get(econ, "total_distance")?, v)
+                .ok_or(Error::Type("economy".into(), "total_distance"))?;
             self.set(econ, "total_distance", nv)?;
         }
         self.add_to_mode(econ, "total_game_times_by_mode", d.game_min)?;
         self.add_to_mode(econ, "total_real_times_by_mode", d.real_min)?;
-        let mut out = DrivenResult { km, free_roam_xp: 0 };
+        let mut out = DrivenResult {
+            km,
+            free_roam_xp: 0,
+        };
         if let Some(j) = job.filter(|&j| self.has(j, "job_distance")) {
             // A float in game-written saves (42.0 after 42 km); integer types are taken too.
             let nv = match self.get(j, "job_distance")? {
                 Value::F32(b) => Some(Value::F32((f32::from_bits(*b) + km as f32).to_bits())),
                 other => like(other, self.int(j, "job_distance")? + i64::from(km)),
             };
-            self.set(j, "job_distance", nv.ok_or(Error::Type("player_job".into(), "job_distance"))?)?;
-        } else if job.is_none() && !self.other_job(player)? && self.has(player, "free_roam_distance") {
+            self.set(
+                j,
+                "job_distance",
+                nv.ok_or(Error::Type("player_job".into(), "job_distance"))?,
+            )?;
+        } else if job.is_none()
+            && !self.other_job(player)?
+            && self.has(player, "free_roam_distance")
+        {
             out.free_roam_xp = self.add_free_roam(econ, player, km, &d)?;
         }
         Ok(out)
@@ -869,7 +1039,9 @@ impl GameSave {
     /// with a plate. Job trailer plates must differ from it (save-job-take.md 13.3).
     pub fn driven_trailer_plate(&self) -> Result<Option<String>, Error> {
         Ok(match self.driven_trailer()? {
-            Some(t) if self.has(t, "license_plate") => Some(self.text(t, "license_plate")?).filter(|p| !p.is_empty()),
+            Some(t) if self.has(t, "license_plate") => {
+                Some(self.text(t, "license_plate")?).filter(|p| !p.is_empty())
+            }
             _ => None,
         })
     }
@@ -890,7 +1062,9 @@ impl GameSave {
     /// The truck the player drives: its `fuel_relative` and the `data_path` of each accessory (the
     /// caller reads the tank size from the tank part's def). `None` with no driven truck.
     pub fn driven_truck_fuel(&self) -> Result<Option<(f32, Vec<String>)>, Error> {
-        let Some(t) = self.driven_truck()? else { return Ok(None) };
+        let Some(t) = self.driven_truck()? else {
+            return Ok(None);
+        };
         let rel = match self.get(t, "fuel_relative") {
             Ok(Value::F32(b)) => f32::from_bits(*b),
             _ => return Ok(None),
@@ -930,7 +1104,8 @@ impl GameSave {
             Err(e) => Err(e),
         };
         let add_int = |s: &mut Self, f: &'static str, n: i64| -> Result<(), Error> {
-            let nv = like(s.get(v, f)?, s.int(v, f)? + n).ok_or(Error::Type("vehicle".into(), f))?;
+            let nv =
+                like(s.get(v, f)?, s.int(v, f)? + n).ok_or(Error::Type("vehicle".into(), f))?;
             s.set(v, f, nv)
         };
         if !(self.has(v, "odometer") && self.has(v, "odometer_float_part")) {
@@ -939,7 +1114,11 @@ impl GameSave {
         if self.has(v, "integrity_odometer") && self.has(v, "integrity_odometer_float_part") {
             let f = flt(self, "integrity_odometer_float_part")? + km;
             add_int(self, "integrity_odometer", f.trunc() as i64)?;
-            self.set(v, "integrity_odometer_float_part", Value::F32((f.fract() as f32).to_bits()))?;
+            self.set(
+                v,
+                "integrity_odometer_float_part",
+                Value::F32((f.fract() as f32).to_bits()),
+            )?;
         }
         let mut f = flt(self, "odometer_float_part")? + km;
         let carried = if f > 1.0 { f.ceil() - 1.0 } else { 0.0 };
@@ -962,7 +1141,13 @@ impl GameSave {
     /// Free-roam km, one at a time (save-delivery.md 8.2): at `free_roam_limit` the report pays
     /// `trunc(distance * exp_free_roam)` XP (32-bit float) and the counter goes back to 0. Returns the
     /// XP paid. Not written: the report's profit-log and `freerm` delivery-log entries.
-    fn add_free_roam(&mut self, econ: usize, player: usize, km: u32, d: &Driven) -> Result<u64, Error> {
+    fn add_free_roam(
+        &mut self,
+        econ: usize,
+        player: usize,
+        km: u32,
+        d: &Driven,
+    ) -> Result<u64, Error> {
         let mut dist = self.int(player, "free_roam_distance")?.max(0);
         let mut xp = 0u64;
         let mut reports = vec![];
@@ -975,11 +1160,15 @@ impl GameSave {
                 dist = 0;
             }
         }
-        let nv = like(self.get(player, "free_roam_distance")?, dist).ok_or(Error::Type("player".into(), "free_roam_distance"))?;
+        let nv = like(self.get(player, "free_roam_distance")?, dist)
+            .ok_or(Error::Type("player".into(), "free_roam_distance"))?;
         self.set(player, "free_roam_distance", nv)?;
         if xp > 0 && self.has(econ, "experience_points") {
-            let v = self.int(econ, "experience_points")?.saturating_add(xp as i64);
-            let nv = like(self.get(econ, "experience_points")?, v).ok_or(Error::Type("economy".into(), "experience_points"))?;
+            let v = self
+                .int(econ, "experience_points")?
+                .saturating_add(xp as i64);
+            let nv = like(self.get(econ, "experience_points")?, v)
+                .ok_or(Error::Type("economy".into(), "experience_points"))?;
             self.set(econ, "experience_points", nv)?;
         }
         // Each report is a `freerm` delivery log entry that does not count as a job (save-delivery.md 2).
@@ -1048,22 +1237,36 @@ impl GameSave {
             self.empty_coupled_cargo()?;
         }
         let player = self.first("player")?;
-        let Some(job_id) = self.id(player, "current_job")? else { return Ok(false) };
+        let Some(job_id) = self.id(player, "current_job")? else {
+            return Ok(false);
+        };
         let job = self.block_of(&job_id)?;
-        let opt_id = |s: &Self, f: &'static str| if s.has(job, f) { s.id(job, f) } else { Ok(None) };
+        let opt_id = |s: &Self, f: &'static str| {
+            if s.has(job, f) {
+                s.id(job, f)
+            } else {
+                Ok(None)
+            }
+        };
         let trailer = opt_id(self, "company_trailer")?;
         let target = opt_id(self, "target_company")?;
         // A special-transport job keeps its own branch (save-delivery.md 1.3 step 1): no handover.
-        let special = self.has(job, "special") && self.text(job, "special").map(|t| !t.is_empty() && t != "null").unwrap_or(false);
+        let special = self.has(job, "special")
+            && self
+                .text(job, "special")
+                .map(|t| !t.is_empty() && t != "null")
+                .unwrap_or(false);
 
         if !trailer_coupled && !special {
             // Where the dropped chain stands, lead first (save-delivery.md 1.3 step 1, 12.1): the save
             // written right after the delivery holds these as the target's `delivered_pos`.
             let dropped: Vec<Value> = match self.poses()? {
-                Some(Poses::Stored(pv)) if self.has(pv, "stored_trailer_placements") => match self.get(pv, "stored_trailer_placements")? {
-                    Value::PlaceArr(a) => vec![Value::PlaceArr(a.clone())],
-                    _ => vec![],
-                },
+                Some(Poses::Stored(pv)) if self.has(pv, "stored_trailer_placements") => {
+                    match self.get(pv, "stored_trailer_placements")? {
+                        Value::PlaceArr(a) => vec![Value::PlaceArr(a.clone())],
+                        _ => vec![],
+                    }
+                }
                 Some(Poses::Player(p)) if self.has(p, "trailer_placement") => {
                     let mut a = match self.get(p, "trailer_placement")? {
                         Value::Place(x) => vec![x.clone()],
@@ -1078,7 +1281,10 @@ impl GameSave {
                 }
                 _ => vec![],
             };
-            if let (Some(t), Some(c)) = (&trailer, target.as_ref().and_then(|c| self.block_of(c).ok())) {
+            if let (Some(t), Some(c)) = (
+                &trailer,
+                target.as_ref().and_then(|c| self.block_of(c).ok()),
+            ) {
                 self.set_if(c, "delivered_trailer", Value::Id(t.clone()))?;
                 if self.has(c, "delivered_pos") {
                     match dropped.into_iter().next() {
@@ -1087,14 +1293,18 @@ impl GameSave {
                     }
                 }
             }
-            if let Some(city) = target.as_ref().and_then(|c| c.to_string().rsplit('.').next().map(str::to_string)) {
+            if let Some(city) = target
+                .as_ref()
+                .and_then(|c| c.to_string().rsplit('.').next().map(str::to_string))
+            {
                 self.add_visited_city(&city)?;
             }
         }
         let player = self.first("player")?;
         if self.has(player, "flags") {
             let f = (self.int(player, "flags")? | 8) & !(1 << 23);
-            let nv = like(self.get(player, "flags")?, f).ok_or(Error::Type("player".into(), "flags"))?;
+            let nv =
+                like(self.get(player, "flags")?, f).ok_or(Error::Type("player".into(), "flags"))?;
             self.set(player, "flags", nv)?;
         }
         self.clear_job(trailer_coupled)?;
@@ -1113,7 +1323,9 @@ impl GameSave {
     /// (`player.flags` bit 3 clear), which stock refuses (`no_cancel_first_job`).
     pub fn cancel_job(&mut self, fine: i64, trailer_coupled: bool) -> Result<bool, Error> {
         let player = self.first("player")?;
-        let Some(job_id) = self.id(player, "current_job")? else { return Ok(false) };
+        let Some(job_id) = self.id(player, "current_job")? else {
+            return Ok(false);
+        };
         if self.has(player, "flags") && self.int(player, "flags")? & 8 == 0 {
             return Ok(false);
         }
@@ -1127,7 +1339,13 @@ impl GameSave {
             0
         };
         self.withdraw(fine)?;
-        self.add_profit_entry(ProfitEntry { revenue: -fine, fuel: 0, distance: km, on_job: true, cargo_count: 0 })?;
+        self.add_profit_entry(ProfitEntry {
+            revenue: -fine,
+            fuel: 0,
+            distance: km,
+            on_job: true,
+            cargo_count: 0,
+        })?;
         if trailer_coupled {
             self.empty_coupled_cargo()?;
         }
@@ -1135,7 +1353,8 @@ impl GameSave {
         let econ = self.first("economy")?;
         if self.has(econ, "cancelled_job_count") {
             let n = self.int(econ, "cancelled_job_count")? + 1;
-            let nv = like(self.get(econ, "cancelled_job_count")?, n).ok_or(Error::Type("economy".into(), "cancelled_job_count"))?;
+            let nv = like(self.get(econ, "cancelled_job_count")?, n)
+                .ok_or(Error::Type("economy".into(), "cancelled_job_count"))?;
             self.set(econ, "cancelled_job_count", nv)?;
         }
         Ok(true)
@@ -1147,9 +1366,15 @@ impl GameSave {
     /// stored cab and camera state reset); `current_job` null and the `player_job` unit removed.
     fn clear_job(&mut self, trailer_coupled: bool) -> Result<(), Error> {
         let player = self.first("player")?;
-        let Some(job_id) = self.id(player, "current_job")? else { return Ok(()) };
+        let Some(job_id) = self.id(player, "current_job")? else {
+            return Ok(());
+        };
         let job = self.block_of(&job_id)?;
-        let truck = if self.has(job, "company_truck") { self.id(job, "company_truck")? } else { None };
+        let truck = if self.has(job, "company_truck") {
+            self.id(job, "company_truck")?
+        } else {
+            None
+        };
         let null = || Value::Id(Id::Named(vec![]));
         let poses = self.poses()?;
         // The record drops the trailer when it stays behind, and both vehicles on a quick job.
@@ -1177,7 +1402,16 @@ impl GameSave {
             }
             self.set_ordinal(player, "assigned_vehicles_mode", "none")?;
             let econ = self.first("economy")?;
-            for (f, v) in [("stored_camera_mode", 2), ("stored_actor_state", 0), ("stored_high_beam_style", 0), ("stored_actor_wiper_mode", 0), ("stored_actor_retarder", 0), ("stored_display_mode_on_dashboard", 0), ("stored_display_mode_on_gps", 0), ("stored_dashboard_map_mode", 1)] {
+            for (f, v) in [
+                ("stored_camera_mode", 2),
+                ("stored_actor_state", 0),
+                ("stored_high_beam_style", 0),
+                ("stored_actor_wiper_mode", 0),
+                ("stored_actor_retarder", 0),
+                ("stored_display_mode_on_dashboard", 0),
+                ("stored_display_mode_on_gps", 0),
+                ("stored_dashboard_map_mode", 1),
+            ] {
                 if self.has(econ, f) {
                     if let Some(nv) = like(self.get(econ, f)?, v) {
                         self.set(econ, f, nv)?;
@@ -1215,9 +1449,13 @@ impl GameSave {
     /// game's defs to recognise and are left.
     fn empty_coupled_cargo(&mut self) -> Result<(), Error> {
         let player = self.first("player")?;
-        let Some(job) = self.id(player, "current_job")? else { return Ok(()) };
+        let Some(job) = self.id(player, "current_job")? else {
+            return Ok(());
+        };
         let job = self.block_of(&job)?;
-        if !(self.has(job, "is_trailer_loaded") && matches!(self.get(job, "is_trailer_loaded")?, Value::Bool(1))) {
+        if !(self.has(job, "is_trailer_loaded")
+            && matches!(self.get(job, "is_trailer_loaded")?, Value::Bool(1)))
+        {
             return Ok(());
         }
         self.strip_chain_cargo(true)
@@ -1242,7 +1480,11 @@ impl GameSave {
             }
             if self.has(t, "accessories") {
                 let acc = self.ids(t, "accessories")?;
-                let sids = self.struct_ids.get("vehicle_cargo_accessory").cloned().unwrap_or_default();
+                let sids = self
+                    .struct_ids
+                    .get("vehicle_cargo_accessory")
+                    .cloned()
+                    .unwrap_or_default();
                 let cargo: Vec<Id> = acc.iter().filter(|a| self.block_of(a).ok().is_some_and(|b| matches!(&self.doc.blocks[b], Block::Unit(u) if sids.contains(&u.struct_id)))).cloned().collect();
                 if !cargo.is_empty() {
                     let keep: Vec<Id> = acc.into_iter().filter(|a| !cargo.contains(a)).collect();
@@ -1250,7 +1492,10 @@ impl GameSave {
                     gone.extend(cargo);
                 }
             }
-            next = match self.has(t, "slave_trailer").then(|| self.id(t, "slave_trailer")) {
+            next = match self
+                .has(t, "slave_trailer")
+                .then(|| self.id(t, "slave_trailer"))
+            {
                 Some(r) => r?.map(|id| self.block_of(&id)).transpose()?,
                 None => None,
             };
@@ -1264,7 +1509,9 @@ impl GameSave {
     /// before [`GameSave::finish_delivered_job`]. Pay and XP come from the economy (`r`).
     pub fn job_log_entry(&self, r: &DeliveryResult) -> Result<Option<LogEntry>, Error> {
         let player = self.first("player")?;
-        let Some(job) = self.id(player, "current_job")? else { return Ok(None) };
+        let Some(job) = self.id(player, "current_job")? else {
+            return Ok(None);
+        };
         let job = self.block_of(&job)?;
         let econ = self.first("economy")?;
         let num = |b: usize, f: &'static str| -> Result<f64, Error> {
@@ -1276,8 +1523,19 @@ impl GameSave {
                 _ => self.int(b, f)? as f64,
             })
         };
-        let int = |b: usize, f: &'static str| -> Result<i64, Error> { if self.has(b, f) { self.int(b, f) } else { Ok(0) } };
-        let txt = |f: &'static str| -> String { self.text(job, f).ok().filter(|t| t != "null").unwrap_or_default() };
+        let int = |b: usize, f: &'static str| -> Result<i64, Error> {
+            if self.has(b, f) {
+                self.int(b, f)
+            } else {
+                Ok(0)
+            }
+        };
+        let txt = |f: &'static str| -> String {
+            self.text(job, f)
+                .ok()
+                .filter(|t| t != "null")
+                .unwrap_or_default()
+        };
         let link = |f: &'static str| -> Result<Option<usize>, Error> {
             if !self.has(job, f) {
                 return Ok(None);
@@ -1293,8 +1551,12 @@ impl GameSave {
         let truck = match company_truck {
             Some(t) => Some(t),
             None => match self.poses()? {
-                Some(Poses::Stored(pv)) if self.has(pv, "vehicle") => self.id(pv, "vehicle")?.and_then(|id| self.block_of(&id).ok()),
-                Some(Poses::Player(p)) if self.has(p, "assigned_truck") => self.id(p, "assigned_truck")?.and_then(|id| self.block_of(&id).ok()),
+                Some(Poses::Stored(pv)) if self.has(pv, "vehicle") => self
+                    .id(pv, "vehicle")?
+                    .and_then(|id| self.block_of(&id).ok()),
+                Some(Poses::Player(p)) if self.has(p, "assigned_truck") => self
+                    .id(p, "assigned_truck")?
+                    .and_then(|id| self.block_of(&id).ok()),
                 _ => None,
             },
         };
@@ -1302,11 +1564,19 @@ impl GameSave {
         let truck_id = match truck {
             Some(t) if self.has(t, "accessories") => self
                 .truck_def(t)?
-                .and_then(|p| p.strip_prefix("/def/vehicle/truck/").and_then(|p| p.strip_suffix("/data.sii")).map(|m| format!("vehicle.{m}")))
+                .and_then(|p| {
+                    p.strip_prefix("/def/vehicle/truck/")
+                        .and_then(|p| p.strip_suffix("/data.sii"))
+                        .map(|m| format!("vehicle.{m}"))
+                })
                 .unwrap_or_default(),
             _ => String::new(),
         };
-        let online = self.has(job, "online_job_id") && !matches!(self.get(job, "online_job_id")?, Value::U64(u64::MAX) | Value::I64(-1) | Value::I32(-1));
+        let online = self.has(job, "online_job_id")
+            && !matches!(
+                self.get(job, "online_job_id")?,
+                Value::U64(u64::MAX) | Value::I64(-1) | Value::I32(-1)
+            );
         let special = txt("special");
         let quick = company_truck.is_some() && !online;
         let kind = if !special.is_empty() {
@@ -1332,7 +1602,11 @@ impl GameSave {
             (int(job, "time_upper_limit")? - now).to_string(),
             z(int(job, "urgency")?.to_string()),
             u8::from(r.teleported).to_string(),
-            if sp { "1".into() } else { r.parking.to_string() },
+            if sp {
+                "1".into()
+            } else {
+                r.parking.to_string()
+            },
             z(u8::from(quick).to_string()),
             z(r.pay_before.to_string()),
             int(job, "total_fines")?.to_string(),
@@ -1342,8 +1616,18 @@ impl GameSave {
             kind.to_string(),
             special,
             String::new(),
-            u8::from(self.has(job, "is_articulated") && matches!(self.get(job, "is_articulated")?, Value::Bool(1))).to_string(),
-            format!("{:.3}", trailer.map(|t| num(t, "cargo_mass")).transpose()?.unwrap_or(0.0)),
+            u8::from(
+                self.has(job, "is_articulated")
+                    && matches!(self.get(job, "is_articulated")?, Value::Bool(1)),
+            )
+            .to_string(),
+            format!(
+                "{:.3}",
+                trailer
+                    .map(|t| num(t, "cargo_mass"))
+                    .transpose()?
+                    .unwrap_or(0.0)
+            ),
             int(job, "units_count")?.to_string(),
         ];
         Ok(Some(LogEntry(p)))
@@ -1354,20 +1638,47 @@ impl GameSave {
     /// `cached_jobs_count`. The entry unit goes right after the log's last entry (or the log), and
     /// the `delivery_log_entry` structure is defined first when the save has none. False when the
     /// save has no delivery log.
-    pub fn add_delivery_log_entry(&mut self, params: Vec<String>, counts: bool) -> Result<bool, Error> {
-        let Ok(log) = self.first("delivery_log") else { return Ok(false) };
+    pub fn add_delivery_log_entry(
+        &mut self,
+        params: Vec<String>,
+        counts: bool,
+    ) -> Result<bool, Error> {
+        let Ok(log) = self.first("delivery_log") else {
+            return Ok(false);
+        };
         if !self.has(log, "entries") {
             return Ok(false);
         }
         let mut entries = self.ids(log, "entries")?;
-        let at = entries.last().and_then(|e| self.block_of(e).ok()).unwrap_or(log) + 1;
-        let sid = match self.struct_ids.get("delivery_log_entry").and_then(|v| v.first()) {
+        let at = entries
+            .last()
+            .and_then(|e| self.block_of(e).ok())
+            .unwrap_or(log)
+            + 1;
+        let sid = match self
+            .struct_ids
+            .get("delivery_log_entry")
+            .and_then(|v| v.first())
+        {
             Some(&s) => s,
             None => {
                 let s = self.doc.structs().map(|s| s.id).max().unwrap_or(0) + 1;
-                let def = bsii::Struct { id: s, name: "delivery_log_entry".into(), fields: vec![bsii::Field { ty: 0x02, name: "params".into(), ordinals: vec![] }] };
+                let def = bsii::Struct {
+                    id: s,
+                    name: "delivery_log_entry".into(),
+                    fields: vec![bsii::Field {
+                        ty: 0x02,
+                        name: "params".into(),
+                        ordinals: vec![],
+                    }],
+                };
                 // Before the first unit, with the other definitions.
-                let first_unit = self.doc.blocks.iter().position(|b| matches!(b, Block::Unit(_))).unwrap_or(self.doc.blocks.len());
+                let first_unit = self
+                    .doc
+                    .blocks
+                    .iter()
+                    .position(|b| matches!(b, Block::Unit(_)))
+                    .unwrap_or(self.doc.blocks.len());
                 self.doc.blocks.insert(first_unit, Block::Struct(def));
                 s
             }
@@ -1375,17 +1686,41 @@ impl GameSave {
         if self.field_index(sid, "params").is_none() {
             return Err(Error::NoField("delivery_log_entry".into(), "params"));
         }
-        let fresh = self.by_id.keys().filter_map(|i| if let Id::Nameless(n) = i { Some(*n) } else { None }).max().unwrap_or(0) + 0x10;
+        let fresh = self
+            .by_id
+            .keys()
+            .filter_map(|i| {
+                if let Id::Nameless(n) = i {
+                    Some(*n)
+                } else {
+                    None
+                }
+            })
+            .max()
+            .unwrap_or(0)
+            + 0x10;
         let id = Id::Nameless(fresh);
-        let at = if self.struct_ids.contains_key("delivery_log_entry") { at } else { at + 1 };
-        self.doc.blocks.insert(at, Block::Unit(bsii::Unit { struct_id: sid, id: id.clone(), values: vec![Value::StrArr(params)] }));
+        let at = if self.struct_ids.contains_key("delivery_log_entry") {
+            at
+        } else {
+            at + 1
+        };
+        self.doc.blocks.insert(
+            at,
+            Block::Unit(bsii::Unit {
+                struct_id: sid,
+                id: id.clone(),
+                values: vec![Value::StrArr(params)],
+            }),
+        );
         self.reindex();
         entries.push(id);
         let log = self.first("delivery_log")?;
         self.set(log, "entries", Value::IdArr(entries))?;
         if counts && self.has(log, "cached_jobs_count") {
             let n = self.int(log, "cached_jobs_count")? + 1;
-            let nv = like(self.get(log, "cached_jobs_count")?, n).ok_or(Error::Type("delivery_log".into(), "cached_jobs_count"))?;
+            let nv = like(self.get(log, "cached_jobs_count")?, n)
+                .ok_or(Error::Type("delivery_log".into(), "cached_jobs_count"))?;
             self.set(log, "cached_jobs_count", nv)?;
         }
         Ok(true)
@@ -1402,26 +1737,51 @@ impl GameSave {
             return Ok(0);
         }
         let hq = self.text(player, "hq_city")?;
-        let Some(garage) = self.by_id.keys().find(|i| i.to_string() == format!("garage.{hq}")).cloned() else { return Ok(0) };
+        let Some(garage) = self
+            .by_id
+            .keys()
+            .find(|i| i.to_string() == format!("garage.{hq}"))
+            .cloned()
+        else {
+            return Ok(0);
+        };
         let garage = self.block_of(&garage)?;
         let mut logs: Vec<(Id, bool)> = vec![];
-        if let Some(l) = self.has(garage, "profit_log").then(|| self.id(garage, "profit_log")).transpose()?.flatten() {
+        if let Some(l) = self
+            .has(garage, "profit_log")
+            .then(|| self.id(garage, "profit_log"))
+            .transpose()?
+            .flatten()
+        {
             logs.push((l, true));
         }
         if self.has(garage, "drivers") {
             for d in self.ids(garage, "drivers")? {
                 let Ok(b) = self.block_of(&d) else { continue };
-                let Block::Unit(u) = &self.doc.blocks[b] else { continue };
+                let Block::Unit(u) = &self.doc.blocks[b] else {
+                    continue;
+                };
                 if self.kind_name(u.struct_id) == "driver_player" {
-                    if let Some(l) = self.has(b, "profit_log").then(|| self.id(b, "profit_log")).transpose()?.flatten() {
+                    if let Some(l) = self
+                        .has(b, "profit_log")
+                        .then(|| self.id(b, "profit_log"))
+                        .transpose()?
+                        .flatten()
+                    {
                         logs.push((l, true));
                     }
                     break;
                 }
             }
         }
-        if let (Some(t), true, true) = (self.driven_truck()?, self.has(player, "trucks"), self.has(player, "truck_profit_logs")) {
-            let Block::Unit(u) = &self.doc.blocks[t] else { unreachable!() };
+        if let (Some(t), true, true) = (
+            self.driven_truck()?,
+            self.has(player, "trucks"),
+            self.has(player, "truck_profit_logs"),
+        ) {
+            let Block::Unit(u) = &self.doc.blocks[t] else {
+                unreachable!()
+            };
             let tid = u.id.clone();
             if let Some(i) = self.ids(player, "trucks")?.iter().position(|x| *x == tid) {
                 if let Some(l) = self.ids(player, "truck_profit_logs")?.get(i) {
@@ -1449,16 +1809,28 @@ impl GameSave {
     /// entry; the structure is defined first when the save has none.
     fn push_profit_entry(&mut self, log: usize, e: &ProfitEntry, today: u32) -> Result<(), Error> {
         let mut entries = self.ids(log, "stats_data")?;
-        let at = entries.last().and_then(|x| self.block_of(x).ok()).unwrap_or(log) + 1;
+        let at = entries
+            .last()
+            .and_then(|x| self.block_of(x).ok())
+            .unwrap_or(log)
+            + 1;
         let log_id = match &self.doc.blocks[log] {
             Block::Unit(u) => u.id.clone(),
             _ => unreachable!(),
         };
-        let (sid, at) = match self.struct_ids.get("profit_log_entry").and_then(|v| v.first()) {
+        let (sid, at) = match self
+            .struct_ids
+            .get("profit_log_entry")
+            .and_then(|v| v.first())
+        {
             Some(&s) => (s, at),
             None => {
                 let s = self.doc.structs().map(|s| s.id).max().unwrap_or(0) + 1;
-                let f = |ty: u32, name: &str| bsii::Field { ty, name: name.into(), ordinals: vec![] };
+                let f = |ty: u32, name: &str| bsii::Field {
+                    ty,
+                    name: name.into(),
+                    ordinals: vec![],
+                };
                 let def = bsii::Struct {
                     id: s,
                     name: "profit_log_entry".into(),
@@ -1478,12 +1850,22 @@ impl GameSave {
                         f(0x27, "timestamp_day"),
                     ],
                 };
-                let first_unit = self.doc.blocks.iter().position(|b| matches!(b, Block::Unit(_))).unwrap_or(self.doc.blocks.len());
+                let first_unit = self
+                    .doc
+                    .blocks
+                    .iter()
+                    .position(|b| matches!(b, Block::Unit(_)))
+                    .unwrap_or(self.doc.blocks.len());
                 self.doc.blocks.insert(first_unit, Block::Struct(def));
                 (s, if first_unit < at { at + 1 } else { at })
             }
         };
-        let names: Vec<String> = self.doc.structs().find(|s| s.id == sid).map(|s| s.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
+        let names: Vec<String> = self
+            .doc
+            .structs()
+            .find(|s| s.id == sid)
+            .map(|s| s.fields.iter().map(|f| f.name.clone()).collect())
+            .unwrap_or_default();
         let values = names
             .iter()
             .map(|n| match n.as_str() {
@@ -1497,9 +1879,28 @@ impl GameSave {
                 _ => Value::Token(0),
             })
             .collect();
-        let fresh = self.by_id.keys().filter_map(|i| if let Id::Nameless(n) = i { Some(*n) } else { None }).max().unwrap_or(0) + 0x10;
+        let fresh = self
+            .by_id
+            .keys()
+            .filter_map(|i| {
+                if let Id::Nameless(n) = i {
+                    Some(*n)
+                } else {
+                    None
+                }
+            })
+            .max()
+            .unwrap_or(0)
+            + 0x10;
         let id = Id::Nameless(fresh);
-        self.doc.blocks.insert(at, Block::Unit(bsii::Unit { struct_id: sid, id: id.clone(), values }));
+        self.doc.blocks.insert(
+            at,
+            Block::Unit(bsii::Unit {
+                struct_id: sid,
+                id: id.clone(),
+                values,
+            }),
+        );
         self.reindex();
         entries.push(id);
         let log = self.block_of(&log_id)?;
@@ -1523,18 +1924,32 @@ impl GameSave {
         }
         let mut folded = 0;
         for log_id in self.ids(player, "truck_profit_logs")? {
-            let Ok(log) = self.block_of(&log_id) else { continue };
+            let Ok(log) = self.block_of(&log_id) else {
+                continue;
+            };
             if !self.has(log, "stats_data") {
                 continue;
             }
             let entries = self.ids(log, "stats_data")?;
             let (mut on_job, mut free, mut keep, mut gone) = (0i64, 0i64, vec![], vec![]);
             for x in entries {
-                let Ok(b) = self.block_of(&x) else { keep.push(x); continue };
+                let Ok(b) = self.block_of(&x) else {
+                    keep.push(x);
+                    continue;
+                };
                 if self.has(b, "timestamp_day") && self.int(b, "timestamp_day")? <= cut {
-                    let d = if self.has(b, "distance") { self.int(b, "distance")? } else { 0 };
-                    let job = self.has(b, "distance_on_job") && matches!(self.get(b, "distance_on_job")?, Value::Bool(1));
-                    if job { on_job += d } else { free += d }
+                    let d = if self.has(b, "distance") {
+                        self.int(b, "distance")?
+                    } else {
+                        0
+                    };
+                    let job = self.has(b, "distance_on_job")
+                        && matches!(self.get(b, "distance_on_job")?, Value::Bool(1));
+                    if job {
+                        on_job += d
+                    } else {
+                        free += d
+                    }
                     gone.push(b);
                 } else {
                     keep.push(x);
@@ -1545,7 +1960,8 @@ impl GameSave {
             }
             for (f, add) in [("acc_distance_on_job", on_job), ("acc_distance_free", free)] {
                 if add != 0 && self.has(log, f) {
-                    let nv = like(self.get(log, f)?, self.int(log, f)? + add).ok_or(Error::Type("profit_log".into(), f))?;
+                    let nv = like(self.get(log, f)?, self.int(log, f)? + add)
+                        .ok_or(Error::Type("profit_log".into(), f))?;
                     self.set(log, f, nv)?;
                 }
             }
@@ -1583,7 +1999,10 @@ impl GameSave {
         if drop == 0 {
             return Ok(());
         }
-        let mut gone: Vec<usize> = entries[..drop].iter().filter_map(|x| self.block_of(x).ok()).collect();
+        let mut gone: Vec<usize> = entries[..drop]
+            .iter()
+            .filter_map(|x| self.block_of(x).ok())
+            .collect();
         self.set(log, "stats_data", Value::IdArr(entries[drop..].to_vec()))?;
         gone.sort_unstable();
         for b in gone.into_iter().rev() {
@@ -1596,7 +2015,14 @@ impl GameSave {
     /// Rebuilds the id and structure indices after blocks were added or removed.
     fn reindex(&mut self) {
         let text = self.text;
-        let doc = std::mem::replace(&mut self.doc, Document { version: 0, blocks: vec![], trailer: vec![] });
+        let doc = std::mem::replace(
+            &mut self.doc,
+            Document {
+                version: 0,
+                blocks: vec![],
+                trailer: vec![],
+            },
+        );
         *self = GameSave::new(doc);
         self.text = text;
     }
@@ -1617,7 +2043,11 @@ impl GameSave {
 
     /// Sets a field when the unit has it.
     fn set_if(&mut self, block: usize, field: &'static str, v: Value) -> Result<(), Error> {
-        if self.has(block, field) { self.set(block, field, v) } else { Ok(()) }
+        if self.has(block, field) {
+            self.set(block, field, v)
+        } else {
+            Ok(())
+        }
     }
 
     /// Sets an ordinal field by its text (`none`, `truck`); left as is when the save has no such field
@@ -1629,7 +2059,9 @@ impl GameSave {
         if !self.has(econ, "screen_access_list") {
             return Ok(false);
         }
-        let Value::StrArr(list) = self.get(econ, "screen_access_list")? else { return Ok(false) };
+        let Value::StrArr(list) = self.get(econ, "screen_access_list")? else {
+            return Ok(false);
+        };
         if !list.iter().any(|s| s == screen) {
             return Ok(false);
         }
@@ -1641,9 +2073,17 @@ impl GameSave {
     /// Whether an ordinal field holds the word `text` (by the structure's ordinal table; a text save
     /// holds the word itself).
     fn ordinal_is(&self, block: usize, field: &'static str, text: &str) -> bool {
-        let Block::Unit(u) = &self.doc.blocks[block] else { return false };
+        let Block::Unit(u) = &self.doc.blocks[block] else {
+            return false;
+        };
         match self.get(block, field) {
-            Ok(Value::Ordinal(o)) => self.doc.structs().find(|s| s.id == u.struct_id).and_then(|s| s.fields.iter().find(|f| f.name == field)).and_then(|f| f.ordinals.iter().find(|x| x.0 == *o)).is_some_and(|x| x.1 == text),
+            Ok(Value::Ordinal(o)) => self
+                .doc
+                .structs()
+                .find(|s| s.id == u.struct_id)
+                .and_then(|s| s.fields.iter().find(|f| f.name == field))
+                .and_then(|f| f.ordinals.iter().find(|x| x.0 == *o))
+                .is_some_and(|x| x.1 == text),
             Ok(_) => self.text(block, field).is_ok_and(|t| t == text),
             Err(_) => false,
         }
@@ -1653,9 +2093,17 @@ impl GameSave {
         if !self.has(block, field) {
             return Ok(());
         }
-        let Block::Unit(u) = &self.doc.blocks[block] else { unreachable!() };
+        let Block::Unit(u) = &self.doc.blocks[block] else {
+            unreachable!()
+        };
         let sid = u.struct_id;
-        let ord = self.doc.structs().find(|s| s.id == sid).and_then(|s| s.fields.iter().find(|f| f.name == field)).and_then(|f| f.ordinals.iter().find(|o| o.1 == text)).map(|o| o.0);
+        let ord = self
+            .doc
+            .structs()
+            .find(|s| s.id == sid)
+            .and_then(|s| s.fields.iter().find(|f| f.name == field))
+            .and_then(|f| f.ordinals.iter().find(|o| o.1 == text))
+            .map(|o| o.0);
         match ord {
             Some(o) => self.set(block, field, Value::Ordinal(o)),
             // Text has no ordinal tables: the value is the word itself.
@@ -1673,7 +2121,10 @@ impl GameSave {
         if !self.has(econ, "visited_cities") {
             return Ok(());
         }
-        let (v, n) = match (self.get(econ, "visited_cities")?.clone(), bsii::token_from_str(city)) {
+        let (v, n) = match (
+            self.get(econ, "visited_cities")?.clone(),
+            bsii::token_from_str(city),
+        ) {
             (Value::TokenArr(a), Some(t)) if a.contains(&t) => return Ok(()),
             (Value::TokenArr(mut a), Some(t)) => {
                 a.push(t);
@@ -1701,8 +2152,22 @@ impl GameSave {
 
     /// Removes units by id and rebuilds the id index. Ids not in the save are ignored.
     fn remove_units(&mut self, ids: &[Id]) {
-        self.doc.blocks.retain(|b| !matches!(b, Block::Unit(u) if ids.contains(&u.id)));
-        self.by_id = self.doc.blocks.iter().enumerate().filter_map(|(i, b)| if let Block::Unit(u) = b { Some((u.id.clone(), i)) } else { None }).collect();
+        self.doc
+            .blocks
+            .retain(|b| !matches!(b, Block::Unit(u) if ids.contains(&u.id)));
+        self.by_id = self
+            .doc
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| {
+                if let Block::Unit(u) = b {
+                    Some((u.id.clone(), i))
+                } else {
+                    None
+                }
+            })
+            .collect();
     }
 
     /// A placement in this document's layout: 7 absolute floats in BSII v1, 8 with the bias
@@ -1710,7 +2175,15 @@ impl GameSave {
     fn encode_place(&self, pos: [f64; 3], rot: [f32; 4]) -> Vec<u32> {
         if self.doc.version == 1 {
             let p = pos.map(|v| (v as f32).to_bits());
-            vec![p[0], p[1], p[2], rot[0].to_bits(), rot[1].to_bits(), rot[2].to_bits(), rot[3].to_bits()]
+            vec![
+                p[0],
+                p[1],
+                p[2],
+                rot[0].to_bits(),
+                rot[1].to_bits(),
+                rot[2].to_bits(),
+                rot[3].to_bits(),
+            ]
         } else {
             bsii::encode_placement(pos, rot)
         }

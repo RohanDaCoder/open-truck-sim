@@ -31,7 +31,10 @@ fn lateral(points: &[[f64; 3]], end: [f64; 3]) -> f64 {
     if len < 1.0 {
         return 0.0;
     }
-    points.iter().map(|p| (((p[0] - a[0]) * dz - (p[2] - a[2]) * dx) / len).abs()).fold(0.0, f64::max)
+    points
+        .iter()
+        .map(|p| (((p[0] - a[0]) * dz - (p[2] - a[2]) * dx) / len).abs())
+        .fold(0.0, f64::max)
 }
 
 fn run_from(g: &Graph, first: u32, lat: f64, dy: f64, radius: f64) -> Run {
@@ -63,7 +66,9 @@ fn run_from(g: &Graph, first: u32, lat: f64, dy: f64, radius: f64) -> Run {
                         if d >= 25.0 {
                             let h = dx.atan2(dz);
                             if let Some(h0) = *heading {
-                                let turn = (h - h0 + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+                                let turn = (h - h0 + std::f64::consts::PI)
+                                    .rem_euclid(std::f64::consts::TAU)
+                                    - std::f64::consts::PI;
                                 bent = turn.abs() > d / radius;
                             }
                             (*from, *heading) = (p, Some(h));
@@ -89,7 +94,11 @@ fn run_from(g: &Graph, first: u32, lat: f64, dy: f64, radius: f64) -> Run {
         prefab_edges += usize::from(e.kind == kind::PREFAB);
         signals += usize::from(e.has_signal());
         if e.speed_kph != 0 {
-            speed = if speed == 0 { e.speed_kph } else { speed.min(e.speed_kph) };
+            speed = if speed == 0 {
+                e.speed_kph
+            } else {
+                speed.min(e.speed_kph)
+            };
         }
         last_edge = edge;
         visited.push(edge);
@@ -100,15 +109,34 @@ fn run_from(g: &Graph, first: u32, lat: f64, dy: f64, radius: f64) -> Run {
     }
     let start = points.first().copied().unwrap_or_default();
     let end = points.last().copied().unwrap_or_default();
-    let lateral = if points.len() > 2 { lateral(&points, end) } else { 0.0 };
-    Run { length, start, end, y_min, y_max, lateral, edges, prefab_edges, signals, speed_kph: speed, first_edge: first, last_edge }
+    let lateral = if points.len() > 2 {
+        lateral(&points, end)
+    } else {
+        0.0
+    };
+    Run {
+        length,
+        start,
+        end,
+        y_min,
+        y_max,
+        lateral,
+        edges,
+        prefab_edges,
+        signals,
+        speed_kph: speed,
+        first_edge: first,
+        last_edge,
+    }
 }
 
 pub fn find(g: &Graph, lat: f64, dy: f64, radius: f64, keep: usize) -> Vec<Run> {
     let mut runs: Vec<Run> = (0..g.edges.len() as u32)
         .filter(|&e| {
             let x = &g.edges[e as usize];
-            x.kind == kind::ROAD && x.flags & (eflag::NOT_ROAD_LANE | eflag::OFF_NETWORK) == 0 && x.flags & eflag::MAIN != 0
+            x.kind == kind::ROAD
+                && x.flags & (eflag::NOT_ROAD_LANE | eflag::OFF_NETWORK) == 0
+                && x.flags & eflag::MAIN != 0
         })
         .map(|e| run_from(g, e, lat, dy, radius))
         .filter(|r| r.length > 500.0)
@@ -123,15 +151,37 @@ pub fn find(g: &Graph, lat: f64, dy: f64, radius: f64, keep: usize) -> Vec<Run> 
 
 pub fn main(game: &Path, lat: f64, dy: f64, radius: f64, keep: usize) -> Result<()> {
     let path = cache::path_for(game)?;
-    let g = cache::load(&path).with_context(|| format!("{}: build it with `wts-nav build`", path.display()))?;
-    println!("map {}, {} edges; runs within {lat} m of their chord and {dy} m of height", g.map, g.edges.len());
-    println!("length m | start x,y,z | forward x,z | end x,z | height range m | lateral m | edges (prefab, signals) | limit km/h | first edge");
+    let g = cache::load(&path)
+        .with_context(|| format!("{}: build it with `wts-nav build`", path.display()))?;
+    println!(
+        "map {}, {} edges; runs within {lat} m of their chord and {dy} m of height",
+        g.map,
+        g.edges.len()
+    );
+    println!(
+        "length m | start x,y,z | forward x,z | end x,z | height range m | lateral m | edges (prefab, signals) | limit km/h | first edge"
+    );
     for r in find(&g, lat, dy, radius, keep) {
         let (dx, dz) = (r.end[0] - r.start[0], r.end[2] - r.start[2]);
         let l = (dx * dx + dz * dz).sqrt();
         println!(
             "{:8.0} | {:.1},{:.2},{:.1} | {:.4},{:.4} | {:.1},{:.1} | {:.2}..{:.2} | {:.2} | {} ({}, {}) | {} | {}",
-            r.length, r.start[0], r.start[1], r.start[2], dx / l, dz / l, r.end[0], r.end[2], r.y_min, r.y_max, r.lateral, r.edges, r.prefab_edges, r.signals, r.speed_kph, r.first_edge
+            r.length,
+            r.start[0],
+            r.start[1],
+            r.start[2],
+            dx / l,
+            dz / l,
+            r.end[0],
+            r.end[2],
+            r.y_min,
+            r.y_max,
+            r.lateral,
+            r.edges,
+            r.prefab_edges,
+            r.signals,
+            r.speed_kph,
+            r.first_edge
         );
     }
     Ok(())

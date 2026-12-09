@@ -38,7 +38,13 @@ pub(crate) struct Set {
 
 impl Default for Set {
     fn default() -> Self {
-        Set { chunk: None, pending: None, buf: None, locals: Vec::new(), origin: DVec3::ZERO }
+        Set {
+            chunk: None,
+            pending: None,
+            buf: None,
+            locals: Vec::new(),
+            origin: DVec3::ZERO,
+        }
     }
 }
 
@@ -61,9 +67,19 @@ impl Renderer {
         if n > MAX_MOVER_INSTANCES {
             bail!("the moving set has at most {MAX_MOVER_INSTANCES} instances, got {n}");
         }
-        self.movers.sets[set].locals = chunk.flat.instances.iter().map(|i| (Vec3::ZERO, i.hi[3], Mat3::ZERO)).collect();
+        self.movers.sets[set].locals = chunk
+            .flat
+            .instances
+            .iter()
+            .map(|i| (Vec3::ZERO, i.hi[3], Mat3::ZERO))
+            .collect();
         if self.movers.sets[set].buf.is_none() {
-            let buf = self.ctx.buffer(MAX_MOVER_INSTANCES as u64 * ELEM[A_INST], vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu, "mover instances")?;
+            let buf = self.ctx.buffer(
+                MAX_MOVER_INSTANCES as u64 * ELEM[A_INST],
+                vk::BufferUsageFlags::TRANSFER_SRC,
+                MemoryLocation::CpuToGpu,
+                "mover instances",
+            )?;
             self.movers.sets[set].buf = Some(buf);
         }
         let id = self.add_chunk_shared(SectorId::new(0, 0), chunk)?;
@@ -94,11 +110,17 @@ impl Renderer {
     /// hidden) and returns true. From then on instance indices refer to the new chunk. No allocation past the first
     /// set (the instance list keeps its capacity).
     pub fn swap_movers_in(&mut self, set: usize) -> bool {
-        let Some(id) = self.movers.sets[set].pending else { return false };
+        let Some(id) = self.movers.sets[set].pending else {
+            return false;
+        };
         if !self.chunk_ready(id) {
             return false;
         }
-        let n = self.chunks.get(id.slot as usize).and_then(|c| c.as_ref()).map_or(0, |c| c.ranges[A_INST].1 as usize);
+        let n = self
+            .chunks
+            .get(id.slot as usize)
+            .and_then(|c| c.as_ref())
+            .map_or(0, |c| c.ranges[A_INST].1 as usize);
         if let Some(old) = self.movers.sets[set].chunk.replace(id) {
             self.remove_chunk(old);
         }
@@ -147,7 +169,11 @@ impl Renderer {
     pub fn set_mover_in(&mut self, set: usize, index: usize, local: Vec3, basis: Mat3) {
         if let Some(l) = self.movers.sets[set].locals.get_mut(index) {
             l.0 = local;
-            l.1 = basis.x_axis.length().max(basis.y_axis.length()).max(basis.z_axis.length());
+            l.1 = basis
+                .x_axis
+                .length()
+                .max(basis.y_axis.length())
+                .max(basis.z_axis.length());
             l.2 = basis;
         }
     }
@@ -170,16 +196,28 @@ impl Renderer {
     }
 
     fn record_set(&mut self, set: usize) {
-        let Some(id) = self.movers.sets[set].chunk else { return };
-        let Some(c) = self.chunks.get(id.slot as usize).and_then(|c| c.as_ref()).filter(|c| c.generation == id.generation) else { return };
+        let Some(id) = self.movers.sets[set].chunk else {
+            return;
+        };
+        let Some(c) = self
+            .chunks
+            .get(id.slot as usize)
+            .and_then(|c| c.as_ref())
+            .filter(|c| c.generation == id.generation)
+        else {
+            return;
+        };
         if c.ready_seq > self.done_seq {
             return;
         }
         let (slot, first, count) = (id.slot, c.ranges[A_INST].0, c.ranges[A_INST].1);
         let n = (count as usize).min(self.movers.sets[set].locals.len());
         let s = &mut self.movers.sets[set];
-        let (Some(buf), true) = (s.buf.as_mut(), n > 0) else { return };
-        let out: &mut [Instance] = bytemuck::cast_slice_mut(&mut buf.mapped()[..n * ELEM[A_INST] as usize]);
+        let (Some(buf), true) = (s.buf.as_mut(), n > 0) else {
+            return;
+        };
+        let out: &mut [Instance] =
+            bytemuck::cast_slice_mut(&mut buf.mapped()[..n * ELEM[A_INST] as usize]);
         for (o, (p, scale, b)) in out.iter_mut().zip(&s.locals) {
             *o = Instance {
                 hi: [p.x, p.y, p.z, *scale],
@@ -189,19 +227,29 @@ impl Renderer {
                 c2: [b.z_axis.x, b.z_axis.y, b.z_axis.z, 0.0],
             };
         }
-        let region = [vk::BufferCopy::default().dst_offset(u64::from(first) * ELEM[A_INST]).size(n as u64 * ELEM[A_INST])];
+        let region = [vk::BufferCopy::default()
+            .dst_offset(u64::from(first) * ELEM[A_INST])
+            .size(n as u64 * ELEM[A_INST])];
         let src = self.movers.sets[set].buf.as_ref().map(|b| b.buf);
         if let Some(src) = src {
-            unsafe { self.ctx.device.cmd_copy_buffer(self.cb, src, self.arenas[A_INST].buf.buf, &region) };
+            unsafe {
+                self.ctx
+                    .device
+                    .cmd_copy_buffer(self.cb, src, self.arenas[A_INST].buf.buf, &region)
+            };
         }
     }
 
     pub(crate) fn write_movers_offset(&mut self, cam: &Camera) {
         for set in 0..MOVER_SETS {
-            let Some(id) = self.movers.sets[set].chunk else { continue };
+            let Some(id) = self.movers.sets[set].chunk else {
+                continue;
+            };
             let o = (self.movers.sets[set].origin - DVec3::from_array(cam.position)).as_vec3();
             let at = id.slot as usize * 16;
-            let Some(out) = self.chunk_buf.mapped().get_mut(at..at + 16) else { continue };
+            let Some(out) = self.chunk_buf.mapped().get_mut(at..at + 16) else {
+                continue;
+            };
             let out: &mut [f32; 4] = bytemuck::from_bytes_mut(out);
             if out[3] != 0.0 {
                 *out = [o.x, o.y, o.z, 1.0];

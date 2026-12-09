@@ -70,28 +70,58 @@ fn heading(dir: DVec3, flips: u32) -> DQuat {
 }
 
 /// Posts of every Road item of `map` whose posts fall inside `area`; how many were placed is `wants.len()` growth.
-pub(crate) fn collect(_vfs: &wts_formats::vfs::Vfs, defs: &WorldDefs, map: &Loaded, area: &Region, wants: &mut Vec<ModelWant>) -> usize {
+pub(crate) fn collect(
+    _vfs: &wts_formats::vfs::Vfs,
+    defs: &WorldDefs,
+    map: &Loaded,
+    area: &Region,
+    wants: &mut Vec<ModelWant>,
+) -> usize {
     let before = wants.len();
     for item in &map.items {
-        let ItemData::Road(r) = &item.data else { continue };
-        let Some(DataPayload::Road(d)) = map.data.get(&item.header.uid) else { continue };
-        let (Some(a), Some(b)) = (map.node(r.node0_uid), map.node(r.node1_uid)) else { continue };
-        if !area.near_curve(node_position(a), node_position(b)) && !area.holds_curve(node_position(a), node_position(b)) {
+        let ItemData::Road(r) = &item.data else {
+            continue;
+        };
+        let Some(DataPayload::Road(d)) = map.data.get(&item.header.uid) else {
+            continue;
+        };
+        let (Some(a), Some(b)) = (map.node(r.node0_uid), map.node(r.node1_uid)) else {
+            continue;
+        };
+        if !area.near_curve(node_position(a), node_position(b))
+            && !area.holds_curve(node_position(a), node_position(b))
+        {
             continue;
         }
         let shift = item.header.flags & SHIFT_HEADER != 0 || r.road_flags & SHIFT_ROAD != 0;
-        let slots = [(1.0, &d.right.models[0], r.right_road_height), (1.0, &d.right.models[1], r.right_road_height), (-1.0, &d.left.models[0], r.left_road_height), (-1.0, &d.left.models[1], r.left_road_height)];
+        let slots = [
+            (1.0, &d.right.models[0], r.right_road_height),
+            (1.0, &d.right.models[1], r.right_road_height),
+            (-1.0, &d.left.models[0], r.left_road_height),
+            (-1.0, &d.left.models[1], r.left_road_height),
+        ];
         for (slot, (sign, m, height)) in slots.into_iter().enumerate() {
             let spacing = m.distance.to_f64();
             if m.model.0 == 0 || spacing <= 0.0 {
                 continue;
             }
-            let Some(unit) = defs.signs.get(&m.model.to_string()) else { continue };
-            let Some(pmd) = unit.get("model_desc") else { continue };
+            let Some(unit) = defs.signs.get(&m.model.to_string()) else {
+                continue;
+            };
+            let Some(pmd) = unit.get("model_desc") else {
+                continue;
+            };
             let look = unit.get("look_name").map_or(0, wts_formats::token);
             let lateral = sign * m.offset.to_f64();
             let flips = u32::from(lateral <= 0.0) + u32::from(r.road_flags & FLIP_BITS[slot] != 0);
-            let post = Post { length: f64::from(r.length), spacing, lateral, height: height.to_f64(), flips, shift };
+            let post = Post {
+                length: f64::from(r.length),
+                spacing,
+                lateral,
+                height: height.to_f64(),
+                flips,
+                shift,
+            };
             lay(a, b, &post, pmd, look, area, wants);
         }
     }
@@ -118,19 +148,41 @@ fn places(curve: &CurveRec, post: &Post) -> Vec<(DVec3, DQuat)> {
         .map(|s| {
             let (p, right, _up, fwd) = curve.frame_road((s / post.length).clamp(0.0, 1.0));
             let pos = p + right * post.lateral + DVec3::Y * post.height;
-            let flat = DVec3::new(fwd.x, 0.0, fwd.z).try_normalize().unwrap_or(DVec3::NEG_Z);
+            let flat = DVec3::new(fwd.x, 0.0, fwd.z)
+                .try_normalize()
+                .unwrap_or(DVec3::NEG_Z);
             (pos, heading(flat, post.flips))
         })
         .collect()
 }
 
-fn lay(a: &Node, b: &Node, post: &Post, pmd: &str, look: u64, area: &Region, wants: &mut Vec<ModelWant>) {
+fn lay(
+    a: &Node,
+    b: &Node,
+    post: &Post,
+    pmd: &str,
+    look: u64,
+    area: &Region,
+    wants: &mut Vec<ModelWant>,
+) {
     let curve = CurveRec::from_nodes(a, b).with_node_roll(a, b);
     for (pos, rot) in places(&curve, post) {
         if !area.holds(pos.to_array()) {
             continue;
         }
-        wants.push(ModelWant { pmd: pmd.to_string(), look, variant: 0, parts: Vec::new(), tints: Vec::new(), hide: Vec::new(), body: Body::None, instance: Instance { position: pos.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) } });
+        wants.push(ModelWant {
+            pmd: pmd.to_string(),
+            look,
+            variant: 0,
+            parts: Vec::new(),
+            tints: Vec::new(),
+            hide: Vec::new(),
+            body: Body::None,
+            instance: Instance {
+                position: pos.to_array(),
+                basis: basis(rot.as_quat(), Vec3::ONE),
+            },
+        });
     }
 }
 
@@ -175,7 +227,14 @@ mod tests {
     #[test]
     fn offset_is_from_the_centre_line_with_height() {
         let curve = CurveRec::line([0.0, 10.0, 0.0], [0.0, 10.0, -100.0]);
-        let post = Post { length: 100.0, spacing: 30.0, lateral: -4.0, height: 0.5, flips: 1, shift: false };
+        let post = Post {
+            length: 100.0,
+            spacing: 30.0,
+            lateral: -4.0,
+            height: 0.5,
+            flips: 1,
+            shift: false,
+        };
         let got = places(&curve, &post);
         assert_eq!(got.len(), 3);
         // Heading north (-Z); right is +X; left side at x = -4, 10.5 m up, 20 m in.

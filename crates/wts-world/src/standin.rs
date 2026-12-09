@@ -30,8 +30,19 @@ fn model(vfs: &Vfs, pmd: &str) -> Option<Arc<Model>> {
     if let Some(m) = memo.lock().unwrap_or_else(PoisonError::into_inner).get(pmd) {
         return m.clone();
     }
-    let m = Model::load(vfs, pmd).ok().filter(|m| m.desc.materials.iter().flatten().any(|mat| is_stand_in(vfs, mat))).map(Arc::new);
-    memo.lock().unwrap_or_else(PoisonError::into_inner).insert(pmd.to_string(), m.clone());
+    let m = Model::load(vfs, pmd)
+        .ok()
+        .filter(|m| {
+            m.desc
+                .materials
+                .iter()
+                .flatten()
+                .any(|mat| is_stand_in(vfs, mat))
+        })
+        .map(Arc::new);
+    memo.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(pmd.to_string(), m.clone());
     m
 }
 
@@ -51,10 +62,17 @@ pub(crate) struct Placed<'a> {
 /// The stand-in pieces of a placed prefab as a ground mesh, and the model's material numbers
 /// (in its look) that the mesh replaces. `None` when the model has no such piece or the prefab
 /// has no ground to give.
-pub(crate) fn prefab_ground(vfs: &Vfs, defs: &WorldDefs, w: &Placed<'_>) -> Option<(Built, Vec<u32>)> {
+pub(crate) fn prefab_ground(
+    vfs: &Vfs,
+    defs: &WorldDefs,
+    w: &Placed<'_>,
+) -> Option<(Built, Vec<u32>)> {
     let m = model(vfs, w.pmd)?;
     let mats = m.desc.materials.get(m.look_index(w.look))?;
-    let stand: Vec<u32> = (0..mats.len()).filter(|&i| is_stand_in(vfs, &mats[i])).map(|i| i as u32).collect();
+    let stand: Vec<u32> = (0..mats.len())
+        .filter(|&i| is_stand_in(vfs, &mats[i]))
+        .map(|i| i as u32)
+        .collect();
     if stand.is_empty() {
         return None;
     }
@@ -64,31 +82,65 @@ pub(crate) fn prefab_ground(vfs: &Vfs, defs: &WorldDefs, w: &Placed<'_>) -> Opti
         .into_iter()
         .flat_map(|d| d.quads.iter().enumerate())
         .filter(|(_, q)| !q.materials.is_empty())
-        .filter_map(|(k, q)| Some((w.at + w.rot * Vec3::from(w.desc.nodes.get(k)?.position).as_dvec3(), inner_ground(defs, q)?)))
+        .filter_map(|(k, q)| {
+            Some((
+                w.at + w.rot * Vec3::from(w.desc.nodes.get(k)?.position).as_dvec3(),
+                inner_ground(defs, q)?,
+            ))
+        })
         .collect();
     if std::env::var_os("WTS_STANDIN_DEBUG").is_some() {
-        eprintln!("stand-in {} at {:.0} {:.0}: materials {stand:?}, grounds {:?}", w.pmd, w.at.x, w.at.z, grounds.iter().map(|g| g.1.as_str()).collect::<Vec<_>>());
+        eprintln!(
+            "stand-in {} at {:.0} {:.0}: materials {stand:?}, grounds {:?}",
+            w.pmd,
+            w.at.x,
+            w.at.z,
+            grounds.iter().map(|g| g.1.as_str()).collect::<Vec<_>>()
+        );
     }
     if grounds.is_empty() {
         return None;
     }
     let variant = m.variant_index(w.prefab.head.variant.0);
-    let listed = wts_formats::optional_parts(&w.prefab.head.additional_parts.iter().map(|t| t.0).collect::<Vec<u64>>(), w.flags & wts_formats::PREFAB_REDUCE_PARTS != 0);
+    let listed = wts_formats::optional_parts(
+        &w.prefab
+            .head
+            .additional_parts
+            .iter()
+            .map(|t| t.0)
+            .collect::<Vec<u64>>(),
+        w.flags & wts_formats::PREFAB_REDUCE_PARTS != 0,
+    );
     let mut built = Built::new(MeshClass::Sidewalk, w.at);
     for piece in &m.pieces {
-        let extra = m.part_names.get(piece.part).is_some_and(|name| listed.contains(name));
-        let shown = (w.prefab.head.variant.0 != ONLY_PARTS && m.shows(variant, piece.part)) || extra;
+        let extra = m
+            .part_names
+            .get(piece.part)
+            .is_some_and(|name| listed.contains(name));
+        let shown =
+            (w.prefab.head.variant.0 != ONLY_PARTS && m.shows(variant, piece.part)) || extra;
         if !shown || !stand.contains(&(piece.material as u32)) || piece.positions.is_empty() {
             continue;
         }
-        let world: Vec<DVec3> = piece.positions.iter().map(|v| w.at + w.rot * Vec3::from(*v).as_dvec3()).collect();
+        let world: Vec<DVec3> = piece
+            .positions
+            .iter()
+            .map(|v| w.at + w.rot * Vec3::from(*v).as_dvec3())
+            .collect();
         let centre = world.iter().sum::<DVec3>() / world.len() as f64;
-        let Some((_, ground)) = grounds.iter().min_by(|a, b| a.0.distance_squared(centre).total_cmp(&b.0.distance_squared(centre))) else { continue };
+        let Some((_, ground)) = grounds.iter().min_by(|a, b| {
+            a.0.distance_squared(centre)
+                .total_cmp(&b.0.distance_squared(centre))
+        }) else {
+            continue;
+        };
         let batch = built.batches.entry(ground.clone()).or_default();
         let base = batch.pos.len() as u32;
         for (p, n) in world.iter().zip(&piece.normals) {
             batch.pos.push((*p - built.anchor).as_vec3().to_array());
-            batch.nrm.push((w.rot * Vec3::from(*n).as_dvec3()).as_vec3().to_array());
+            batch
+                .nrm
+                .push((w.rot * Vec3::from(*n).as_dvec3()).as_vec3().to_array());
             batch.uv.push(ground_uv(built.anchor, *p));
         }
         batch.idx.extend(piece.indices.iter().map(|i| base + i));
@@ -100,7 +152,13 @@ pub(crate) fn prefab_ground(vfs: &Vfs, defs: &WorldDefs, w: &Placed<'_>) -> Opti
 /// template laid `offset` off the line (negative when it crosses the line).
 pub(crate) fn template_inner(template: &Model, variant: u64, offset: f32) -> f32 {
     let variant = template.variant_index(variant);
-    template.pieces.iter().filter(|p| template.shows(variant, p.part)).flat_map(|p| &p.positions).map(|p| p[0] + offset).fold(f32::MAX, f32::min)
+    template
+        .pieces
+        .iter()
+        .filter(|p| template.shows(variant, p.part))
+        .flat_map(|p| &p.positions)
+        .map(|p| p[0] + offset)
+        .fold(f32::MAX, f32::min)
 }
 
 /// The ground between the two carriageways of a road whose look sets them apart (`road_offset`).
@@ -113,7 +171,14 @@ pub(crate) fn template_inner(template: &Model, variant: u64, offset: f32) -> f32
 /// Source: the payload's field names (SCS modding wiki map format, as parsed by `rw_scsmap`) and
 /// the stock picture of I-5 in the Central Valley (-111891, -20228), where the median is ground.
 /// The flat shape is our own.
-pub(crate) fn median_ground(a: &wts_formats::map::Node, b: &wts_formats::map::Node, length: f64, inner: [f32; 2], material: &str, out: &mut Built) {
+pub(crate) fn median_ground(
+    a: &wts_formats::map::Node,
+    b: &wts_formats::map::Node,
+    length: f64,
+    inner: [f32; 2],
+    material: &str,
+    out: &mut Built,
+) {
     let (right, left) = (f64::from(inner[0]), f64::from(inner[1]));
     if right + left < 0.3 || length < 0.5 {
         return;
@@ -132,8 +197,11 @@ pub(crate) fn median_ground(a: &wts_formats::map::Node, b: &wts_formats::map::No
     }
     for r in 0..rows as u32 {
         let v = base + r * 2;
-        let quad = [v, v + 1, v + 2, v + 3].map(|i| DVec3::from(Vec3::from(batch.pos[i as usize]).as_dvec3()));
-        batch.idx.extend(crate::terrain::quad_indices(quad).map(|i| v + i));
+        let quad = [v, v + 1, v + 2, v + 3]
+            .map(|i| DVec3::from(Vec3::from(batch.pos[i as usize]).as_dvec3()));
+        batch
+            .idx
+            .extend(crate::terrain::quad_indices(quad).map(|i| v + i));
     }
 }
 
@@ -144,13 +212,20 @@ fn terrain_model(vfs: &Vfs, pmd: &str) -> Option<Arc<Model>> {
     if let Some(m) = memo.lock().unwrap_or_else(PoisonError::into_inner).get(pmd) {
         return m.clone();
     }
-    let m = Model::load(vfs, pmd).ok().filter(|m| m.part_names.iter().any(|n| is_terrain_part(*n))).map(Arc::new);
-    memo.lock().unwrap_or_else(PoisonError::into_inner).insert(pmd.to_string(), m.clone());
+    let m = Model::load(vfs, pmd)
+        .ok()
+        .filter(|m| m.part_names.iter().any(|n| is_terrain_part(*n)))
+        .map(Arc::new);
+    memo.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(pmd.to_string(), m.clone());
     m
 }
 
 fn is_terrain_part(name: u64) -> bool {
-    wts_formats::map::Token(name).to_string().starts_with("terrain_")
+    wts_formats::map::Token(name)
+        .to_string()
+        .starts_with("terrain_")
 }
 
 /// The `terrain_*` parts of a placed model as ground in the item's own terrain material, and the
@@ -163,13 +238,30 @@ fn is_terrain_part(name: u64) -> bool {
 /// those places show the ground the item names, not dirt. A material that other parts of the
 /// model also use stays in the model's draws, and its terrain pieces with it.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn model_ground(vfs: &Vfs, pmd: &str, look: u64, variant: u64, parts: &[u64], material: &str, at: DVec3, basis: glam::Mat3) -> Option<(Built, Vec<u32>)> {
+pub(crate) fn model_ground(
+    vfs: &Vfs,
+    pmd: &str,
+    look: u64,
+    variant: u64,
+    parts: &[u64],
+    material: &str,
+    at: DVec3,
+    basis: glam::Mat3,
+) -> Option<(Built, Vec<u32>)> {
     let m = terrain_model(vfs, pmd)?;
     let _ = look;
     let v = m.variant_index(variant);
-    let shown = |part: usize| (variant != ONLY_PARTS && m.shows(v, part)) || m.part_names.get(part).is_some_and(|n| parts.contains(n));
+    let shown = |part: usize| {
+        (variant != ONLY_PARTS && m.shows(v, part))
+            || m.part_names.get(part).is_some_and(|n| parts.contains(n))
+    };
     let terrain = |part: usize| m.part_names.get(part).is_some_and(|n| is_terrain_part(*n));
-    let shared: Vec<u32> = m.pieces.iter().filter(|p| !terrain(p.part)).map(|p| p.material as u32).collect();
+    let shared: Vec<u32> = m
+        .pieces
+        .iter()
+        .filter(|p| !terrain(p.part))
+        .map(|p| p.material as u32)
+        .collect();
     let mut built = Built::new(MeshClass::Sidewalk, at);
     let mut hide = Vec::new();
     for piece in &m.pieces {
@@ -189,7 +281,9 @@ pub(crate) fn model_ground(vfs: &Vfs, pmd: &str, look: u64, variant: u64, parts:
         for (p, n) in piece.positions.iter().zip(&piece.normals) {
             let w = at + (basis * Vec3::from(*p)).as_dvec3() - DVec3::Y * crate::build::GROUND_DROP;
             batch.pos.push((w - built.anchor).as_vec3().to_array());
-            batch.nrm.push((normal * Vec3::from(*n)).normalize_or_zero().to_array());
+            batch
+                .nrm
+                .push((normal * Vec3::from(*n)).normalize_or_zero().to_array());
             batch.uv.push(ground_uv(built.anchor, w));
         }
         batch.idx.extend(piece.indices.iter().map(|i| base + i));
@@ -203,14 +297,28 @@ pub(crate) fn model_ground(vfs: &Vfs, pmd: &str, look: u64, variant: u64, parts:
 ///
 /// Source: the stock picture `green390` of the sign parity set (Barstow, a freeway entrance
 /// corner), where the corner's piece shows the ground of the prefab node beside it.
-pub(crate) fn corner_model_ground(vfs: &Vfs, pmd: &str, look: u64, variant: u64, material: &str, at: DVec3, rot: DQuat) -> Option<(Built, Vec<u32>)> {
+pub(crate) fn corner_model_ground(
+    vfs: &Vfs,
+    pmd: &str,
+    look: u64,
+    variant: u64,
+    material: &str,
+    at: DVec3,
+    rot: DQuat,
+) -> Option<(Built, Vec<u32>)> {
     let m = model(vfs, pmd)?;
     let mats = m.desc.materials.get(m.look_index(look))?;
-    let stand: Vec<u32> = (0..mats.len()).filter(|&i| is_stand_in(vfs, &mats[i])).map(|i| i as u32).collect();
+    let stand: Vec<u32> = (0..mats.len())
+        .filter(|&i| is_stand_in(vfs, &mats[i]))
+        .map(|i| i as u32)
+        .collect();
     let v = m.variant_index(variant);
     let mut built = Built::new(MeshClass::Sidewalk, at);
     for piece in &m.pieces {
-        if !m.shows(v, piece.part) || !stand.contains(&(piece.material as u32)) || piece.positions.is_empty() {
+        if !m.shows(v, piece.part)
+            || !stand.contains(&(piece.material as u32))
+            || piece.positions.is_empty()
+        {
             continue;
         }
         let batch = built.batches.entry(material.to_string()).or_default();
@@ -218,7 +326,9 @@ pub(crate) fn corner_model_ground(vfs: &Vfs, pmd: &str, look: u64, variant: u64,
         for (p, n) in piece.positions.iter().zip(&piece.normals) {
             let w = at + rot * Vec3::from(*p).as_dvec3();
             batch.pos.push((w - built.anchor).as_vec3().to_array());
-            batch.nrm.push((rot * Vec3::from(*n).as_dvec3()).as_vec3().to_array());
+            batch
+                .nrm
+                .push((rot * Vec3::from(*n).as_dvec3()).as_vec3().to_array());
             batch.uv.push(ground_uv(built.anchor, w));
         }
         batch.idx.extend(piece.indices.iter().map(|i| base + i));

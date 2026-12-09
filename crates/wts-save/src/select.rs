@@ -6,8 +6,8 @@
 
 use std::collections::HashMap;
 
-use super::take::TextUnit;
 use super::GameSave;
+use super::take::TextUnit;
 use crate::bsii::{Block, Id, Struct, Value};
 use crate::game::Error;
 
@@ -44,9 +44,25 @@ impl GameSave {
             return Err(Error::Take("this save has no player.selected_job".into()));
         }
         self.clear_selected_job()?;
-        let next = self.by_id.keys().filter_map(|i| if let Id::Nameless(n) = i { Some(*n) } else { None }).max().unwrap_or(0) + 0x10;
+        let next = self
+            .by_id
+            .keys()
+            .filter_map(|i| {
+                if let Id::Nameless(n) = i {
+                    Some(*n)
+                } else {
+                    None
+                }
+            })
+            .max()
+            .unwrap_or(0)
+            + 0x10;
         let id = Id::Nameless(next);
-        let mut u = TextUnit { kind: "job_info".into(), name: id.to_string(), fields: vec![] };
+        let mut u = TextUnit {
+            kind: "job_info".into(),
+            name: id.to_string(),
+            fields: vec![],
+        };
         u.set("cargo", p.cargo.clone());
         u.set("source_company", p.source.clone());
         u.set("target_company", p.target.clone());
@@ -64,10 +80,19 @@ impl GameSave {
         u.set("fill_ratio", p.fill_ratio.to_string());
         let mut new_structs: Vec<Struct> = vec![];
         let unit = self.make_unit(&u, &HashMap::new(), id.clone(), &mut new_structs)?;
-        let first_unit = self.doc.blocks.iter().position(|b| matches!(b, Block::Unit(_))).unwrap_or(self.doc.blocks.len());
+        let first_unit = self
+            .doc
+            .blocks
+            .iter()
+            .position(|b| matches!(b, Block::Unit(_)))
+            .unwrap_or(self.doc.blocks.len());
         // Stock writes it after the player's own units; the first `vehicle` after the player is a safe
         // spot in every save (unit order carries no meaning for references).
-        let at = self.all("vehicle").into_iter().find(|&b| b > player).unwrap_or(player + 1);
+        let at = self
+            .all("vehicle")
+            .into_iter()
+            .find(|&b| b > player)
+            .unwrap_or(player + 1);
         self.doc.blocks.insert(at, Block::Unit(unit));
         for (i, s) in new_structs.into_iter().enumerate() {
             self.doc.blocks.insert(first_unit + i, Block::Struct(s));
@@ -103,7 +128,8 @@ impl GameSave {
         let old = self.int(player, "flags")?;
         let f = if on { old | bit } else { old & !bit };
         if f != old {
-            let nv = super::like(self.get(player, "flags")?, f).ok_or(Error::Type("player".into(), "flags"))?;
+            let nv = super::like(self.get(player, "flags")?, f)
+                .ok_or(Error::Type("player".into(), "flags"))?;
             self.set(player, "flags", nv)?;
         }
         Ok(())

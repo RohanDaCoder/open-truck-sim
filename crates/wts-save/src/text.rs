@@ -47,8 +47,13 @@ pub fn quote_str(s: &str) -> String {
 /// token-like string would read back as a token.
 pub fn str_text(s: &str) -> String {
     let plain = !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-    let ambiguous = bsii::token_from_str(s).is_some() || s.bytes().next().is_some_and(|b| b.is_ascii_digit());
-    if plain && !ambiguous { s.to_string() } else { quote_str(s) }
+    let ambiguous =
+        bsii::token_from_str(s).is_some() || s.bytes().next().is_some_and(|b| b.is_ascii_digit());
+    if plain && !ambiguous {
+        s.to_string()
+    } else {
+        quote_str(s)
+    }
 }
 
 fn token_text(t: u64) -> String {
@@ -62,7 +67,13 @@ fn tuple(parts: &[u32]) -> String {
 }
 
 fn quat_text(a: &[u32]) -> String {
-    format!("({}; {}, {}, {})", float_text(a[0]), float_text(a[1]), float_text(a[2]), float_text(a[3]))
+    format!(
+        "({}; {}, {}, {})",
+        float_text(a[0]),
+        float_text(a[1]),
+        float_text(a[2]),
+        float_text(a[3])
+    )
 }
 
 fn place_text(p: &[u32]) -> String {
@@ -98,15 +109,20 @@ fn scalar(v: &Value, ordinals: &[(u32, String)]) -> Vec<String> {
         I64(x) => one(x.to_string()),
         U64(x) => one(x.to_string()),
         Bool(x) => one(if *x != 0 { "true" } else { "false" }.into()),
-        Ordinal(o) => one(
-            ordinals.iter().find(|(k, _)| k == o).map(|(_, s)| s.clone()).unwrap_or_else(|| o.to_string()),
-        ),
+        Ordinal(o) => one(ordinals
+            .iter()
+            .find(|(k, _)| k == o)
+            .map(|(_, s)| s.clone())
+            .unwrap_or_else(|| o.to_string())),
         Id(id) => one(id.to_string()),
         StrArr(a) => a.iter().map(|s| str_text(s)).collect(),
         TokenArr(a) => a.iter().map(|t| token_text(*t)).collect(),
         F32Arr(a) => a.iter().map(|b| float_text(*b)).collect(),
         V3Arr(a) => a.iter().map(|x| tuple(x)).collect(),
-        V3iArr(a) => a.iter().map(|x| format!("({}, {}, {})", x[0], x[1], x[2])).collect(),
+        V3iArr(a) => a
+            .iter()
+            .map(|x| format!("({}, {}, {})", x[0], x[1], x[2]))
+            .collect(),
         V4Arr(a) => a.iter().map(|x| quat_text(x)).collect(),
         PlaceArr(a) => a.iter().map(|p| place_text(p)).collect(),
         I32Arr(a) => a.iter().map(|x| x.to_string()).collect(),
@@ -114,7 +130,10 @@ fn scalar(v: &Value, ordinals: &[(u32, String)]) -> Vec<String> {
         U16Arr(a) => a.iter().map(|x| x.to_string()).collect(),
         I64Arr(a) => a.iter().map(|x| x.to_string()).collect(),
         U64Arr(a) => a.iter().map(|x| x.to_string()).collect(),
-        BoolArr(a) => a.iter().map(|x| if *x != 0 { "true" } else { "false" }.into()).collect(),
+        BoolArr(a) => a
+            .iter()
+            .map(|x| if *x != 0 { "true" } else { "false" }.into())
+            .collect(),
         IdArr(a) => a.iter().map(|x| x.to_string()).collect(),
     }
 }
@@ -123,8 +142,20 @@ fn is_array(v: &Value) -> bool {
     use Value::*;
     matches!(
         v,
-        StrArr(_) | TokenArr(_) | F32Arr(_) | V3Arr(_) | V3iArr(_) | V4Arr(_) | PlaceArr(_) | I32Arr(_)
-            | U32Arr(_) | U16Arr(_) | I64Arr(_) | U64Arr(_) | BoolArr(_) | IdArr(_)
+        StrArr(_)
+            | TokenArr(_)
+            | F32Arr(_)
+            | V3Arr(_)
+            | V3iArr(_)
+            | V4Arr(_)
+            | PlaceArr(_)
+            | I32Arr(_)
+            | U32Arr(_)
+            | U16Arr(_)
+            | I64Arr(_)
+            | U64Arr(_)
+            | BoolArr(_)
+            | IdArr(_)
     )
 }
 
@@ -134,7 +165,9 @@ pub fn to_text(doc: &Document) -> String {
     let mut o = String::with_capacity(doc.units().count() * 256);
     o.push_str("SiiNunit\r\n{\r\n");
     for u in doc.units() {
-        let def = defs.get(&u.struct_id).expect("parsed documents have every structure");
+        let def = defs
+            .get(&u.struct_id)
+            .expect("parsed documents have every structure");
         let _ = write!(o, "{} : {} {{\r\n", def.name, u.id);
         for (f, v) in def.fields.iter().zip(&u.values) {
             let parts = scalar(v, &f.ordinals);
@@ -188,11 +221,17 @@ impl TextDoc {
                 if t == "}" {
                     units.push(cur.take().unwrap());
                 } else if let Some((k, v)) = t.split_once(':') {
-                    u.attrs.push((i, k.trim().to_string(), v.trim().to_string()));
+                    u.attrs
+                        .push((i, k.trim().to_string(), v.trim().to_string()));
                 }
             } else if let Some(h) = t.strip_suffix('{') {
                 if let Some((k, id)) = h.split_once(" : ") {
-                    cur = Some(TextUnit { kind: k.trim().into(), id: id.trim().into(), line: i, attrs: vec![] });
+                    cur = Some(TextUnit {
+                        kind: k.trim().into(),
+                        id: id.trim().into(),
+                        line: i,
+                        attrs: vec![],
+                    });
                 }
             }
         }
@@ -214,10 +253,21 @@ impl TextDoc {
     /// Replaces the value of `key` in the unit at `unit` (index into `units`). Keeps indentation
     /// and line ending.
     pub fn set(&mut self, unit: usize, key: &str, value: &str) -> bool {
-        let Some(a) = self.units[unit].attrs.iter_mut().find(|a| a.1 == key) else { return false };
+        let Some(a) = self.units[unit].attrs.iter_mut().find(|a| a.1 == key) else {
+            return false;
+        };
         let line = &mut self.lines[a.0];
-        let indent: String = line.chars().take_while(|c| c.is_whitespace() && *c != '\n').collect();
-        let eol = if line.ends_with("\r\n") { "\r\n" } else if line.ends_with('\n') { "\n" } else { "" };
+        let indent: String = line
+            .chars()
+            .take_while(|c| c.is_whitespace() && *c != '\n')
+            .collect();
+        let eol = if line.ends_with("\r\n") {
+            "\r\n"
+        } else if line.ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
         *line = format!("{indent}{key}: {value}{eol}");
         a.2 = value.to_string();
         true
@@ -231,7 +281,11 @@ impl TextUnit {
     /// Items of an array attribute, in order.
     pub fn array(&self, key: &str) -> Vec<&str> {
         let p = format!("{key}[");
-        self.attrs.iter().filter(|a| a.1.starts_with(&p)).map(|a| a.2.as_str()).collect()
+        self.attrs
+            .iter()
+            .filter(|a| a.1.starts_with(&p))
+            .map(|a| a.2.as_str())
+            .collect()
     }
 }
 
@@ -250,9 +304,14 @@ pub fn parse_id(s: &str) -> Option<Id> {
         return Some(Id::Named(vec![]));
     }
     if let Some(h) = s.strip_prefix("_nameless.") {
-        return u64::from_str_radix(&h.replace('.', ""), 16).ok().map(Id::Nameless);
+        return u64::from_str_radix(&h.replace('.', ""), 16)
+            .ok()
+            .map(Id::Nameless);
     }
     // BSII stores the part count in one byte and 0xff marks a nameless id, so 254 parts at most.
-    let parts = s.split('.').map(bsii::token_from_str).collect::<Option<Vec<_>>>()?;
+    let parts = s
+        .split('.')
+        .map(bsii::token_from_str)
+        .collect::<Option<Vec<_>>>()?;
     (parts.len() < 0xff).then_some(Id::Named(parts))
 }

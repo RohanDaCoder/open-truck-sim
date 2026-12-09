@@ -49,7 +49,10 @@ const MAX_FILE: usize = 16 << 20;
 fn zip_read(b: &[u8], name: &str) -> Result<Vec<u8>> {
     let bad = || anyhow!("damaged zip");
     let last = b.len().checked_sub(22).ok_or_else(bad)?;
-    let end = (last.saturating_sub(0xFFFF)..=last).rev().find(|&i| b[i..i + 4] == *b"PK\x05\x06").ok_or_else(bad)?;
+    let end = (last.saturating_sub(0xFFFF)..=last)
+        .rev()
+        .find(|&i| b[i..i + 4] == *b"PK\x05\x06")
+        .ok_or_else(bad)?;
     let count = le16(b, end + 10).ok_or_else(bad)?;
     let mut at = le32(b, end + 16).ok_or_else(bad)?;
     for _ in 0..count {
@@ -62,16 +65,26 @@ fn zip_read(b: &[u8], name: &str) -> Result<Vec<u8>> {
         let local = le32(b, at + 42).ok_or_else(bad)?;
         let entry = b.get(at + 46..at + 46 + name_len).ok_or_else(bad)?;
         // Windows PowerShell writes `\` in entry names; the game accepts both.
-        if entry.len() == name.len() && entry.iter().zip(name.bytes()).all(|(&a, c)| a == c || (a == b'\\' && c == b'/')) {
+        if entry.len() == name.len()
+            && entry
+                .iter()
+                .zip(name.bytes())
+                .all(|(&a, c)| a == c || (a == b'\\' && c == b'/'))
+        {
             ensure!(size <= MAX_FILE, "{name}: too large");
-            let data = local + 30 + le16(b, local + 26).ok_or_else(bad)? + le16(b, local + 28).ok_or_else(bad)?;
+            let data = local
+                + 30
+                + le16(b, local + 26).ok_or_else(bad)?
+                + le16(b, local + 28).ok_or_else(bad)?;
             let raw = b.get(data..data + packed).ok_or_else(bad)?;
             return match method {
                 0 => Ok(raw.to_vec()),
                 8 => {
                     use std::io::Read;
                     let mut out = Vec::with_capacity(size);
-                    flate2::read::DeflateDecoder::new(raw).take(MAX_FILE as u64).read_to_end(&mut out)?;
+                    flate2::read::DeflateDecoder::new(raw)
+                        .take(MAX_FILE as u64)
+                        .read_to_end(&mut out)?;
                     Ok(out)
                 }
                 m => bail!("zip method {m} is not supported"),
@@ -101,7 +114,10 @@ impl Package {
         let name = name.trim_start_matches('/');
         match self {
             Package::Folder(dir) => {
-                ensure!(!name.split(['/', '\\']).any(|p| p == ".."), "{name}: leaves the package");
+                ensure!(
+                    !name.split(['/', '\\']).any(|p| p == ".."),
+                    "{name}: leaves the package"
+                );
                 let p = dir.join(name);
                 std::fs::read(&p).with_context(|| p.display().to_string())
             }
@@ -117,7 +133,11 @@ fn apply_manifest(m: &mut ModPackage, text: &str) {
         if u.kind != "mod_package" {
             continue;
         }
-        let get = |k: &str| u.get(k).map(|v| v.trim_matches('"').to_string()).filter(|v| !v.is_empty());
+        let get = |k: &str| {
+            u.get(k)
+                .map(|v| v.trim_matches('"').to_string())
+                .filter(|v| !v.is_empty())
+        };
         if let Some(v) = get("display_name") {
             m.name = v;
         }
@@ -125,30 +145,56 @@ fn apply_manifest(m: &mut ModPackage, text: &str) {
         m.version = get("package_version").unwrap_or_default();
         m.icon = get("icon").unwrap_or_default();
         m.description_file = get("description_file").unwrap_or_default();
-        m.categories = u.all("category").map(|v| v.trim_matches('"').to_string()).collect();
+        m.categories = u
+            .all("category")
+            .map(|v| v.trim_matches('"').to_string())
+            .collect();
     }
 }
 
 /// Every package of the mod folder, by display name. A package that cannot be read is still listed
 /// (under its file name), so the player can see it is there.
 pub fn scan(mod_dir: &Path) -> Vec<ModPackage> {
-    let Ok(entries) = std::fs::read_dir(mod_dir) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(mod_dir) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for e in entries.flatten() {
         let path = e.path();
-        let ext = path.extension().map(|x| x.to_string_lossy().to_ascii_lowercase());
+        let ext = path
+            .extension()
+            .map(|x| x.to_string_lossy().to_ascii_lowercase());
         if !path.is_dir() && !matches!(ext.as_deref(), Some("scs" | "zip")) {
             continue;
         }
-        let stem = if path.is_dir() { path.file_name() } else { path.file_stem() };
-        let Some(id) = stem.map(|s| s.to_string_lossy().into_owned()) else { continue };
-        let mut m = ModPackage { name: id.clone(), id, path: path.clone(), ..Default::default() };
+        let stem = if path.is_dir() {
+            path.file_name()
+        } else {
+            path.file_stem()
+        };
+        let Some(id) = stem.map(|s| s.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        let mut m = ModPackage {
+            name: id.clone(),
+            id,
+            path: path.clone(),
+            ..Default::default()
+        };
         if let Ok(bytes) = Package::open(&path).and_then(|p| p.read("manifest.sii")) {
-            apply_manifest(&mut m, String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}'));
+            apply_manifest(
+                &mut m,
+                String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}'),
+            );
         }
         out.push(m);
     }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
+    out.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
     out
 }
 
@@ -198,14 +244,30 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ots-modpack-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("loose")).unwrap();
         let manifest = b"SiiNunit\n{\nmod_package : .p\n{\n display_name: \"Zed Paint\"\n author: \"me\"\n category[]: \"truck\"\n category[]: \"paint_job\"\n icon: \"icon.jpg\"\n}\n}\n";
-        std::fs::write(dir.join("z.scs"), zip(&[("manifest.sii", manifest), ("icon.jpg", b"jpg")])).unwrap();
+        std::fs::write(
+            dir.join("z.scs"),
+            zip(&[("manifest.sii", manifest), ("icon.jpg", b"jpg")]),
+        )
+        .unwrap();
         std::fs::write(dir.join("notes.txt"), b"not a mod").unwrap();
         let mods = scan(&dir);
         assert_eq!(mods.len(), 2);
-        assert_eq!((mods[0].id.as_str(), mods[0].name.as_str()), ("loose", "loose"));
-        assert_eq!((mods[1].name.as_str(), mods[1].author.as_str()), ("Zed Paint", "me"));
+        assert_eq!(
+            (mods[0].id.as_str(), mods[0].name.as_str()),
+            ("loose", "loose")
+        );
+        assert_eq!(
+            (mods[1].name.as_str(), mods[1].author.as_str()),
+            ("Zed Paint", "me")
+        );
         assert_eq!(mods[1].categories, ["truck", "paint_job"]);
-        assert_eq!(Package::open(&mods[1].path).unwrap().read("icon.jpg").unwrap(), b"jpg");
+        assert_eq!(
+            Package::open(&mods[1].path)
+                .unwrap()
+                .read("icon.jpg")
+                .unwrap(),
+            b"jpg"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

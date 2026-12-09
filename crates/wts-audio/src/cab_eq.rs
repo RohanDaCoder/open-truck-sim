@@ -31,21 +31,39 @@ pub struct EqSet {
     pub nodes: [Node; 5],
 }
 
-pub const NODE_OFF: Node = Node { kind: 0, freq: 1000.0, q: 0.71, gain_db: 0.0 };
+pub const NODE_OFF: Node = Node {
+    kind: 0,
+    freq: 1000.0,
+    q: 0.71,
+    gain_db: 0.0,
+};
 
 impl EqSet {
-    pub const FLAT: EqSet = EqSet { low_db: 0.0, mid_db: 0.0, high_db: 0.0, low_hz: 400.0, high_hz: 22000.0, nodes: [NODE_OFF; 5] };
+    pub const FLAT: EqSet = EqSet {
+        low_db: 0.0,
+        mid_db: 0.0,
+        high_db: 0.0,
+        low_hz: 400.0,
+        high_hz: 22000.0,
+        nodes: [NODE_OFF; 5],
+    };
 
     /// Gains blended in dB between `self` (0) and `other` (1); frequencies and Q in log space. The spec says the
     /// closed and opened sets are blended by the window opening but does not give the law (`[inferred]`).
     pub fn blend(&self, other: &EqSet, t: f32) -> EqSet {
         let t = t.clamp(0.0, 1.0);
         let lin = |a: f32, b: f32| a + (b - a) * t;
-        let log = |a: f32, b: f32| (a.max(1e-3).ln() + (b.max(1e-3).ln() - a.max(1e-3).ln()) * t).exp();
+        let log =
+            |a: f32, b: f32| (a.max(1e-3).ln() + (b.max(1e-3).ln() - a.max(1e-3).ln()) * t).exp();
         let mut nodes = self.nodes;
         for (n, o) in nodes.iter_mut().zip(other.nodes.iter()) {
             let kind = if n.kind == 0 { o.kind } else { n.kind };
-            *n = Node { kind, freq: log(n.freq, o.freq), q: log(n.q, o.q), gain_db: lin(n.gain_db, o.gain_db) };
+            *n = Node {
+                kind,
+                freq: log(n.freq, o.freq),
+                q: log(n.q, o.q),
+                gain_db: lin(n.gain_db, o.gain_db),
+            };
         }
         EqSet {
             low_db: lin(self.low_db, other.low_db),
@@ -88,7 +106,14 @@ pub fn section(kind: u8, freq: f32, q: f32, gain_db: f32, rate: f32) -> Option<[
             (a + 1.0) - (a - 1.0) * cos - sa,
         ),
         // Peaking.
-        9 => (1.0 + alpha * a, -2.0 * cos, 1.0 - alpha * a, 1.0 + alpha / a, -2.0 * cos, 1.0 - alpha / a),
+        9 => (
+            1.0 + alpha * a,
+            -2.0 * cos,
+            1.0 - alpha * a,
+            1.0 + alpha / a,
+            -2.0 * cos,
+            1.0 - alpha / a,
+        ),
         _ => return None,
     };
     Some([b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0])
@@ -97,7 +122,11 @@ pub fn section(kind: u8, freq: f32, q: f32, gain_db: f32, rate: f32) -> Option<[
 /// The mixer filter for one EQ setting at `level` (linear, applied after the filter) and output `rate`.
 pub fn filter(set: &EqSet, level: f32, rate: u32) -> Filter {
     let rate = rate as f32;
-    let mut f = Filter { sections: [[0.0; 5]; FILTER_SECTIONS], count: 0, gain: level * db_to_gain(set.mid_db) };
+    let mut f = Filter {
+        sections: [[0.0; 5]; FILTER_SECTIONS],
+        count: 0,
+        gain: level * db_to_gain(set.mid_db),
+    };
     let mut push = |s: Option<[f32; 5]>| {
         if let Some(s) = s {
             if (f.count as usize) < FILTER_SECTIONS {
@@ -107,8 +136,20 @@ pub fn filter(set: &EqSet, level: f32, rate: u32) -> Filter {
         }
     };
     // 3-band EQ: the mid gain overall, the low and high bands as shelves relative to it (`[inferred]` shape).
-    push(section(7, set.low_hz, std::f32::consts::FRAC_1_SQRT_2, set.low_db - set.mid_db, rate));
-    push(section(8, set.high_hz, std::f32::consts::FRAC_1_SQRT_2, set.high_db - set.mid_db, rate));
+    push(section(
+        7,
+        set.low_hz,
+        std::f32::consts::FRAC_1_SQRT_2,
+        set.low_db - set.mid_db,
+        rate,
+    ));
+    push(section(
+        8,
+        set.high_hz,
+        std::f32::consts::FRAC_1_SQRT_2,
+        set.high_db - set.mid_db,
+        rate,
+    ));
     for n in &set.nodes {
         push(section(n.kind, n.freq, n.q, n.gain_db, rate));
     }
@@ -129,7 +170,11 @@ pub struct CabUnits {
 
 impl Default for CabUnits {
     fn default() -> Self {
-        CabUnits { central: [EqSet::FLAT; 2], side: [EqSet::FLAT; 2], dry_db: [0.0; 2] }
+        CabUnits {
+            central: [EqSet::FLAT; 2],
+            side: [EqSet::FLAT; 2],
+            dry_db: [0.0; 2],
+        }
     }
 }
 
@@ -199,7 +244,10 @@ fn multiband(text: &str, nodes: &str, params: &str) -> Option<[Node; 5]> {
 /// One EQ path: the multiband nodes when set up (the 3-band EQ is then bypassed), else the 3-band EQ.
 fn path(text: &str, three: &str, nodes: &str, params: &str) -> EqSet {
     match multiband(text, nodes, params) {
-        Some(nodes) => EqSet { nodes, ..EqSet::FLAT },
+        Some(nodes) => EqSet {
+            nodes,
+            ..EqSet::FLAT
+        },
         None => three_eq(text, three).unwrap_or(EqSet::FLAT),
     }
 }
@@ -213,28 +261,98 @@ impl CabUnits {
             names
                 .lines()
                 .map(|l| l.split('#').next().unwrap_or("").trim())
-                .find_map(|l| l.split_once(':').filter(|(k, _)| k.trim() == key).map(|(_, v)| v.trim().to_string()))
+                .find_map(|l| {
+                    l.split_once(':')
+                        .filter(|(k, _)| k.trim() == key)
+                        .map(|(_, v)| v.trim().to_string())
+                })
                 .unwrap_or_else(|| stock.to_string())
         };
-        let dry = |key: &str, stock: &'static str| unit(units, &name(key, stock)).and_then(|u| get(&u, "dry_level")).unwrap_or(0.0);
-        let cab_nodes = name("effect_multiband_eq_cabin_nodes", ".effect.multiband.cabin.nodes");
-        let win_nodes = name("effect_add_window_multiband_eq_nodes", ".effect.add.window_eq.multiband.nodes");
+        let dry = |key: &str, stock: &'static str| {
+            unit(units, &name(key, stock))
+                .and_then(|u| get(&u, "dry_level"))
+                .unwrap_or(0.0)
+        };
+        let cab_nodes = name(
+            "effect_multiband_eq_cabin_nodes",
+            ".effect.multiband.cabin.nodes",
+        );
+        let win_nodes = name(
+            "effect_add_window_multiband_eq_nodes",
+            ".effect.add.window_eq.multiband.nodes",
+        );
         CabUnits {
             central: [
-                path(units, &name("effect_equalizer_cabin_inside", ".effect.equalizer.cabin.inside"), &cab_nodes, &name("effect_multiband_eq_cabin_inside", ".effect.multiband.cabin.inside")),
-                path(units, &name("effect_equalizer_cabin_outside", ".effect.equalizer.cabin.outside"), &cab_nodes, &name("effect_multiband_eq_cabin_outside", ".effect.multiband.cabin.outside")),
+                path(
+                    units,
+                    &name(
+                        "effect_equalizer_cabin_inside",
+                        ".effect.equalizer.cabin.inside",
+                    ),
+                    &cab_nodes,
+                    &name(
+                        "effect_multiband_eq_cabin_inside",
+                        ".effect.multiband.cabin.inside",
+                    ),
+                ),
+                path(
+                    units,
+                    &name(
+                        "effect_equalizer_cabin_outside",
+                        ".effect.equalizer.cabin.outside",
+                    ),
+                    &cab_nodes,
+                    &name(
+                        "effect_multiband_eq_cabin_outside",
+                        ".effect.multiband.cabin.outside",
+                    ),
+                ),
             ],
             side: [
-                path(units, &name("effect_add_window_eq_closed", ".effect.add.window_eq.closed"), &win_nodes, &name("effect_add_window_multiband_eq_closed", ".effect.add.window_eq.multiband.closed")),
-                path(units, &name("effect_add_window_eq_opened", ".effect.add.window_eq.opened"), &win_nodes, &name("effect_add_window_multiband_eq_opened", ".effect.add.window_eq.multiband.opened")),
+                path(
+                    units,
+                    &name(
+                        "effect_add_window_eq_closed",
+                        ".effect.add.window_eq.closed",
+                    ),
+                    &win_nodes,
+                    &name(
+                        "effect_add_window_multiband_eq_closed",
+                        ".effect.add.window_eq.multiband.closed",
+                    ),
+                ),
+                path(
+                    units,
+                    &name(
+                        "effect_add_window_eq_opened",
+                        ".effect.add.window_eq.opened",
+                    ),
+                    &win_nodes,
+                    &name(
+                        "effect_add_window_multiband_eq_opened",
+                        ".effect.add.window_eq.multiband.opened",
+                    ),
+                ),
             ],
-            dry_db: [dry("effect_reverb_window_closed", ".effect.reverb.window.closed"), dry("effect_reverb_window_opened", ".effect.reverb.window.opened")],
+            dry_db: [
+                dry(
+                    "effect_reverb_window_closed",
+                    ".effect.reverb.window.closed",
+                ),
+                dry(
+                    "effect_reverb_window_opened",
+                    ".effect.reverb.window.opened",
+                ),
+            ],
         }
     }
 
     /// Reads the truck's two files (`truck` as the game spells it, `kenworth.w900`); flat when it has none.
     pub fn load(read: &dyn Fn(&str) -> Option<Vec<u8>>, truck: &str) -> CabUnits {
-        let text = |f: &str| read(&format!("def/vehicle/truck/{truck}/interior/{f}")).map(|b| String::from_utf8_lossy(&b).into_owned());
+        let text = |f: &str| {
+            read(&format!("def/vehicle/truck/{truck}/interior/{f}"))
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+        };
         match text("sound_effects_units.sui") {
             Some(units) => CabUnits::parse(&units, &text("sound_effects.sui").unwrap_or_default()),
             None => CabUnits::default(),
@@ -260,7 +378,9 @@ pub fn cabin_out(in_cab: bool, cabin_rot: f32, wnd_left: f32) -> f32 {
     if !in_cab {
         return 1.0;
     }
-    ((WINDOW_DIR - cabin_rot) / WINDOW_RAMP).clamp(0.0, 1.0) * (1.0 + wnd_left.clamp(0.0, 1.0)) * 0.5
+    ((WINDOW_DIR - cabin_rot) / WINDOW_RAMP).clamp(0.0, 1.0)
+        * (1.0 + wnd_left.clamp(0.0, 1.0))
+        * 0.5
 }
 
 /// The mixer's cab path for the listener (`sound-rules` 2.1 to 2.4): outside the cab the outside buses play as they
@@ -269,7 +389,14 @@ pub fn cabin_out(in_cab: bool, cabin_rot: f32, wnd_left: f32) -> f32 {
 /// three through the `cabin` reverb's dry level. The central EQ set is blended by the mean window opening and each
 /// side's by its own window (`[inferred]` law, 2.4). Not played: the `cabin_rot` pans on the side returns, the
 /// reverbs' wet part, the pre-fader send levels (taken as 0 dB, `[inferred]`).
-pub fn cab_paths(units: &CabUnits, in_cab: bool, cabin_out: f32, wnd_left: f32, wnd_right: f32, rate: u32) -> [Filter; 3] {
+pub fn cab_paths(
+    units: &CabUnits,
+    in_cab: bool,
+    cabin_out: f32,
+    wnd_left: f32,
+    wnd_right: f32,
+    rate: u32,
+) -> [Filter; 3] {
     if !in_cab {
         return [Filter::PASS, Filter::OFF, Filter::OFF];
     }
@@ -344,8 +471,10 @@ sound_three_eq_data : .effect.add.window_eq.closed
         let (c1, s1, c2, s2) = (w.cos(), -w.sin(), (2.0 * w).cos(), -(2.0 * w).sin());
         let mut mag = f.gain;
         for c in &f.sections[..usize::from(f.count)] {
-            let num = ((c[0] + c[1] * c1 + c[2] * c2).powi(2) + (c[1] * s1 + c[2] * s2).powi(2)).sqrt();
-            let den = ((1.0 + c[3] * c1 + c[4] * c2).powi(2) + (c[3] * s1 + c[4] * s2).powi(2)).sqrt();
+            let num =
+                ((c[0] + c[1] * c1 + c[2] * c2).powi(2) + (c[1] * s1 + c[2] * s2).powi(2)).sqrt();
+            let den =
+                ((1.0 + c[3] * c1 + c[4] * c2).powi(2) + (c[3] * s1 + c[4] * s2).powi(2)).sqrt();
             mag *= num / den;
         }
         mag
@@ -360,15 +489,37 @@ sound_three_eq_data : .effect.add.window_eq.closed
         let u = CabUnits::parse(W900, "");
         // The file's header: a set-up multiband EQ bypasses the 3-band EQ of the central sound.
         assert_eq!(u.central[0].mid_db, 0.0);
-        assert_eq!(u.central[0].nodes[0], Node { kind: 7, freq: 200.0, q: 0.71, gain_db: -5.0 });
+        assert_eq!(
+            u.central[0].nodes[0],
+            Node {
+                kind: 7,
+                freq: 200.0,
+                q: 0.71,
+                gain_db: -5.0
+            }
+        );
         assert_eq!(u.central[0].nodes[2].kind, 9);
-        assert_eq!(u.central[0].nodes[4], Node { kind: 8, freq: 4500.0, q: 0.71, gain_db: -17.0 });
+        assert_eq!(
+            u.central[0].nodes[4],
+            Node {
+                kind: 8,
+                freq: 4500.0,
+                q: 0.71,
+                gain_db: -17.0
+            }
+        );
         // No multiband for the side windows in this trimmed file: the 3-band EQ stands.
-        assert_eq!((u.side[0].low_db, u.side[0].mid_db, u.side[0].high_db), (-4.0, -30.0, -60.0));
+        assert_eq!(
+            (u.side[0].low_db, u.side[0].mid_db, u.side[0].high_db),
+            (-4.0, -30.0, -60.0)
+        );
         assert_eq!(u.dry_db, [-2.0, 0.0]);
         // A unit renamed in `sound_effects.sui` is found under its new name.
         let renamed = W900.replace(".effect.reverb.window.closed", ".x.closed");
-        assert_eq!(CabUnits::parse(&renamed, "effect_reverb_window_closed: .x.closed").dry_db[0], -2.0);
+        assert_eq!(
+            CabUnits::parse(&renamed, "effect_reverb_window_closed: .x.closed").dry_db[0],
+            -2.0
+        );
     }
 
     #[test]
@@ -391,7 +542,10 @@ sound_three_eq_data : .effect.add.window_eq.closed
         let side_low = db(response(&left, 30.0, rate as f32));
         assert!((-14.0..-12.0).contains(&side_low), "{side_low}");
         // Outside the cab nothing changes.
-        assert_eq!(cab_paths(&u, false, 1.0, 0.0, 0.0, rate), [Filter::PASS, Filter::OFF, Filter::OFF]);
+        assert_eq!(
+            cab_paths(&u, false, 1.0, 0.0, 0.0, rate),
+            [Filter::PASS, Filter::OFF, Filter::OFF]
+        );
     }
 
     #[test]

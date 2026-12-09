@@ -31,7 +31,9 @@ use wts_formats::model::Model;
 use wts_formats::vfs::Vfs;
 use wts_jobs::Jobs;
 
-use crate::bent::{BendParams, BentBuilder, CurveRec, KIND_TEMPLATE_LEFT, KIND_TEMPLATE_RIGHT, PieceMemo};
+use crate::bent::{
+    BendParams, BentBuilder, CurveRec, KIND_TEMPLATE_LEFT, KIND_TEMPLATE_RIGHT, PieceMemo,
+};
 use crate::map::Loaded;
 use crate::terrain::{self, Profile};
 
@@ -111,7 +113,14 @@ impl Scene {
     }
 
     pub fn triangle_count(&self) -> usize {
-        self.draws.iter().map(|d| self.meshes[d.mesh as usize].submeshes[d.submesh as usize].lods[0].index_count as usize / 3).sum()
+        self.draws
+            .iter()
+            .map(|d| {
+                self.meshes[d.mesh as usize].submeshes[d.submesh as usize].lods[0].index_count
+                    as usize
+                    / 3
+            })
+            .sum()
     }
 }
 
@@ -156,7 +165,10 @@ impl From<Area> for Region {
 
 impl Region {
     pub(crate) fn sector(x: i32, z: i32) -> Self {
-        Region::Sector { x0: f64::from(x) * crate::map::SECTOR_SIZE, z0: f64::from(z) * crate::map::SECTOR_SIZE }
+        Region::Sector {
+            x0: f64::from(x) * crate::map::SECTOR_SIZE,
+            z0: f64::from(z) * crate::map::SECTOR_SIZE,
+        }
     }
 
     /// Whether an item anchored at `p` is built.
@@ -187,7 +199,10 @@ impl Region {
             Region::Circle(_) => false,
             Region::Sector { x0, z0 } => {
                 let s = crate::map::SECTOR_SIZE;
-                a[0].max(b[0]) >= x0 - ROOM && a[0].min(b[0]) < x0 + s + ROOM && a[2].max(b[2]) >= z0 - ROOM && a[2].min(b[2]) < z0 + s + ROOM
+                a[0].max(b[0]) >= x0 - ROOM
+                    && a[0].min(b[0]) < x0 + s + ROOM
+                    && a[2].max(b[2]) >= z0 - ROOM
+                    && a[2].min(b[2]) < z0 + s + ROOM
             }
         }
     }
@@ -207,7 +222,10 @@ impl Region {
 /// the values stay small (no absolute world position goes to `f32`).
 pub(crate) fn ground_uv(anchor: DVec3, w: DVec3) -> [f32; 2] {
     let s = crate::map::SECTOR_SIZE;
-    [((w.x - (anchor.x / s).floor() * s) / 8.0) as f32, ((w.z - (anchor.z / s).floor() * s) / 8.0) as f32]
+    [
+        ((w.x - (anchor.x / s).floor() * s) / 8.0) as f32,
+        ((w.z - (anchor.z / s).floor() * s) / 8.0) as f32,
+    ]
 }
 
 pub(crate) fn dpos(n: &Node) -> DVec3 {
@@ -219,7 +237,12 @@ pub(crate) fn dpos(n: &Node) -> DVec3 {
 /// NaN model is an obstacle the truck stops against with nothing to see
 /// (stock ETS2: a plane tree in Berlin, and one more thing on a Roma ramp).
 pub(crate) fn dquat(q: [f32; 4]) -> DQuat {
-    let q = DQuat::from_xyzw(f64::from(q[1]), f64::from(q[2]), f64::from(q[3]), f64::from(q[0]));
+    let q = DQuat::from_xyzw(
+        f64::from(q[1]),
+        f64::from(q[2]),
+        f64::from(q[3]),
+        f64::from(q[0]),
+    );
     if q.is_finite() && q.length_squared() > 1e-12 {
         q.normalize()
     } else {
@@ -229,9 +252,16 @@ pub(crate) fn dquat(q: [f32; 4]) -> DQuat {
 
 pub(crate) fn basis(rot: Quat, scale: Vec3) -> [[f32; 3]; 3] {
     // A scale or turn that is not a number (stock ETS2 has such model items) counts as none.
-    let (rot, scale) = (if rot.is_finite() { rot } else { Quat::IDENTITY }, if scale.is_finite() { scale } else { Vec3::ONE });
-    let m =glam::Mat3::from_quat(rot) * glam::Mat3::from_diagonal(scale);
-    [m.x_axis.to_array(), m.y_axis.to_array(), m.z_axis.to_array()]
+    let (rot, scale) = (
+        if rot.is_finite() { rot } else { Quat::IDENTITY },
+        if scale.is_finite() { scale } else { Vec3::ONE },
+    );
+    let m = glam::Mat3::from_quat(rot) * glam::Mat3::from_diagonal(scale);
+    [
+        m.x_axis.to_array(),
+        m.y_axis.to_array(),
+        m.z_axis.to_array(),
+    ]
 }
 
 const IDENTITY: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -254,7 +284,12 @@ pub(crate) struct Batch {
 }
 
 impl Batch {
-    fn grid(&mut self, cols: usize, rows: usize, verts: impl IntoIterator<Item = ([f32; 3], [f32; 3], [f32; 2])>) {
+    fn grid(
+        &mut self,
+        cols: usize,
+        rows: usize,
+        verts: impl IntoIterator<Item = ([f32; 3], [f32; 3], [f32; 2])>,
+    ) {
         let base = self.pos.len() as u32;
         for (p, n, t) in verts {
             self.pos.push(p);
@@ -265,7 +300,8 @@ impl Batch {
         for r in 0..rows {
             for c in 0..cols {
                 let i = base + (r * (cols + 1) + c) as u32;
-                self.idx.extend_from_slice(&[i, i + w, i + 1, i + 1, i + w, i + w + 1]);
+                self.idx
+                    .extend_from_slice(&[i, i + w, i + 1, i + 1, i + w, i + w + 1]);
             }
         }
     }
@@ -291,7 +327,14 @@ pub enum MeshClass {
 }
 
 impl MeshClass {
-    pub const ALL: [MeshClass; 6] = [MeshClass::Road, MeshClass::Terrain, MeshClass::Patch, MeshClass::Item, MeshClass::Sidewalk, MeshClass::Decor];
+    pub const ALL: [MeshClass; 6] = [
+        MeshClass::Road,
+        MeshClass::Terrain,
+        MeshClass::Patch,
+        MeshClass::Item,
+        MeshClass::Sidewalk,
+        MeshClass::Decor,
+    ];
 
     pub fn from_u8(v: u8) -> Self {
         Self::ALL.get(v as usize).copied().unwrap_or_default()
@@ -310,7 +353,12 @@ pub(crate) struct Built {
 
 impl Built {
     pub(crate) fn new(class: MeshClass, anchor: DVec3) -> Self {
-        Built { class, anchor, batches: BTreeMap::new(), bent: BentBuilder::default() }
+        Built {
+            class,
+            anchor,
+            batches: BTreeMap::new(),
+            bent: BentBuilder::default(),
+        }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -322,14 +370,43 @@ impl Built {
     /// package keeps the recipe).
     pub(crate) fn cook(&self) -> (CookedMesh, Vec<String>) {
         if !self.bent.is_empty() {
-            let (mesh, names) = self.bent.finish(self.anchor, &mut |p| self.bent.pieces.iter().position(|q| Arc::ptr_eq(p, q)).expect("own piece") as u32);
+            let (mesh, names) = self.bent.finish(self.anchor, &mut |p| {
+                self.bent
+                    .pieces
+                    .iter()
+                    .position(|q| Arc::ptr_eq(p, q))
+                    .expect("own piece") as u32
+            });
             let mut out = CookedMesh::default();
             mesh.expand(&self.bent.pieces, &mut out);
             return (out, names);
         }
-        let inputs: Vec<MeshInput<'_>> = self.batches.values().enumerate().map(|(i, x)| MeshInput { material: i as u32, part: 0, positions: &x.pos, normals: &x.nrm, uvs: &x.uv, indices: &x.idx }).collect();
-        let extras: Vec<wts_cook::mesh::PieceExtra<'_>> = self.batches.values().map(|x| wts_cook::mesh::PieceExtra { colors: &x.col, ..Default::default() }).collect();
-        let mesh = if extras.iter().any(|e| !e.colors.is_empty()) { wts_cook::mesh::cook_mesh_ex(&inputs, &extras) } else { cook_mesh(&inputs) };
+        let inputs: Vec<MeshInput<'_>> = self
+            .batches
+            .values()
+            .enumerate()
+            .map(|(i, x)| MeshInput {
+                material: i as u32,
+                part: 0,
+                positions: &x.pos,
+                normals: &x.nrm,
+                uvs: &x.uv,
+                indices: &x.idx,
+            })
+            .collect();
+        let extras: Vec<wts_cook::mesh::PieceExtra<'_>> = self
+            .batches
+            .values()
+            .map(|x| wts_cook::mesh::PieceExtra {
+                colors: &x.col,
+                ..Default::default()
+            })
+            .collect();
+        let mesh = if extras.iter().any(|e| !e.colors.is_empty()) {
+            wts_cook::mesh::cook_mesh_ex(&inputs, &extras)
+        } else {
+            cook_mesh(&inputs)
+        };
         (mesh, self.batches.keys().cloned().collect())
     }
 }
@@ -338,7 +415,9 @@ impl Built {
 /// road-node-roll: every lateral placement is centre plus distance along the rolled right axis); up is the
 /// unrolled one, so heights added along it stay vertical.
 pub(crate) fn frame(a: &Node, b: &Node, t: f64) -> (DVec3, DVec3, DVec3, DVec3) {
-    CurveRec::from_nodes(a, b).with_node_roll(a, b).frame_road(t)
+    CurveRec::from_nodes(a, b)
+        .with_node_roll(a, b)
+        .frame_road(t)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -383,20 +462,34 @@ impl RoadIndex {
         let n = (length / 4.0).ceil().max(1.0) as usize;
         for i in 0..=n {
             let (p, _) = hermite(a, b, i as f64 / n as f64);
-            let cell = ((p.x / Self::CELL).floor() as i32, (p.z / Self::CELL).floor() as i32);
-            self.cells.entry(cell).or_default().push([p.x, p.z, p.y, half]);
-            self.owners.entry(cell).or_default().push(([p.x, p.z, p.y, half], road));
+            let cell = (
+                (p.x / Self::CELL).floor() as i32,
+                (p.z / Self::CELL).floor() as i32,
+            );
+            self.cells
+                .entry(cell)
+                .or_default()
+                .push([p.x, p.z, p.y, half]);
+            self.owners
+                .entry(cell)
+                .or_default()
+                .push(([p.x, p.z, p.y, half], road));
         }
     }
 
     /// Height to press a ground point at `w` down to, when it lies beside or
     /// on a road and up to [`BAND`](Self::BAND) above that road's surface.
     fn limit(&self, w: DVec3) -> Option<f64> {
-        let (cx, cz) = ((w.x / Self::CELL).floor() as i32, (w.z / Self::CELL).floor() as i32);
+        let (cx, cz) = (
+            (w.x / Self::CELL).floor() as i32,
+            (w.z / Self::CELL).floor() as i32,
+        );
         let mut best: Option<f64> = None;
         for dx in -2..=2 {
             for dz in -2..=2 {
-                let Some(v) = self.cells.get(&(cx + dx, cz + dz)) else { continue };
+                let Some(v) = self.cells.get(&(cx + dx, cz + dz)) else {
+                    continue;
+                };
                 for s in v {
                     let d2 = (s[0] - w.x).powi(2) + (s[1] - w.z).powi(2);
                     let reach = s[3] + Self::REACH;
@@ -412,10 +505,18 @@ impl RoadIndex {
 
     /// Whether `w` lies on a road surface (within its half width, within 1 m of its height).
     pub(crate) fn on_road(&self, w: DVec3) -> bool {
-        let (cx, cz) = ((w.x / Self::CELL).floor() as i32, (w.z / Self::CELL).floor() as i32);
+        let (cx, cz) = (
+            (w.x / Self::CELL).floor() as i32,
+            (w.z / Self::CELL).floor() as i32,
+        );
         (-1..=1).any(|dx| {
             (-1..=1).any(|dz| {
-                self.cells.get(&(cx + dx, cz + dz)).is_some_and(|v| v.iter().any(|s| (s[0] - w.x).powi(2) + (s[1] - w.z).powi(2) < (s[3] + 0.3).powi(2) && (s[2] - w.y).abs() < 1.0))
+                self.cells.get(&(cx + dx, cz + dz)).is_some_and(|v| {
+                    v.iter().any(|s| {
+                        (s[0] - w.x).powi(2) + (s[1] - w.z).powi(2) < (s[3] + 0.3).powi(2)
+                            && (s[2] - w.y).abs() < 1.0
+                    })
+                })
             })
         })
     }
@@ -435,10 +536,20 @@ impl RoadIndex {
         }
         let anchor = mesh.anchor;
         let lid = |w: DVec3| {
-            let (cx, cz) = ((w.x / Self::CELL).floor() as i32, (w.z / Self::CELL).floor() as i32);
+            let (cx, cz) = (
+                (w.x / Self::CELL).floor() as i32,
+                (w.z / Self::CELL).floor() as i32,
+            );
             (-1..=1).any(|dx| {
                 (-1..=1).any(|dz| {
-                    self.owners.get(&(cx + dx, cz + dz)).is_some_and(|v| v.iter().any(|(s, road)| *road != own && (s[0] - w.x).powi(2) + (s[1] - w.z).powi(2) < s[3] * s[3] && w.y > s[2] + Self::BAND && w.y < s[2] + Self::LID))
+                    self.owners.get(&(cx + dx, cz + dz)).is_some_and(|v| {
+                        v.iter().any(|(s, road)| {
+                            *road != own
+                                && (s[0] - w.x).powi(2) + (s[1] - w.z).powi(2) < s[3] * s[3]
+                                && w.y > s[2] + Self::BAND
+                                && w.y < s[2] + Self::LID
+                        })
+                    })
                 })
             })
         };
@@ -447,7 +558,18 @@ impl RoadIndex {
             let mut kept = Vec::with_capacity(b.idx.len());
             for t in b.idx.chunks_exact(3) {
                 let (p, q, r) = (at(t[0]), at(t[1]), at(t[2]));
-                if ![p, q, r, (p + q) * 0.5, (q + r) * 0.5, (r + p) * 0.5, (p + q + r) / 3.0].into_iter().any(lid) {
+                if ![
+                    p,
+                    q,
+                    r,
+                    (p + q) * 0.5,
+                    (q + r) * 0.5,
+                    (r + p) * 0.5,
+                    (p + q + r) / 3.0,
+                ]
+                .into_iter()
+                .any(lid)
+                {
                     kept.extend_from_slice(t);
                 }
             }
@@ -513,14 +635,27 @@ impl RoadIndex {
 
     /// Whether a road sample lies within `r` metres of `w` past the road's edge.
     fn near(&self, w: DVec3, r: f64) -> bool {
-        let (cx, cz) = ((w.x / Self::CELL).floor() as i32, (w.z / Self::CELL).floor() as i32);
+        let (cx, cz) = (
+            (w.x / Self::CELL).floor() as i32,
+            (w.z / Self::CELL).floor() as i32,
+        );
         let span = ((r + 16.0) / Self::CELL).ceil() as i32;
-        (-span..=span).any(|dx| (-span..=span).any(|dz| self.cells.get(&(cx + dx, cz + dz)).is_some_and(|v| v.iter().any(|s| (s[0] - w.x).powi(2) + (s[1] - w.z).powi(2) < (s[3] + r).powi(2)))))
+        (-span..=span).any(|dx| {
+            (-span..=span).any(|dz| {
+                self.cells.get(&(cx + dx, cz + dz)).is_some_and(|v| {
+                    v.iter()
+                        .any(|s| (s[0] - w.x).powi(2) + (s[1] - w.z).powi(2) < (s[3] + r).powi(2))
+                })
+            })
+        })
     }
 
     /// Whether `w` lies over a carriageway, above its surface and up to [`BAND`](Self::BAND) above it.
     fn over(&self, w: DVec3) -> bool {
-        let (cx, cz) = ((w.x / Self::CELL).floor() as i32, (w.z / Self::CELL).floor() as i32);
+        let (cx, cz) = (
+            (w.x / Self::CELL).floor() as i32,
+            (w.z / Self::CELL).floor() as i32,
+        );
         (-1..=1).any(|dx| {
             (-1..=1).any(|dz| {
                 self.sides.get(&(cx + dx, cz + dz)).is_some_and(|v| {
@@ -529,7 +664,11 @@ impl RoadIndex {
                         let (ox, oz) = (w.x - s[0], w.z - s[1]);
                         // Along the road within half a sample step; across it within the reach of that side.
                         let (along, across) = (ox * s[3] + oz * s[4], oz * s[3] - ox * s[4]);
-                        along.abs() < 2.5 && across < s[5] && -across < s[6] && w.y > top && w.y < top + Self::BAND
+                        along.abs() < 2.5
+                            && across < s[5]
+                            && -across < s[6]
+                            && w.y > top
+                            && w.y < top + Self::BAND
                     })
                 })
             })
@@ -543,8 +682,14 @@ impl RoadIndex {
         for i in 0..=n {
             let (p, d) = hermite(a, b, i as f64 / n as f64);
             let f = DVec3::new(d.x, 0.0, d.z).normalize_or_zero();
-            let cell = ((p.x / Self::CELL).floor() as i32, (p.z / Self::CELL).floor() as i32);
-            self.sides.entry(cell).or_default().push([p.x, p.z, p.y, f.x, f.z, reach[0], reach[1]]);
+            let cell = (
+                (p.x / Self::CELL).floor() as i32,
+                (p.z / Self::CELL).floor() as i32,
+            );
+            self.sides
+                .entry(cell)
+                .or_default()
+                .push([p.x, p.z, p.y, f.x, f.z, reach[0], reach[1]]);
         }
     }
 }
@@ -585,50 +730,92 @@ pub(crate) fn is_layered(vfs: &Vfs, mat: &str) -> bool {
 /// (every layered effect, and `billboard`), 2 also UV set 2 (only `.iamod.`, whose mask layer uses it; the
 /// renderer's `draw.frag` reads set 2 nowhere else).
 pub(crate) fn layer_streams(vfs: &Vfs, mat: &str) -> u8 {
-    static MEMO: std::sync::OnceLock<std::sync::Mutex<HashMap<String, u8>>> = std::sync::OnceLock::new();
+    static MEMO: std::sync::OnceLock<std::sync::Mutex<HashMap<String, u8>>> =
+        std::sync::OnceLock::new();
     let memo = MEMO.get_or_init(Default::default);
-    if let Some(v) = memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(mat) {
+    if let Some(v) = memo
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(mat)
+    {
         return *v;
     }
     let path = mat.split('#').next().unwrap_or(mat);
     let v = wts_formats::material::Material::load(vfs, path).map_or(0, |m| {
         let e = m.effect.as_str();
-        let layered = !e.contains(".tg1") && [".amod.", ".iamod.", ".mult.dif", ".weight.dif", ".over.dif.opac", ".oclu"].iter().any(|k| e.contains(k));
+        let layered = !e.contains(".tg1")
+            && [
+                ".amod.",
+                ".iamod.",
+                ".mult.dif",
+                ".weight.dif",
+                ".over.dif.opac",
+                ".oclu",
+            ]
+            .iter()
+            .any(|k| e.contains(k));
         // `eut2.billboard` quads have no width in the file; the shader widens them from UV set 1.
         u8::from(layered || e.contains(".billboard")) + u8::from(layered && e.contains(".iamod."))
     });
-    memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(mat.to_string(), v);
+    memo.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(mat.to_string(), v);
     v
 }
 
 pub(crate) fn is_stand_in(vfs: &Vfs, mat: &str) -> bool {
-    static MEMO: std::sync::OnceLock<std::sync::Mutex<HashMap<String, bool>>> = std::sync::OnceLock::new();
+    static MEMO: std::sync::OnceLock<std::sync::Mutex<HashMap<String, bool>>> =
+        std::sync::OnceLock::new();
     let memo = MEMO.get_or_init(Default::default);
-    if let Some(v) = memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(mat) {
+    if let Some(v) = memo
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(mat)
+    {
         return *v;
     }
     const NAME: &[u8] = b"ter_trans_placeholder";
-    let v = vfs.read(mat).is_ok_and(|b| b.windows(NAME.len()).any(|w| w == NAME));
-    memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(mat.to_string(), v);
+    let v = vfs
+        .read(mat)
+        .is_ok_and(|b| b.windows(NAME.len()).any(|w| w == NAME));
+    memo.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(mat.to_string(), v);
     v
 }
 
 /// The ground material along the inner edge of a painted side: the key most
 /// cells of the grid's first column carry (`None` without materials).
-pub(crate) fn inner_ground(defs: &WorldDefs, q: &wts_formats::map::common::QuadInfo) -> Option<String> {
-    let mats: Vec<String> = q.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
+pub(crate) fn inner_ground(
+    defs: &WorldDefs,
+    q: &wts_formats::map::common::QuadInfo,
+) -> Option<String> {
+    let mats: Vec<String> = q
+        .materials
+        .iter()
+        .map(|m| terrain_mat(defs, &m.material.to_string()))
+        .collect();
     let mats = terrain::keyed(&mats, &q.colors);
     let (qx, qy) = (usize::from(q.size_x), usize::from(q.size_y));
     let mut counts: BTreeMap<usize, usize> = BTreeMap::new();
     if qx > 0 && qy > 0 && q.quads.len() >= qx * qy {
         // A grid holds one value per vertex (rows of `qx + 1`) or one per cell (rows of `qx`), as
         // `terrain::grid_cells` reads it; with the cell stride on a vertex grid row r read column qx + 1 - r of row r - 1.
-        let stride = if q.quads.len() >= (qx + 1) * (qy + 1) { qx + 1 } else { qx };
+        let stride = if q.quads.len() >= (qx + 1) * (qy + 1) {
+            qx + 1
+        } else {
+            qx
+        };
         for r in 0..qy {
-            *counts.entry(terrain::vertex_key(q.quads[r * stride])).or_default() += 1;
+            *counts
+                .entry(terrain::vertex_key(q.quads[r * stride]))
+                .or_default() += 1;
         }
     }
-    let key = counts.into_iter().max_by_key(|&(k, n)| (n, std::cmp::Reverse(k))).map_or(0, |(k, _)| k);
+    let key = counts
+        .into_iter()
+        .max_by_key(|&(k, n)| (n, std::cmp::Reverse(k)))
+        .map_or(0, |(k, _)| k);
     mats.get(key).or(mats.first()).cloned()
 }
 
@@ -645,22 +832,46 @@ pub(crate) fn copy_count(length: f64, unit: f32) -> usize {
 
 /// Bends a road template along a road (see the module doc).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, unit: f32, out: &mut Built) {
+pub(crate) fn bend_template(
+    a: &Node,
+    b: &Node,
+    length: f64,
+    template: &Model,
+    look: u64,
+    variant: u64,
+    add: &[u64],
+    side: Side,
+    offset: f32,
+    stand_in: StandIn<'_>,
+    unit: f32,
+    out: &mut Built,
+) {
     let look = template.look_index(look);
     let variant = template.variant_index(variant);
-    let Some(mats) = template.desc.materials.get(look) else { return };
-    let shown: Vec<&wts_formats::model::Piece> = template.pieces.iter().filter(|p| template.shows(variant, p.part) || add.contains(&template.part_names[p.part])).collect();
+    let Some(mats) = template.desc.materials.get(look) else {
+        return;
+    };
+    let shown: Vec<&wts_formats::model::Piece> = template
+        .pieces
+        .iter()
+        .filter(|p| template.shows(variant, p.part) || add.contains(&template.part_names[p.part]))
+        .collect();
     if shown.iter().all(|p| p.positions.is_empty()) {
         return;
     }
     let (z0, span, copies) = (0.0_f32, unit, copy_count(length, unit));
     for piece in shown {
-        let Some(mat) = mats.get(piece.material) else { continue };
+        let Some(mat) = mats.get(piece.material) else {
+            continue;
+        };
         let ground = stand_in.ground_for(mat);
         if stand_in.only && ground.is_none() {
             continue;
         }
-        let batch = out.batches.entry(ground.map_or_else(|| mat.clone(), str::to_string)).or_default();
+        let batch = out
+            .batches
+            .entry(ground.map_or_else(|| mat.clone(), str::to_string))
+            .or_default();
         for k in 0..copies {
             let base = batch.pos.len() as u32;
             for (i, v) in piece.positions.iter().enumerate() {
@@ -677,7 +888,11 @@ pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, l
                 let nn = right * f64::from(nx) + up * f64::from(n[1]) - fwd * f64::from(nz);
                 batch.pos.push((world - out.anchor).as_vec3().to_array());
                 batch.nrm.push(nn.as_vec3().to_array());
-                batch.uv.push(if ground.is_some() { ground_uv(out.anchor, world) } else { piece.uvs[i] });
+                batch.uv.push(if ground.is_some() {
+                    ground_uv(out.anchor, world)
+                } else {
+                    piece.uvs[i]
+                });
             }
             batch.idx.extend(piece.indices.iter().map(|i| base + i));
         }
@@ -687,17 +902,45 @@ pub(crate) fn bend_template(a: &Node, b: &Node, length: f64, template: &Model, l
 /// [`bend_template`] as a recipe: the same copies of the same pieces, kept as
 /// segments in `out.bent` instead of as vertices.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn bend_template_recipe(a: &Node, b: &Node, length: f64, template: &Model, look: u64, variant: u64, add: &[u64], side: Side, offset: f32, stand_in: StandIn<'_>, unit: f32, memo: &PieceMemo, out: &mut Built) {
+pub(crate) fn bend_template_recipe(
+    a: &Node,
+    b: &Node,
+    length: f64,
+    template: &Model,
+    look: u64,
+    variant: u64,
+    add: &[u64],
+    side: Side,
+    offset: f32,
+    stand_in: StandIn<'_>,
+    unit: f32,
+    memo: &PieceMemo,
+    out: &mut Built,
+) {
     let look = template.look_index(look);
     let variant = template.variant_index(variant);
-    let Some(mats) = template.desc.materials.get(look) else { return };
-    let shown: Vec<usize> = (0..template.pieces.len()).filter(|i| template.shows(variant, template.pieces[*i].part) || add.contains(&template.part_names[template.pieces[*i].part])).collect();
-    if shown.iter().all(|i| template.pieces[*i].positions.is_empty()) {
+    let Some(mats) = template.desc.materials.get(look) else {
+        return;
+    };
+    let shown: Vec<usize> = (0..template.pieces.len())
+        .filter(|i| {
+            template.shows(variant, template.pieces[*i].part)
+                || add.contains(&template.part_names[template.pieces[*i].part])
+        })
+        .collect();
+    if shown
+        .iter()
+        .all(|i| template.pieces[*i].positions.is_empty())
+    {
         return;
     }
     let (z_hi, span, copies) = (0.0_f32, unit, copy_count(length, unit));
     let params = out.bent.add_params(BendParams {
-        kind: if side == Side::Left { KIND_TEMPLATE_LEFT } else { KIND_TEMPLATE_RIGHT },
+        kind: if side == Side::Left {
+            KIND_TEMPLATE_LEFT
+        } else {
+            KIND_TEMPLATE_RIGHT
+        },
         copies: copies as u32,
         z_hi,
         div: span,
@@ -706,7 +949,9 @@ pub(crate) fn bend_template_recipe(a: &Node, b: &Node, length: f64, template: &M
         ..Default::default()
     });
     for i in shown {
-        let Some(mat) = mats.get(template.pieces[i].material) else { continue };
+        let Some(mat) = mats.get(template.pieces[i].material) else {
+            continue;
+        };
         // Drawn as ground by `bend_template` instead.
         if stand_in.ground_for(mat).is_some() {
             continue;
@@ -732,12 +977,34 @@ pub(crate) fn bend_template_recipe(a: &Node, b: &Node, length: f64, template: &M
 /// to fill the length. Not built yet: the `start`/`end` parts where a railing
 /// stops, and the `col` parts (bridge columns).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn bend_railing(a: &Node, b: &Node, length: f64, model: &Model, look: u64, side: Side, offset: f32, memo: &PieceMemo, out: &mut Built) {
-    let Some(mats) = model.desc.materials.get(model.look_index(look)) else { return };
-    let names: Vec<String> = model.part_names.iter().map(|t| wts_formats::token_text(*t)).collect();
-    let want = if length >= 12.0 && names.iter().any(|n| n == "center15m") { "center15m" } else { "center5m" };
+pub(crate) fn bend_railing(
+    a: &Node,
+    b: &Node,
+    length: f64,
+    model: &Model,
+    look: u64,
+    side: Side,
+    offset: f32,
+    memo: &PieceMemo,
+    out: &mut Built,
+) {
+    let Some(mats) = model.desc.materials.get(model.look_index(look)) else {
+        return;
+    };
+    let names: Vec<String> = model
+        .part_names
+        .iter()
+        .map(|t| wts_formats::token_text(*t))
+        .collect();
+    let want = if length >= 12.0 && names.iter().any(|n| n == "center15m") {
+        "center15m"
+    } else {
+        "center5m"
+    };
     let sized = names.iter().any(|n| n == want);
-    let shown: Vec<usize> = (0..model.pieces.len()).filter(|i| !sized || names[model.pieces[*i].part] == want).collect();
+    let shown: Vec<usize> = (0..model.pieces.len())
+        .filter(|i| !sized || names[model.pieces[*i].part] == want)
+        .collect();
     let (mut z_lo, mut z_hi) = (f32::MAX, f32::MIN);
     for p in shown.iter().flat_map(|i| &model.pieces[*i].positions) {
         z_lo = z_lo.min(p[2]);
@@ -749,7 +1016,11 @@ pub(crate) fn bend_railing(a: &Node, b: &Node, length: f64, model: &Model, look:
     let span = (z_hi - z_lo).max(0.5);
     let copies = ((length / f64::from(span)).round() as usize).clamp(1, 4000);
     let params = out.bent.add_params(BendParams {
-        kind: if side == Side::Left { KIND_TEMPLATE_LEFT } else { KIND_TEMPLATE_RIGHT },
+        kind: if side == Side::Left {
+            KIND_TEMPLATE_LEFT
+        } else {
+            KIND_TEMPLATE_RIGHT
+        },
         copies: copies as u32,
         z_hi,
         div: span,
@@ -758,7 +1029,9 @@ pub(crate) fn bend_railing(a: &Node, b: &Node, length: f64, model: &Model, look:
         ..Default::default()
     });
     for i in shown {
-        let Some(mat) = mats.get(model.pieces[i].material) else { continue };
+        let Some(mat) = mats.get(model.pieces[i].material) else {
+            continue;
+        };
         let piece = memo.get(model, i);
         for k in 0..copies {
             out.bent.add(mat, params, &piece, k as u32);
@@ -774,7 +1047,12 @@ pub(crate) fn bend_railing(a: &Node, b: &Node, length: f64, model: &Model, look:
 pub(crate) fn template_reach(template: &Model, variant: u64, offset: f32) -> (f32, f32) {
     let variant = template.variant_index(variant);
     let (mut lo, mut hi) = (0.0f32, 0.0f32);
-    for p in template.pieces.iter().filter(|p| template.shows(variant, p.part)).flat_map(|p| &p.positions) {
+    for p in template
+        .pieces
+        .iter()
+        .filter(|p| template.shows(variant, p.part))
+        .flat_map(|p| &p.positions)
+    {
         lo = lo.min(p[0] + offset);
         hi = hi.max(p[0] + offset);
     }
@@ -787,30 +1065,53 @@ pub(crate) fn template_reach(template: &Model, variant: u64, offset: f32) -> (f3
 /// The reach is read over the pieces the road draws: the variant the edge is drawn with (`variant_15` on a road of
 /// 10 m or more, else `variant_5`, as `sidewalk::road_edges` picks), not every variant of the model: `sidewalk_us.pmd`
 /// holds the 2 m and the 4 m sidewalk side by side and reads 4.3 m over all of them (a03, 2026-12-07).
-pub(crate) fn edge_width_pair(vfs: &Vfs, edges: &BTreeMap<String, wts_formats::sii::Unit>, key: &str) -> Option<[f32; 2]> {
+pub(crate) fn edge_width_pair(
+    vfs: &Vfs,
+    edges: &BTreeMap<String, wts_formats::sii::Unit>,
+    key: &str,
+) -> Option<[f32; 2]> {
     let u = edges.get(key)?;
     let fixed = u.get("width").and_then(|w| w.trim().parse::<f32>().ok());
-    let m = if fixed.is_none() { Model::load(vfs, u.get("model")?).ok() } else { None };
+    let m = if fixed.is_none() {
+        Model::load(vfs, u.get("model")?).ok()
+    } else {
+        None
+    };
     let reach = |variant: Option<&str>| -> Option<f32> {
         if let Some(w) = fixed {
             return Some(w);
         }
         let m = m.as_ref()?;
         let v = m.variant_index(variant.map_or(0, |s| wts_formats::token(s.trim())));
-        Some(m.pieces.iter().filter(|p| m.shows(v, p.part)).flat_map(|p| &p.positions).map(|q| q[0]).fold(0.0f32, f32::max))
+        Some(
+            m.pieces
+                .iter()
+                .filter(|p| m.shows(v, p.part))
+                .flat_map(|p| &p.positions)
+                .map(|q| q[0])
+                .fold(0.0f32, f32::max),
+        )
     };
     let (v5, v15) = (u.get("variant_5"), u.get("variant_15"));
     Some([reach(v5.or(v15))?, reach(v15.or(v5))?])
 }
 
 pub(crate) fn is_decal(vfs: &Vfs, mat: &str) -> bool {
-    static MEMO: std::sync::OnceLock<std::sync::Mutex<HashMap<String, bool>>> = std::sync::OnceLock::new();
+    static MEMO: std::sync::OnceLock<std::sync::Mutex<HashMap<String, bool>>> =
+        std::sync::OnceLock::new();
     let memo = MEMO.get_or_init(Default::default);
-    if let Some(v) = memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(mat) {
+    if let Some(v) = memo
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(mat)
+    {
         return *v;
     }
-    let v = wts_formats::material::Material::load(vfs, mat.split('#').next().unwrap_or(mat)).is_ok_and(|m| m.effect.contains("decal"));
-    memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(mat.to_string(), v);
+    let v = wts_formats::material::Material::load(vfs, mat.split('#').next().unwrap_or(mat))
+        .is_ok_and(|m| m.effect.contains("decal"));
+    memo.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(mat.to_string(), v);
     v
 }
 
@@ -818,11 +1119,23 @@ pub(crate) fn is_decal(vfs: &Vfs, mat: &str) -> bool {
 /// road's side starts here and runs under the decal strips that hang past it (the edge layers
 /// `eut2.*.decal.over` reach 0.5 to 0.6 m past the lane surface; with the ground starting at their outer
 /// edge, the sky showed through them once they were blended). A template of decals only keeps its full reach.
-pub(crate) fn template_solid_reach(template: &Model, look: u64, variant: u64, offset: f32, is_decal: &dyn Fn(&str) -> bool) -> (f32, f32) {
+pub(crate) fn template_solid_reach(
+    template: &Model,
+    look: u64,
+    variant: u64,
+    offset: f32,
+    is_decal: &dyn Fn(&str) -> bool,
+) -> (f32, f32) {
     let (look, variant_index) = (template.look_index(look), template.variant_index(variant));
-    let Some(mats) = template.desc.materials.get(look) else { return template_reach(template, variant, offset) };
+    let Some(mats) = template.desc.materials.get(look) else {
+        return template_reach(template, variant, offset);
+    };
     let (mut lo, mut hi) = (0.0f32, 0.0f32);
-    for p in template.pieces.iter().filter(|p| template.shows(variant_index, p.part)) {
+    for p in template
+        .pieces
+        .iter()
+        .filter(|p| template.shows(variant_index, p.part))
+    {
         if mats.get(p.material).is_some_and(|m| is_decal(m)) {
             continue;
         }
@@ -858,17 +1171,42 @@ pub(crate) struct Section<'a> {
 /// the computed position. Material per cell is the majority of the cell's
 /// corner values in `quads` (see `terrain::cell_materials`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f64, side: Side, sec: Section, quads: &wts_formats::map::common::QuadInfo, mats: &[String], per_corner: bool, noise: terrain::SideNoise, rows: Option<usize>, own_edge: bool, out: &mut Built) {
+pub(crate) fn terrain_strip(
+    a: &Node,
+    b: &Node,
+    length: f64,
+    inner: f64,
+    size: f64,
+    side: Side,
+    sec: Section,
+    quads: &wts_formats::map::common::QuadInfo,
+    mats: &[String],
+    per_corner: bool,
+    noise: terrain::SideNoise,
+    rows: Option<usize>,
+    own_edge: bool,
+    out: &mut Built,
+) {
     if size <= 0.1 || mats.is_empty() {
         return;
     }
     let (qx, qy) = (usize::from(quads.size_x), usize::from(quads.size_y));
     // Cross-section vertices: (distance from the strip's inner edge, height).
     let cross: Vec<(f32, f32)> = match sec.profile {
-        Some(p) => p.vertices(size as f32).into_iter().map(|(d, _)| (d, terrain::height(Some(p), sec.coef, d, size as f32))).collect(),
+        Some(p) => p
+            .vertices(size as f32)
+            .into_iter()
+            .map(|(d, _)| (d, terrain::height(Some(p), sec.coef, d, size as f32)))
+            .collect(),
         None => {
-            let n = if qx > 0 { qx } else { ((size / 4.0).ceil() as usize).clamp(1, 64) };
-            (0..=n).map(|c| (size as f32 * c as f32 / n as f32, 0.0)).collect()
+            let n = if qx > 0 {
+                qx
+            } else {
+                ((size / 4.0).ceil() as usize).clamp(1, 64)
+            };
+            (0..=n)
+                .map(|c| (size as f32 * c as f32 / n as f32, 0.0))
+                .collect()
         }
     };
     let across = cross.len() - 1;
@@ -887,9 +1225,26 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
     // Join (spec terrain-noise.md 3): over the first K stored rows the profile blends from the previous one by
     // smoothstep, column distances linearly; K = 0 (road sides) keeps the strip-long linear blend. Drawn rows map to
     // stored rows by length when the grids differ.
-    let row_scale = if qy > 0 { qy as f64 / along as f64 } else { 1.0 };
-    let k_drawn = if noise.join_rows > 0 { ((noise.join_rows as f64 / row_scale).round() as usize).max(1) } else { 0 };
-    let prev_cross: Option<Vec<f32>> = sec.from.and_then(|(p0, _)| p0).map(|p0| p0.vertices(size as f32).into_iter().map(|(d, _)| d).collect()).filter(|v: &Vec<f32>| v.len() == cross.len());
+    let row_scale = if qy > 0 {
+        qy as f64 / along as f64
+    } else {
+        1.0
+    };
+    let k_drawn = if noise.join_rows > 0 {
+        ((noise.join_rows as f64 / row_scale).round() as usize).max(1)
+    } else {
+        0
+    };
+    let prev_cross: Option<Vec<f32>> = sec
+        .from
+        .and_then(|(p0, _)| p0)
+        .map(|p0| {
+            p0.vertices(size as f32)
+                .into_iter()
+                .map(|(d, _)| d)
+                .collect()
+        })
+        .filter(|v: &Vec<f32>| v.len() == cross.len());
     for r in 0..=along {
         let t = r as f64 / along as f64;
         let (p, right, up, f) = frame(a, b, t);
@@ -898,20 +1253,30 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
             let (d, h) = match sec.from {
                 Some((p0, c0)) if k_drawn > 0 => {
                     let lin = (r as f32 / k_drawn as f32).min(1.0);
-                    let d = prev_cross.as_ref().map_or(d, |pc| pc[c] + (d - pc[c]) * lin);
+                    let d = prev_cross
+                        .as_ref()
+                        .map_or(d, |pc| pc[c] + (d - pc[c]) * lin);
                     let prev = terrain::height(p0, c0, d, size as f32);
                     (d, prev + (h - prev) * terrain::join_weight(r, k_drawn))
                 }
-                Some((p0, c0)) => (d, terrain::height(p0, c0, d, size as f32) * (1.0 - t as f32) + h * t as f32),
+                Some((p0, c0)) => (
+                    d,
+                    terrain::height(p0, c0, d, size as f32) * (1.0 - t as f32) + h * t as f32,
+                ),
                 None => (d, h),
             };
             let mut w = p + right * (sign * (inner + f64::from(d)));
             // Noise (spec terrain-noise.md 1, 2): world-locked, vertical, after the profile height.
-            let h = if noise.factor > 0.0 && terrain::noisy(r, c, along, k_drawn, noise.quiet) { h + terrain::noise(w.x, w.z) * noise.factor } else { h };
+            let h = if noise.factor > 0.0 && terrain::noisy(r, c, along, k_drawn, noise.quiet) {
+                h + terrain::noise(w.x, w.z) * noise.factor
+            } else {
+                h
+            };
             w += up * f64::from(h);
             if moved && c <= qx {
                 if let Some(o) = terrain::quad_offset(quads, r as u16, c as u16) {
-                    let moved_to = a0 + DVec3::new(f64::from(o[0]), f64::from(o[1]), f64::from(o[2]));
+                    let moved_to =
+                        a0 + DVec3::new(f64::from(o[0]), f64::from(o[1]), f64::from(o[2]));
                     // A fan point can lie 80 m out (Barstow); only a broken record lands past the limit.
                     if moved_to.distance(w) < crate::sidewalk::MOVED_LIMIT {
                         w = moved_to;
@@ -938,7 +1303,10 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
             let dr = pts[r1 * w1 + c] - pts[r0 * w1 + c];
             let dc = pts[r * w1 + c1] - pts[r * w1 + c0];
             let n = dr.cross(dc);
-            let mut v = if n.length() <= 0.02 || dr.length_squared() <= 0.0004 || dc.length_squared() <= 0.0004 {
+            let mut v = if n.length() <= 0.02
+                || dr.length_squared() <= 0.0004
+                || dc.length_squared() <= 0.0004
+            {
                 if c > 0 { nrm[nrm.len() - 1] } else { DVec3::Y }
             } else {
                 n.normalize()
@@ -956,7 +1324,11 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
         for o in &quads.normals {
             let (r, c) = (usize::from(o.x), usize::from(o.y));
             if r <= along && c <= across {
-                nrm[r * w1 + c] = DVec3::new(f64::from(o.value.x), f64::from(o.value.y), f64::from(o.value.z));
+                nrm[r * w1 + c] = DVec3::new(
+                    f64::from(o.value.x),
+                    f64::from(o.value.y),
+                    f64::from(o.value.z),
+                );
             }
         }
     }
@@ -965,12 +1337,25 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
     let plain = [[128, 128, 128, 0]; 4];
     for r in 0..along {
         for c in 0..across {
-            let (key, col) = terrain::drawn_cell_paint(&quads.quads, qx, qy, along, across, r, c, per_corner, mats, &quads.colors).unwrap_or_else(|| (mats[0].clone(), plain));
+            let (key, col) = terrain::drawn_cell_paint(
+                &quads.quads,
+                qx,
+                qy,
+                along,
+                across,
+                r,
+                c,
+                per_corner,
+                mats,
+                &quads.colors,
+            )
+            .unwrap_or_else(|| (mats[0].clone(), plain));
             let batch = out.batches.entry(key).or_default();
             // Another builder may have put colourless vertices in the same batch: neutral colour for those.
             batch.col.resize(batch.pos.len(), [128; 4]);
             let base = batch.pos.len() as u32;
-            let quad = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| pts[(r + dr) * (across + 1) + c + dc]);
+            let quad = [(0, 0), (0, 1), (1, 0), (1, 1)]
+                .map(|(dr, dc)| pts[(r + dr) * (across + 1) + c + dc]);
             let qn = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(dr, dc)| nrm[(r + dr) * w1 + c + dc]);
             for ((w, n), k) in quad.into_iter().zip(qn).zip(col) {
                 batch.pos.push((w - out.anchor).as_vec3().to_array());
@@ -978,7 +1363,9 @@ pub(crate) fn terrain_strip(a: &Node, b: &Node, length: f64, inner: f64, size: f
                 batch.uv.push(ground_uv(out.anchor, w));
                 batch.col.push(terrain::with_grey(k, w.x, w.z));
             }
-            batch.idx.extend(terrain::quad_indices(quad).map(|i| base + i));
+            batch
+                .idx
+                .extend(terrain::quad_indices(quad).map(|i| base + i));
         }
     }
 }
@@ -995,16 +1382,28 @@ fn patch(p: &wts_formats::map::items::BezierPatch, node: &Node, mats: &[String],
         return;
     }
     let origin = dpos(node);
-    let cp: Vec<DVec3> = p.control_points.iter().map(|c| origin + DVec3::new(f64::from(c.x), f64::from(c.y), f64::from(c.z))).collect();
+    let cp: Vec<DVec3> = p
+        .control_points
+        .iter()
+        .map(|c| origin + DVec3::new(f64::from(c.x), f64::from(c.y), f64::from(c.z)))
+        .collect();
     let bern = |t: f64| {
         let u = 1.0 - t;
         [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t]
     };
     let dbern = |t: f64| {
         let u = 1.0 - t;
-        [-3.0 * u * u, 3.0 * u * u - 6.0 * u * t, 6.0 * u * t - 3.0 * t * t, 3.0 * t * t]
+        [
+            -3.0 * u * u,
+            3.0 * u * u - 6.0 * u * t,
+            6.0 * u * t - 3.0 * t * t,
+            3.0 * t * t,
+        ]
     };
-    let (nx, nz) = (usize::from(p.x_tessellation.clamp(2, 16)), usize::from(p.z_tessellation.clamp(2, 16)));
+    let (nx, nz) = (
+        usize::from(p.x_tessellation.clamp(2, 16)),
+        usize::from(p.z_tessellation.clamp(2, 16)),
+    );
     let mut verts = Vec::with_capacity((nx + 1) * (nz + 1));
     for r in 0..=nz {
         for c in 0..=nx {
@@ -1024,7 +1423,11 @@ fn patch(p: &wts_formats::map::items::BezierPatch, node: &Node, mats: &[String],
                 n = -n;
             }
             pt.y -= GROUND_DROP;
-            verts.push(((pt - out.anchor).as_vec3().to_array(), n.as_vec3().to_array(), ground_uv(out.anchor, pt)));
+            verts.push((
+                (pt - out.anchor).as_vec3().to_array(),
+                n.as_vec3().to_array(),
+                ground_uv(out.anchor, pt),
+            ));
         }
     }
     // Keep triangles facing up whichever way the control grid runs.
@@ -1032,7 +1435,11 @@ fn patch(p: &wts_formats::map::items::BezierPatch, node: &Node, mats: &[String],
     mesh.grid(nx, nz, verts);
     if mesh.idx.len() >= 3 {
         let i = &mesh.idx;
-        let (p0, p1, p2) = (Vec3::from(mesh.pos[i[0] as usize]), Vec3::from(mesh.pos[i[1] as usize]), Vec3::from(mesh.pos[i[2] as usize]));
+        let (p0, p1, p2) = (
+            Vec3::from(mesh.pos[i[0] as usize]),
+            Vec3::from(mesh.pos[i[1] as usize]),
+            Vec3::from(mesh.pos[i[2] as usize]),
+        );
         if (p1 - p0).cross(p2 - p0).y < 0.0 {
             for tri in mesh.idx.chunks_exact_mut(3) {
                 tri.swap(1, 2);
@@ -1040,7 +1447,11 @@ fn patch(p: &wts_formats::map::items::BezierPatch, node: &Node, mats: &[String],
         }
     }
     // Painted: each cell goes to the material most of its corners carry.
-    let cells = if mats.len() >= 2 && p.terrain.quads.len() == (nx + 1) * (nz + 1) { terrain::cell_materials(&p.terrain.quads, nx, nz) } else { vec![0; nx * nz] };
+    let cells = if mats.len() >= 2 && p.terrain.quads.len() == (nx + 1) * (nz + 1) {
+        terrain::cell_materials(&p.terrain.quads, nx, nz)
+    } else {
+        vec![0; nx * nz]
+    };
     for (m, name) in mats.iter().enumerate() {
         if !cells.contains(&m) {
             continue;
@@ -1049,7 +1460,13 @@ fn patch(p: &wts_formats::map::items::BezierPatch, node: &Node, mats: &[String],
         let base = b.pos.len() as u32;
         b.col.resize(b.pos.len(), [128; 4]);
         // The same noise grey as the other ground builders (spec terrain-vertex-colour.md 2), read at each vertex.
-        b.col.extend(mesh.pos.iter().map(|v| terrain::with_grey([128; 4], out.anchor.x + f64::from(v[0]), out.anchor.z + f64::from(v[2]))));
+        b.col.extend(mesh.pos.iter().map(|v| {
+            terrain::with_grey(
+                [128; 4],
+                out.anchor.x + f64::from(v[0]),
+                out.anchor.z + f64::from(v[2]),
+            )
+        }));
         b.pos.extend_from_slice(&mesh.pos);
         b.nrm.extend_from_slice(&mesh.nrm);
         b.uv.extend_from_slice(&mesh.uv);
@@ -1071,7 +1488,10 @@ pub(crate) fn terrain_profile(defs: &WorldDefs, token: &str) -> Option<Profile> 
 }
 
 pub(crate) fn terrain_mat(defs: &WorldDefs, token: &str) -> String {
-    defs.terrain_materials.get(token).and_then(|u| u.get("path")).map_or_else(|| FALLBACK_GROUND.to_string(), str::to_string)
+    defs.terrain_materials
+        .get(token)
+        .and_then(|u| u.get("path"))
+        .map_or_else(|| FALLBACK_GROUND.to_string(), str::to_string)
 }
 
 /// A [`ModelWant::variant`] that is no variant: only the parts in `parts` are drawn
@@ -1114,20 +1534,28 @@ pub(crate) enum Body {
 /// `#rrggbb` suffix the renderer multiplies by (as painted terrain does), when a pattern of
 /// the variant matches the part's name. A pattern is a part name with an optional `*` at
 /// either end (`*_c1` is every part whose name ends in `_c1`). The first match wins.
-pub(crate) fn tinted<'a>(mat: &'a str, part: u64, tints: &[(String, [u8; 3])]) -> std::borrow::Cow<'a, str> {
+pub(crate) fn tinted<'a>(
+    mat: &'a str,
+    part: u64,
+    tints: &[(String, [u8; 3])],
+) -> std::borrow::Cow<'a, str> {
     if tints.is_empty() {
         return mat.into();
     }
     let name = wts_formats::token_text(part);
-    let hit = tints.iter().find(|(p, _)| match (p.strip_prefix('*'), p.strip_suffix('*')) {
-        (Some(tail), None) => name.ends_with(tail),
-        (None, Some(head)) => name.starts_with(head),
-        (Some(_), Some(_)) => name.contains(p.trim_matches('*')),
-        // `mat:<material path>`: this material on any part (the body paint of a parked vehicle, `content.rs`).
-        (None, None) => p.strip_prefix("mat:").map_or(name == *p, |m| m == mat),
-    });
+    let hit = tints
+        .iter()
+        .find(|(p, _)| match (p.strip_prefix('*'), p.strip_suffix('*')) {
+            (Some(tail), None) => name.ends_with(tail),
+            (None, Some(head)) => name.starts_with(head),
+            (Some(_), Some(_)) => name.contains(p.trim_matches('*')),
+            // `mat:<material path>`: this material on any part (the body paint of a parked vehicle, `content.rs`).
+            (None, None) => p.strip_prefix("mat:").map_or(name == *p, |m| m == mat),
+        });
     match hit {
-        Some((_, [r, g, b])) if [*r, *g, *b] != [255; 3] => format!("{mat}#{r:02x}{g:02x}{b:02x}").into(),
+        Some((_, [r, g, b])) if [*r, *g, *b] != [255; 3] => {
+            format!("{mat}#{r:02x}{g:02x}{b:02x}").into()
+        }
         _ => mat.into(),
     }
 }
@@ -1152,7 +1580,17 @@ pub(crate) type Sizes<'a> = &'a (dyn Fn(&str) -> Option<([f32; 3], [f32; 3])> + 
 
 /// Collects and builds everything `region` owns from loaded sectors.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::sidewalk::GroundDefs, map: &Loaded, region: Region, sizes: Sizes<'_>, plant_cap: usize, memo: &PieceMemo) -> Gathered {
+pub(crate) fn gather(
+    vfs: &Vfs,
+    jobs: &Jobs,
+    defs: &WorldDefs,
+    ground: &crate::sidewalk::GroundDefs,
+    map: &Loaded,
+    region: Region,
+    sizes: Sizes<'_>,
+    plant_cap: usize,
+    memo: &PieceMemo,
+) -> Gathered {
     let mut stats = Stats::default();
     let mut missing: HashSet<String> = HashSet::new();
     let mut wants: Vec<ModelWant> = Vec::new();
@@ -1174,13 +1612,21 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         wts_trace::zone!("world collect");
         for item in &map.items {
             if let ItemData::Road(r) = &item.data {
-                road_ends.insert(r.node1_uid, [(r.right_profile, r.right_profile_coef), (r.left_profile, r.left_profile_coef)]);
+                road_ends.insert(
+                    r.node1_uid,
+                    [
+                        (r.right_profile, r.right_profile_coef),
+                        (r.left_profile, r.left_profile_coef),
+                    ],
+                );
             }
         }
         for item in &map.items {
             match &item.data {
                 ItemData::Model(m) => {
-                    let Some(node) = map.node(m.node_uid) else { continue };
+                    let Some(node) = map.node(m.node_uid) else {
+                        continue;
+                    };
                     if !region.holds(node_position(node)) {
                         continue;
                     }
@@ -1191,14 +1637,34 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                         continue;
                     };
                     let s = Vec3::new(m.scale.x, m.scale.y, m.scale.z);
-                    let s = if s.length_squared() < 1e-6 { Vec3::ONE } else { s };
-                    let parts = wts_formats::optional_parts(&m.additional_parts.iter().map(|t| t.0).collect::<Vec<u64>>(), item.header.flags & wts_formats::MODEL_REDUCE_PARTS != 0);
+                    let s = if s.length_squared() < 1e-6 {
+                        Vec3::ONE
+                    } else {
+                        s
+                    };
+                    let parts = wts_formats::optional_parts(
+                        &m.additional_parts.iter().map(|t| t.0).collect::<Vec<u64>>(),
+                        item.header.flags & wts_formats::MODEL_REDUCE_PARTS != 0,
+                    );
                     let inst = basis(dquat(node.rotation).as_quat(), s);
                     // Parts named `terrain_*` are ground in the item's terrain material (standin.rs).
                     let mut hide = Vec::new();
                     if m.terrain_material.0 != 0 {
-                        let mat = crate::terrain::keyed(&[terrain_mat(defs, &m.terrain_material.to_string())], &[m.terrain_color]).swap_remove(0);
-                        if let Some((built, mats)) = crate::standin::model_ground(vfs, &lods[0].1, m.look.0, m.variant.0, &parts, &mat, dpos(node), glam::Mat3::from_cols_array_2d(&inst)) {
+                        let mat = crate::terrain::keyed(
+                            &[terrain_mat(defs, &m.terrain_material.to_string())],
+                            &[m.terrain_color],
+                        )
+                        .swap_remove(0);
+                        if let Some((built, mats)) = crate::standin::model_ground(
+                            vfs,
+                            &lods[0].1,
+                            m.look.0,
+                            m.variant.0,
+                            &parts,
+                            &mat,
+                            dpos(node),
+                            glam::Mat3::from_cols_array_2d(&inst),
+                        ) {
                             hide = mats;
                             if !built.is_empty() {
                                 model_grounds.push(built);
@@ -1223,11 +1689,16 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                         },
                         hide,
                         body: Body::Static,
-                        instance: Instance { position: node_position(node), basis: inst },
+                        instance: Instance {
+                            position: node_position(node),
+                            basis: inst,
+                        },
                     });
                 }
                 ItemData::Prefab(p) => {
-                    let Some(node) = p.head.node_uids.first().and_then(|u| map.node(*u)) else { continue };
+                    let Some(node) = p.head.node_uids.first().and_then(|u| map.node(*u)) else {
+                        continue;
+                    };
                     if !region.holds(node_position(node)) {
                         continue;
                     }
@@ -1237,15 +1708,27 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                         missing.insert(format!("prefab def {token}"));
                         continue;
                     };
-                    let (Some(pmd), Some(ppd)) = (u.get("model_desc"), u.get("prefab_desc")) else { continue };
+                    let (Some(pmd), Some(ppd)) = (u.get("model_desc"), u.get("prefab_desc")) else {
+                        continue;
+                    };
                     let look = match map.data.get(&item.header.uid) {
                         Some(DataPayload::Prefab(d)) => d.look.0,
                         _ => 0,
                     };
-                    prefabs.push((p.clone(), node.clone(), pmd.to_string(), ppd.to_string(), look, item.header.flags, item.header.uid));
+                    prefabs.push((
+                        p.clone(),
+                        node.clone(),
+                        pmd.to_string(),
+                        ppd.to_string(),
+                        look,
+                        item.header.flags,
+                        item.header.uid,
+                    ));
                 }
                 ItemData::Road(r) => {
-                    let (Some(a), Some(b)) = (map.node(r.node0_uid), map.node(r.node1_uid)) else { continue };
+                    let (Some(a), Some(b)) = (map.node(r.node0_uid), map.node(r.node1_uid)) else {
+                        continue;
+                    };
                     if !region.holds_curve(node_position(a), node_position(b)) {
                         if region.near_curve(node_position(a), node_position(b)) {
                             let data = match map.data.get(&item.header.uid) {
@@ -1265,7 +1748,9 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     roads.push((r.clone(), a.clone(), b.clone(), data));
                 }
                 ItemData::Terrain(t) => {
-                    let (Some(a), Some(b)) = (map.node(t.node0_uid), map.node(t.node1_uid)) else { continue };
+                    let (Some(a), Some(b)) = (map.node(t.node0_uid), map.node(t.node1_uid)) else {
+                        continue;
+                    };
                     if !region.holds_curve(node_position(a), node_position(b)) {
                         continue;
                     }
@@ -1274,7 +1759,9 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                     terrains.push((t.clone(), a.clone(), b.clone()));
                 }
                 ItemData::BezierPatch(p) => {
-                    let Some(n) = map.node(p.node_uid) else { continue };
+                    let Some(n) = map.node(p.node_uid) else {
+                        continue;
+                    };
                     if !region.holds(node_position(n)) {
                         continue;
                     }
@@ -1295,19 +1782,34 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     // Prefab placement from each descriptor's origin node.
     {
         wts_trace::zone!("world prefabs");
-        let ppds: Vec<String> = prefabs.iter().map(|p| p.3.clone()).collect::<HashSet<_>>().into_iter().collect();
+        let ppds: Vec<String> = prefabs
+            .iter()
+            .map(|p| p.3.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
         let descs: HashMap<String, Option<wts_formats::ppd::Descriptor>> = ppds
             .iter()
             .cloned()
-            .zip(jobs.map(&ppds, 4, &|ppd| vfs.read(ppd).ok().and_then(|b| wts_formats::ppd::parse(&b).ok())))
+            .zip(jobs.map(&ppds, 4, &|ppd| {
+                vfs.read(ppd)
+                    .ok()
+                    .and_then(|b| wts_formats::ppd::parse(&b).ok())
+            }))
             .collect();
-        let cities = if prefabs.iter().any(|q| q.5 & (1 << 19) != 0) { crate::map::city_states(vfs, map) } else { Vec::new() };
+        let cities = if prefabs.iter().any(|q| q.5 & (1 << 19) != 0) {
+            crate::map::city_states(vfs, map)
+        } else {
+            Vec::new()
+        };
         for (p, node, pmd, ppd, look, flags, uid) in &prefabs {
             let Some(Some(desc)) = descs.get(ppd) else {
                 missing.insert(format!("ppd {ppd}"));
                 continue;
             };
-            let Some(origin) = desc.nodes.get(usize::from(p.head.origin_index)) else { continue };
+            let Some(origin) = desc.nodes.get(usize::from(p.head.origin_index)) else {
+                continue;
+            };
             let dir = Vec3::from(origin.direction);
             let ppd_yaw = f64::from((-dir.x).atan2(-dir.z));
             let rot = dquat(node.rotation) * DQuat::from_rotation_y(-ppd_yaw);
@@ -1317,7 +1819,20 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 Some(DataPayload::Prefab(d)) => Some(&**d),
                 _ => None,
             };
-            let hide = match crate::standin::prefab_ground(vfs, defs, &crate::standin::Placed { prefab: p, data, desc, pmd, look: *look, at, rot, flags: *flags }) {
+            let hide = match crate::standin::prefab_ground(
+                vfs,
+                defs,
+                &crate::standin::Placed {
+                    prefab: p,
+                    data,
+                    desc,
+                    pmd,
+                    look: *look,
+                    at,
+                    rot,
+                    flags: *flags,
+                },
+            ) {
                 Some((built, hide)) => {
                     stand_in_builds.push(built);
                     hide
@@ -1328,23 +1843,40 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 pmd: pmd.clone(),
                 look: *look,
                 variant: p.head.variant.0,
-                parts: wts_formats::optional_parts(&p.head.additional_parts.iter().map(|t| t.0).collect::<Vec<u64>>(), *flags & wts_formats::PREFAB_REDUCE_PARTS != 0),
+                parts: wts_formats::optional_parts(
+                    &p.head
+                        .additional_parts
+                        .iter()
+                        .map(|t| t.0)
+                        .collect::<Vec<u64>>(),
+                    *flags & wts_formats::PREFAB_REDUCE_PARTS != 0,
+                ),
                 tints: Vec::new(),
                 hide,
                 body: Body::Static,
-                instance: Instance { position: at.to_array(), basis: basis(rot.as_quat(), Vec3::ONE) },
+                instance: Instance {
+                    position: at.to_array(),
+                    basis: basis(rot.as_quat(), Vec3::ONE),
+                },
             });
             stats.prefabs += 1;
             // Traffic signals: item flag bit 19 shows them (SCS modding wiki, prefab item).
             // The map item's profile wins; without one, each slot names its own.
             if flags & (1 << 19) != 0 {
                 let own = p.semaphore_profile.to_string();
-                let state_here = crate::map::nearest_state(&cities, dpos(node).x, dpos(node).z).to_string();
+                let state_here =
+                    crate::map::nearest_state(&cities, dpos(node).x, dpos(node).z).to_string();
                 for s in &desc.semaphores {
-                    let base = if own.is_empty() { s.profile.as_str() } else { own.as_str() };
+                    let base = if own.is_empty() {
+                        s.profile.as_str()
+                    } else {
+                        own.as_str()
+                    };
                     let resolved = defs.semaphore_variant(base, &state_here);
                     let profile = resolved.as_str();
-                    let Some(sem) = defs.semaphore_pmd(profile, s.id, &state_here) else { continue };
+                    let Some(sem) = defs.semaphore_pmd(profile, s.id, &state_here) else {
+                        continue;
+                    };
                     // Crossing gates are drawn by `ots play --trains`, which animates them (wts-app/src/trains.rs).
                     if dynamic_gates() && profile.starts_with("crossing") {
                         continue;
@@ -1355,8 +1887,13 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                         variant: 0,
                         parts: Vec::new(),
                         tints: Vec::new(),
-                        hide: Vec::new(), body: Body::Static,
-                        instance: Instance { position: (at + rot * DVec3::from(Vec3::from(s.position).as_dvec3())).to_array(), basis: basis((rot * dquat(s.rotation)).as_quat(), Vec3::ONE) },
+                        hide: Vec::new(),
+                        body: Body::Static,
+                        instance: Instance {
+                            position: (at + rot * DVec3::from(Vec3::from(s.position).as_dvec3()))
+                                .to_array(),
+                            basis: basis((rot * dquat(s.rotation)).as_quat(), Vec3::ONE),
+                        },
                     });
                     stats.semaphores += 1;
                 }
@@ -1369,7 +1906,10 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         wts_trace::zone!("world vegetation");
         let scattered = crate::vegetation::scatter_in(vfs, defs, map, region, plant_cap);
         if std::env::var_os("WTS_VERBOSE").is_some() {
-            eprintln!("vegetation: {} plants placed, cap {plant_cap}", scattered.len());
+            eprintln!(
+                "vegetation: {} plants placed, cap {plant_cap}",
+                scattered.len()
+            );
         }
         for v in scattered {
             let rot = Quat::from_rotation_y(v.yaw);
@@ -1379,8 +1919,12 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
                 variant: 0,
                 parts: Vec::new(),
                 tints: Vec::new(),
-                hide: Vec::new(), body: Body::Static,
-                instance: Instance { position: v.position, basis: basis(rot, Vec3::splat(v.scale)) },
+                hide: Vec::new(),
+                body: Body::Static,
+                instance: Instance {
+                    position: v.position,
+                    basis: basis(rot, Vec3::splat(v.scale)),
+                },
             });
             stats.vegetation += 1;
         }
@@ -1416,26 +1960,55 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         .iter()
         .chain(&edge_roads)
         .filter_map(|(r, ..)| defs.road_looks.get(&r.road_look.to_string()))
-        .flat_map(|u| u.get("template_right").into_iter().chain(u.get("template_left")).map(str::to_string))
+        .flat_map(|u| {
+            u.get("template_right")
+                .into_iter()
+                .chain(u.get("template_left"))
+                .map(str::to_string)
+        })
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
     let templates: HashMap<String, Option<Model>> = {
         wts_trace::zone!("world templates");
-        template_paths.iter().cloned().zip(jobs.map(&template_paths, 1, &|p| Model::load(vfs, p).ok())).collect()
+        template_paths
+            .iter()
+            .cloned()
+            .zip(jobs.map(&template_paths, 1, &|p| Model::load(vfs, p).ok()))
+            .collect()
     };
-    let skip_railings = std::env::var("WTS_SKIP").is_ok_and(|s| s.split(',').any(|k| k == "railing"));
+    let skip_railings =
+        std::env::var("WTS_SKIP").is_ok_and(|s| s.split(',').any(|k| k == "railing"));
     // Railing models of the roads' railing slots, with the look each definition names.
-    let railing_tokens: Vec<String> = roads.iter().flat_map(|(r, ..)| r.railings.iter().flat_map(|p| [p.right.model, p.left.model])).filter(|t| t.0 != 0).map(|t| t.to_string()).collect::<HashSet<_>>().into_iter().collect();
+    let railing_tokens: Vec<String> = roads
+        .iter()
+        .flat_map(|(r, ..)| {
+            r.railings
+                .iter()
+                .flat_map(|p| [p.right.model, p.left.model])
+        })
+        .filter(|t| t.0 != 0)
+        .map(|t| t.to_string())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
     if std::env::var_os("WTS_ITEMS_DEBUG").is_some() {
-        eprintln!("RAILINGS {:?} defs {}", railing_tokens, defs.railing_models.len());
+        eprintln!(
+            "RAILINGS {:?} defs {}",
+            railing_tokens,
+            defs.railing_models.len()
+        );
     }
     let railings: HashMap<String, Option<(Model, u64)>> = railing_tokens
         .iter()
         .cloned()
         .zip(jobs.map(&railing_tokens, 1, &|t| {
             let u = defs.railing_models.get(t)?;
-            Some((Model::load(vfs, u.get("model_desc")?).ok()?, u.get("look_name").map_or(0, |l| wts_formats::token(l.trim()))))
+            Some((
+                Model::load(vfs, u.get("model_desc")?).ok()?,
+                u.get("look_name")
+                    .map_or(0, |l| wts_formats::token(l.trim())),
+            ))
         }))
         .collect();
     clock.mark(&mut stage_ms, "templates");
@@ -1446,12 +2019,19 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     let edge_widths: HashMap<u64, [f32; 2]> = {
         let mut toks = HashSet::new();
         for (r, ..) in &roads {
-            toks.extend([r.right_edge_right, r.right_edge_left, r.left_edge_right, r.left_edge_left].into_iter().filter(|t| t.0 != 0));
+            toks.extend(
+                [
+                    r.right_edge_right,
+                    r.right_edge_left,
+                    r.left_edge_right,
+                    r.left_edge_left,
+                ]
+                .into_iter()
+                .filter(|t| t.0 != 0),
+            );
         }
         toks.into_iter()
-            .filter_map(|t| {
-                Some((t.0, edge_width_pair(vfs, &ground.edges, &t.to_string())?))
-            })
+            .filter_map(|t| Some((t.0, edge_width_pair(vfs, &ground.edges, &t.to_string())?)))
             .collect()
     };
     let road_builds: Vec<Option<((Built, Built, [f32; 2]), Built)>> = {
@@ -1553,7 +2133,11 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             Some(((out, side_terrain, half), rails))
         })
     };
-    let (road_builds, rail_builds): (Vec<Option<(Built, Built, [f32; 2])>>, Vec<Option<Built>>) = road_builds.into_iter().map(|x| x.map_or((None, None), |(r, rails)| (Some(r), Some(rails)))).unzip();
+    let (road_builds, rail_builds): (Vec<Option<(Built, Built, [f32; 2])>>, Vec<Option<Built>>) =
+        road_builds
+            .into_iter()
+            .map(|x| x.map_or((None, None), |(r, rails)| (Some(r), Some(rails))))
+            .unzip();
     clock.mark(&mut stage_ms, "roads");
     let mut road_index = RoadIndex::default();
     for (road, ((_, a, b, _), built)) in roads.iter().zip(&road_builds).enumerate() {
@@ -1561,25 +2145,59 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
             let half = sides[0].max(sides[1]);
             let half = if half > 0.5 { f64::from(half) } else { 6.0 };
             road_index.add(a, b, dpos(a).distance(dpos(b)), half, road);
-            road_index.add_sides(a, b, dpos(a).distance(dpos(b)), sides.map(|s| if half > 6.0 || s > 0.5 { f64::from(s).max(0.0) } else { 6.0 }));
+            road_index.add_sides(
+                a,
+                b,
+                dpos(a).distance(dpos(b)),
+                sides.map(|s| {
+                    if half > 6.0 || s > 0.5 {
+                        f64::from(s).max(0.0)
+                    } else {
+                        6.0
+                    }
+                }),
+            );
         }
     }
     // A neighbor's road presses and uncovers this sector's ground too, with the same width
     // the neighbor gives it: without it the ground near the edge stood up to 1.2 m over the road.
     for (i, (r, a, b, _)) in edge_roads.iter().enumerate() {
-        let Some(look) = defs.road_looks.get(&r.road_look.to_string()) else { continue };
-        let offset = look.get("road_offset").and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(0.0);
+        let Some(look) = defs.road_looks.get(&r.road_look.to_string()) else {
+            continue;
+        };
+        let offset = look
+            .get("road_offset")
+            .and_then(|o| o.trim().parse::<f32>().ok())
+            .unwrap_or(0.0);
         let mut half = 0.0f32;
-        for (key, variant) in [("template_right", r.right_template_variant.0), ("template_left", r.left_template_variant.0)] {
-            if let Some(t) = look.get(key).and_then(|p| templates.get(p)).and_then(Option::as_ref) {
+        for (key, variant) in [
+            ("template_right", r.right_template_variant.0),
+            ("template_left", r.left_template_variant.0),
+        ] {
+            if let Some(t) = look
+                .get(key)
+                .and_then(|p| templates.get(p))
+                .and_then(Option::as_ref)
+            {
                 let (own, across) = template_reach(t, variant, offset);
                 half = half.max(own).max(across);
             }
         }
         if crate::legacy_road::is_legacy(look) {
-            if let Some(mat) = defs.road_materials.get(&r.road_material.to_string()).and_then(|u| u.get("path")) {
+            if let Some(mat) = defs
+                .road_materials
+                .get(&r.road_material.to_string())
+                .and_then(|u| u.get("path"))
+            {
                 let length = f64::from(r.length).max(dpos(a).distance(dpos(b)));
-                let h = crate::legacy_road::surface(a, b, length, look, mat, &mut Built::new(MeshClass::Terrain, dpos(a)));
+                let h = crate::legacy_road::surface(
+                    a,
+                    b,
+                    length,
+                    look,
+                    mat,
+                    &mut Built::new(MeshClass::Terrain, dpos(a)),
+                );
                 half = h[0].max(h[1]);
             }
         }
@@ -1598,21 +2216,60 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         let mut v = jobs.map(&terrains, 4, &|(t, a, b)| {
             let mut out = Built::new(MeshClass::Terrain, dpos(a));
             let length = f64::from(t.length).max(dpos(a).distance(dpos(b)));
-            for (side, ts, q) in [(Side::Right, &t.right, &t.right_terrain), (Side::Left, &t.left, &t.left_terrain)] {
+            for (side, ts, q) in [
+                (Side::Right, &t.right, &t.right_terrain),
+                (Side::Left, &t.left, &t.left_terrain),
+            ] {
                 let profile = terrain_profile(defs, &ts.profile.to_string());
-                let mats: Vec<String> = q.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
-                let flags = item_flags.get(&(t.node0_uid, t.node1_uid)).copied().unwrap_or(0);
+                let mats: Vec<String> = q
+                    .materials
+                    .iter()
+                    .map(|m| terrain_mat(defs, &m.material.to_string()))
+                    .collect();
+                let flags = item_flags
+                    .get(&(t.node0_uid, t.node1_uid))
+                    .copied()
+                    .unwrap_or(0);
                 let per_corner = flags & terrain::PER_CORNER_MODE != 0;
                 let noise = terrain::SideNoise::terrain(flags, side == Side::Left);
-                let before = (ts.previous_profile.0 != 0 && (ts.previous_profile.0 != ts.profile.0 || ts.previous_profile_coef != ts.profile_coef)).then(|| terrain_profile(defs, &ts.previous_profile.to_string()));
-                let from = before.as_ref().map(|p| (p.as_ref(), ts.previous_profile_coef));
-                terrain_strip(a, b, length, 0.0, ts.terrain_size.to_f64(), side, Section { profile: profile.as_ref(), coef: ts.profile_coef, from }, q, &mats, per_corner, noise, terrain::terrain_rows(flags, length), false, &mut out);
+                let before = (ts.previous_profile.0 != 0
+                    && (ts.previous_profile.0 != ts.profile.0
+                        || ts.previous_profile_coef != ts.profile_coef))
+                    .then(|| terrain_profile(defs, &ts.previous_profile.to_string()));
+                let from = before
+                    .as_ref()
+                    .map(|p| (p.as_ref(), ts.previous_profile_coef));
+                terrain_strip(
+                    a,
+                    b,
+                    length,
+                    0.0,
+                    ts.terrain_size.to_f64(),
+                    side,
+                    Section {
+                        profile: profile.as_ref(),
+                        coef: ts.profile_coef,
+                        from,
+                    },
+                    q,
+                    &mats,
+                    per_corner,
+                    noise,
+                    terrain::terrain_rows(flags, length),
+                    false,
+                    &mut out,
+                );
             }
             out
         });
         v.extend(jobs.map(&patches, 8, &|(p, n)| {
             let mut out = Built::new(MeshClass::Patch, dpos(n));
-            let mats: Vec<String> = p.terrain.materials.iter().map(|m| terrain_mat(defs, &m.material.to_string())).collect();
+            let mats: Vec<String> = p
+                .terrain
+                .materials
+                .iter()
+                .map(|m| terrain_mat(defs, &m.material.to_string()))
+                .collect();
             let mats = terrain::keyed(&mats, &p.terrain.colors);
             patch(p, n, &mats, &mut out);
             out
@@ -1628,19 +2285,54 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     // Grass tufts and small bushes on the ground (see detail.rs): stills only.
     // Each ground mesh with where its item lets detail plants grow (see `detail::Strip`).
     // A road's strip is measured from the edge of its surface on each side.
-    let road_edges: Vec<[f64; 2]> = roads.iter().map(|(r, ..)| crate::vegetation::road_half(defs, r, &mut |path, variant, offset| Some(template_reach(templates.get(path)?.as_ref()?, variant, offset))).unwrap_or([crate::vegetation::ROAD_HALF_WIDTH; 2])).collect();
+    let road_edges: Vec<[f64; 2]> = roads
+        .iter()
+        .map(|(r, ..)| {
+            crate::vegetation::road_half(defs, r, &mut |path, variant, offset| {
+                Some(template_reach(
+                    templates.get(path)?.as_ref()?,
+                    variant,
+                    offset,
+                ))
+            })
+            .unwrap_or([crate::vegetation::ROAD_HALF_WIDTH; 2])
+        })
+        .collect();
     let (road_strips, terrain_strips) = crate::detail::strips(defs, &roads, &terrains, &road_edges);
     let ground = || {
-        let roads = road_builds.iter().zip(&road_strips).filter_map(|(b, s)| Some((&b.as_ref()?.1, s.as_ref())));
-        roads.chain(terrain_builds.iter().zip(&terrain_strips).map(|(b, s)| (b, Some(s)))).chain(sidewalk_builds.iter().enumerate().map(|(i, b)| (b, sidewalk_strips.get(&i))))
+        let roads = road_builds
+            .iter()
+            .zip(&road_strips)
+            .filter_map(|(b, s)| Some((&b.as_ref()?.1, s.as_ref())));
+        roads
+            .chain(
+                terrain_builds
+                    .iter()
+                    .zip(&terrain_strips)
+                    .map(|(b, s)| (b, Some(s))),
+            )
+            .chain(
+                sidewalk_builds
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| (b, sidewalk_strips.get(&i))),
+            )
     };
     let detail_build = region.circle().map(|area| {
         wts_trace::zone!("world detail vegetation");
         let detail = crate::detail::DetailDefs::load(vfs);
         let (mesh, plants) = crate::detail::scatter(vfs, &detail, ground(), &road_index, area);
         if std::env::var_os("WTS_PROBE_DETAIL").is_some() {
-            eprintln!("detail: {} textures with plants, {} m around {:.0} {:.0}, {plants} plants", detail.len(), detail.reach(), area.center[0], area.center[2]);
-            for (k, b) in &mesh.batches { eprintln!("detail batch {k}: {} sprites", b.idx.len() / 6); }
+            eprintln!(
+                "detail: {} textures with plants, {} m around {:.0} {:.0}, {plants} plants",
+                detail.len(),
+                detail.reach(),
+                area.center[0],
+                area.center[2]
+            );
+            for (k, b) in &mesh.batches {
+                eprintln!("detail batch {k}: {} sprites", b.idx.len() / 6);
+            }
         }
         stats.vegetation += plants;
         mesh
@@ -1650,7 +2342,14 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
         Region::Sector { x0, z0 } => {
             wts_trace::zone!("world detail vegetation");
             let defs = crate::detail::DetailDefs::load(vfs);
-            crate::detail::sector_plants(vfs, &defs, ground(), &road_index, DVec3::new(x0, 0.0, z0), &|w| region.holds(w.to_array()))
+            crate::detail::sector_plants(
+                vfs,
+                &defs,
+                ground(),
+                &road_index,
+                DVec3::new(x0, 0.0, z0),
+                &|w| region.holds(w.to_array()),
+            )
         }
         _ => Default::default(),
     };
@@ -1685,30 +2384,93 @@ pub(crate) fn gather(vfs: &Vfs, jobs: &Jobs, defs: &WorldDefs, ground: &crate::s
     let mut plain: Vec<Built> = Vec::new();
     for b in &mut builds {
         if let Some(bent) = b.bent.split_plain(&|m| layer_streams(vfs, m), memo) {
-            plain.push(Built { class: b.class, anchor: b.anchor, batches: BTreeMap::new(), bent });
+            plain.push(Built {
+                class: b.class,
+                anchor: b.anchor,
+                batches: BTreeMap::new(),
+                bent,
+            });
         }
     }
     builds.extend(plain);
-    Gathered { wants, builds, stats, missing, detail, curve_coll }
+    Gathered {
+        wants,
+        builds,
+        stats,
+        missing,
+        detail,
+        curve_coll,
+    }
 }
 
 /// Builds the scene for `area` from loaded sectors.
-pub fn build(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Loaded, area: Area) -> Scene {
-    build_with_plant_cap(vfs, jobs, cache, defs, map, area, crate::vegetation::MAX_PLACEMENTS)
+pub fn build(
+    vfs: &Vfs,
+    jobs: &Jobs,
+    cache: &Cache,
+    defs: &WorldDefs,
+    map: &Loaded,
+    area: Area,
+) -> Scene {
+    build_with_plant_cap(
+        vfs,
+        jobs,
+        cache,
+        defs,
+        map,
+        area,
+        crate::vegetation::MAX_PLACEMENTS,
+    )
 }
 
 /// [`build`] with its own limit on scattered plants (`build` stops at
 /// [`MAX_PLACEMENTS`](crate::vegetation::MAX_PLACEMENTS), which a dense area reaches).
-pub fn build_with_plant_cap(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldDefs, map: &Loaded, area: Area, plant_cap: usize) -> Scene {
+pub fn build_with_plant_cap(
+    vfs: &Vfs,
+    jobs: &Jobs,
+    cache: &Cache,
+    defs: &WorldDefs,
+    map: &Loaded,
+    area: Area,
+    plant_cap: usize,
+) -> Scene {
     wts_trace::zone!("world build");
     let ground = crate::sidewalk::GroundDefs::load(vfs);
-    let Gathered { wants, builds, stats, mut missing, .. } = gather(vfs, jobs, defs, &ground, map, area.into(), &|p| cache.model(vfs, p).map(|m| (m.mesh.min, m.mesh.max)), plant_cap, &PieceMemo::default());
-    let mut scene = Scene { stats, ..Default::default() };
+    let Gathered {
+        wants,
+        builds,
+        stats,
+        mut missing,
+        ..
+    } = gather(
+        vfs,
+        jobs,
+        defs,
+        &ground,
+        map,
+        area.into(),
+        &|p| cache.model(vfs, p).map(|m| (m.mesh.min, m.mesh.max)),
+        plant_cap,
+        &PieceMemo::default(),
+    );
+    let mut scene = Scene {
+        stats,
+        ..Default::default()
+    };
     // Every model once, cooked or read from the cache, in parallel.
-    let paths: Vec<String> = wants.iter().map(|w| w.pmd.clone()).collect::<HashSet<_>>().into_iter().collect();
+    let paths: Vec<String> = wants
+        .iter()
+        .map(|w| w.pmd.clone())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
     let models: HashMap<String, Option<Arc<CookedModel>>> = {
         wts_trace::zone!("world models");
-        paths.iter().cloned().zip(jobs.map(&paths, 1, &|p| cache.model(vfs, p))).collect()
+        paths
+            .iter()
+            .cloned()
+            .zip(jobs.map(&paths, 1, &|p| cache.model(vfs, p)))
+            .collect()
     };
     let mut mesh_ids: HashMap<String, u32> = HashMap::new();
     let mut mat_ids: HashMap<String, u32> = HashMap::new();
@@ -1724,13 +2486,36 @@ pub fn build_with_plant_cap(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldD
         let instance = scene.instances.len() as u32;
         scene.instances.push(w.instance);
         let (look, variant) = (m.look_index(w.look), m.variant_index(w.variant));
-        let extra: HashSet<usize> = w.parts.iter().filter_map(|t| m.part_names.iter().position(|p| p == t)).collect();
+        let extra: HashSet<usize> = w
+            .parts
+            .iter()
+            .filter_map(|t| m.part_names.iter().position(|p| p == t))
+            .collect();
         // Debug (env WTS_MODEL_DEBUG=<path substring>): parts of a model, which are shown, and their materials.
         if std::env::var("WTS_MODEL_DEBUG").is_ok_and(|k| w.pmd.contains(&k)) {
-            println!("model {} variant {} look {} wants parts {:?}", w.pmd, variant, look, w.parts);
+            println!(
+                "model {} variant {} look {} wants parts {:?}",
+                w.pmd, variant, look, w.parts
+            );
             for (pi, name) in m.part_names.iter().enumerate() {
-                let mats: Vec<String> = m.mesh.submeshes.iter().filter(|s| s.part as usize == pi).filter_map(|s| m.materials.get(look).and_then(|r| r.get(s.material as usize))).map(|x| format!("{x:?}")).collect();
-                println!("  part {pi} {name:?} shown {} extra {} mats {}", m.shows(variant, pi), extra.contains(&pi), mats.join(" "));
+                let mats: Vec<String> = m
+                    .mesh
+                    .submeshes
+                    .iter()
+                    .filter(|s| s.part as usize == pi)
+                    .filter_map(|s| {
+                        m.materials
+                            .get(look)
+                            .and_then(|r| r.get(s.material as usize))
+                    })
+                    .map(|x| format!("{x:?}"))
+                    .collect();
+                println!(
+                    "  part {pi} {name:?} shown {} extra {} mats {}",
+                    m.shows(variant, pi),
+                    extra.contains(&pi),
+                    mats.join(" ")
+                );
             }
         }
         for (si, s) in m.mesh.submeshes.iter().enumerate() {
@@ -1741,9 +2526,23 @@ pub fn build_with_plant_cap(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldD
             if w.hide.contains(&s.material) {
                 continue;
             }
-            let Some(mat) = m.materials.get(look).and_then(|r| r.get(s.material as usize)) else { continue };
-            let material = scene.material(&mut mat_ids, &tinted(mat, m.part_names.get(part).copied().unwrap_or(0), &w.tints));
-            scene.draws.push(Draw { mesh, submesh: si as u32, instance, material });
+            let Some(mat) = m
+                .materials
+                .get(look)
+                .and_then(|r| r.get(s.material as usize))
+            else {
+                continue;
+            };
+            let material = scene.material(
+                &mut mat_ids,
+                &tinted(mat, m.part_names.get(part).copied().unwrap_or(0), &w.tints),
+            );
+            scene.draws.push(Draw {
+                mesh,
+                submesh: si as u32,
+                instance,
+                material,
+            });
         }
         scene.stats.models += 1;
     }
@@ -1755,11 +2554,19 @@ pub fn build_with_plant_cap(vfs: &Vfs, jobs: &Jobs, cache: &Cache, defs: &WorldD
     scene.first_generated_mesh = scene.meshes.len() as u32;
     for (b, (mesh, names)) in builds.iter().zip(cooked) {
         let instance = scene.instances.len() as u32;
-        scene.instances.push(Instance { position: b.anchor.to_array(), basis: IDENTITY });
+        scene.instances.push(Instance {
+            position: b.anchor.to_array(),
+            basis: IDENTITY,
+        });
         let mesh_id = scene.meshes.len() as u32;
         for (si, s) in mesh.submeshes.iter().enumerate() {
             let material = scene.material(&mut mat_ids, &names[s.material as usize]);
-            scene.draws.push(Draw { mesh: mesh_id, submesh: si as u32, instance, material });
+            scene.draws.push(Draw {
+                mesh: mesh_id,
+                submesh: si as u32,
+                instance,
+                material,
+            });
         }
         scene.meshes.push(Arc::new(mesh));
         scene.generated_classes.push(b.class);
@@ -1782,19 +2589,34 @@ mod tests {
         use wts_formats::map::common::{QuadInfo, QuadMaterial};
         let defs = WorldDefs::default();
         // 2 x 3 cells, 3 x 4 vertices: the road-side column carries colour 1 (red), the rest colour 0 (white).
-        let quads: Vec<u32> = (0..12).map(|i| if i % 3 == 0 { 0x1000 } else { 0 }).collect();
-        let q = QuadInfo { materials: vec![QuadMaterial::default()], colors: vec![0x00ff_ffff, 0x0000_00ff], size_x: 2, size_y: 3, quads, ..Default::default() };
+        let quads: Vec<u32> = (0..12)
+            .map(|i| if i % 3 == 0 { 0x1000 } else { 0 })
+            .collect();
+        let q = QuadInfo {
+            materials: vec![QuadMaterial::default()],
+            colors: vec![0x00ff_ffff, 0x0000_00ff],
+            size_x: 2,
+            size_y: 3,
+            quads,
+            ..Default::default()
+        };
         let got = inner_ground(&defs, &q).unwrap();
         assert!(got.ends_with("#ff0000"), "{got}");
         // One value per cell: rows of `size_x`.
-        let cells: Vec<u32> = (0..6).map(|i| if i % 2 == 0 { 0x1000 } else { 0 }).collect();
+        let cells: Vec<u32> = (0..6)
+            .map(|i| if i % 2 == 0 { 0x1000 } else { 0 })
+            .collect();
         let q = QuadInfo { quads: cells, ..q };
         assert!(inner_ground(&defs, &q).unwrap().ends_with("#ff0000"));
     }
 
     #[test]
     fn a_colour_variant_tints_the_parts_its_patterns_name() {
-        let tints = vec![("*_c1".to_string(), [215, 97, 97]), ("new_tank".to_string(), [255, 255, 255]), ("old*".to_string(), [1, 2, 3])];
+        let tints = vec![
+            ("*_c1".to_string(), [215, 97, 97]),
+            ("new_tank".to_string(), [255, 255, 255]),
+            ("old*".to_string(), [1, 2, 3]),
+        ];
         let part = wts_formats::token;
         assert_eq!(tinted("/a.mat", part("part2_c1"), &tints), "/a.mat#d76161");
         assert_eq!(tinted("/a.mat", part("part2_c2"), &tints), "/a.mat");
@@ -1807,8 +2629,14 @@ mod tests {
     #[test]
     fn asymmetric_template_reaches_each_side_separately() {
         // A whole-road template: 7 m right of the centre line, 3.5 m left.
-        let piece = Piece { positions: vec![[-3.5, 0.0, 0.0], [7.0, 0.0, 0.0], [0.0, 0.0, -10.0]], ..Default::default() };
-        let m = Model { pieces: vec![piece], ..Default::default() };
+        let piece = Piece {
+            positions: vec![[-3.5, 0.0, 0.0], [7.0, 0.0, 0.0], [0.0, 0.0, -10.0]],
+            ..Default::default()
+        };
+        let m = Model {
+            pieces: vec![piece],
+            ..Default::default()
+        };
         assert_eq!(template_reach(&m, 0, 0.0), (7.0, 3.5));
         assert_eq!(template_reach(&m, 0, 1.0), (8.0, 2.5));
     }

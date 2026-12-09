@@ -52,16 +52,36 @@ impl ToneCurve {
         let xt = (xg + (b - yg) / s).min(b);
         let xe = (xg + (W - yg) / s).max(WHITE_IN.log2());
         // Equal slopes at the joins; a segment that cannot be built becomes the middle line (exponent 0).
-        let et = if xb > xt && yb > b { s * (xb - xt) / (yb - b) } else { 0.0 };
-        let es = if xe > xs && W > ys { s * (xe - xs) / (W - ys) } else { 0.0 };
-        ToneCurve { xt, xb, xs, xe, b, yb, ys, s, et, es }
+        let et = if xb > xt && yb > b {
+            s * (xb - xt) / (yb - b)
+        } else {
+            0.0
+        };
+        let es = if xe > xs && W > ys {
+            s * (xe - xs) / (W - ys)
+        } else {
+            0.0
+        };
+        ToneCurve {
+            xt,
+            xb,
+            xs,
+            xe,
+            b,
+            yb,
+            ys,
+            s,
+            et,
+            es,
+        }
     }
 
     /// Shown log2 luminance of exposed log2 luminance `x` (the shader's `tone_y`).
     pub fn y(&self, x: f32) -> f32 {
         let mid = self.yb + self.s * (x - self.xb);
         if x < self.xb && self.et > 0.0 {
-            self.b + (self.yb - self.b) * ((x - self.xt).max(0.0) / (self.xb - self.xt)).powf(self.et)
+            self.b
+                + (self.yb - self.b) * ((x - self.xt).max(0.0) / (self.xb - self.xt)).powf(self.et)
         } else if x > self.xs && self.es > 0.0 {
             W - (W - self.ys) * ((self.xe - x).max(0.0) / (self.xe - self.xs)).powf(self.es)
         } else {
@@ -73,7 +93,9 @@ impl ToneCurve {
     pub fn x(&self, y: f32) -> f32 {
         let y = y.min(W);
         if y < self.yb && self.et > 0.0 {
-            self.xt + (self.xb - self.xt) * ((y - self.b).max(0.0) / (self.yb - self.b)).powf(1.0 / self.et)
+            self.xt
+                + (self.xb - self.xt)
+                    * ((y - self.b).max(0.0) / (self.yb - self.b)).powf(1.0 / self.et)
         } else if y > self.ys && self.es > 0.0 {
             self.xe - (self.xe - self.xs) * ((W - y).max(0.0) / (W - self.ys)).powf(1.0 / self.es)
         } else {
@@ -83,7 +105,11 @@ impl ToneCurve {
 
     /// The three rows the shader reads (`Frame::tone`): (xt, xb, xs, xe), (b, yb, ys, W), (s, et, es, -).
     pub fn rows(&self) -> [[f32; 4]; 3] {
-        [[self.xt, self.xb, self.xs, self.xe], [self.b, self.yb, self.ys, W], [self.s, self.et, self.es, 0.0]]
+        [
+            [self.xt, self.xb, self.xs, self.xe],
+            [self.b, self.yb, self.ys, W],
+            [self.s, self.et, self.es, 0.0],
+        ]
     }
 }
 
@@ -99,17 +125,38 @@ mod tests {
     #[test]
     fn spec_worked_checks() {
         let d = ToneCurve::build(1.2376f32.log2(), 1.2834);
-        assert!(near(d.xb, -10.404, 0.002) && near(d.xs, -1.512, 0.002) && near(d.et, 1.704, 0.002) && near(d.es, 4.858, 0.003), "{d:?}");
-        assert!(near(d.xt, -17.288, 0.002) && near(d.xe, 3.526, 0.002) && near(d.yb, -12.288, 0.002));
+        assert!(
+            near(d.xb, -10.404, 0.002)
+                && near(d.xs, -1.512, 0.002)
+                && near(d.et, 1.704, 0.002)
+                && near(d.es, 4.858, 0.003),
+            "{d:?}"
+        );
+        assert!(
+            near(d.xt, -17.288, 0.002) && near(d.xe, 3.526, 0.002) && near(d.yb, -12.288, 0.002)
+        );
         // Toe and shoulder scales of the uploaded rows: 2^-2.419 and 2^-10.973.
         let toe = (d.yb - d.b).log2() - d.et * (d.xb - d.xt).log2();
         let sh = (0.0 - d.ys).log2() - d.es * (d.xe - d.xs).log2();
-        assert!(near(toe, -2.419, 0.003) && near(sh, -10.973, 0.01), "{toe} {sh}");
+        assert!(
+            near(toe, -2.419, 0.003) && near(sh, -10.973, 0.01),
+            "{toe} {sh}"
+        );
         let n = ToneCurve::build(0.295, 1.1368);
-        assert!(near(n.s, 1.2269, 0.0005) && near(n.xb, -10.47, 0.01) && near(n.xs, -1.384, 0.01) && near(n.et, 1.672, 0.002), "{n:?}");
+        assert!(
+            near(n.s, 1.2269, 0.0005)
+                && near(n.xb, -10.47, 0.01)
+                && near(n.xs, -1.384, 0.01)
+                && near(n.et, 1.672, 0.002),
+            "{n:?}"
+        );
         // Night capture: shoulder exponent 5.298, scale 2^-11.979.
         let sh = (0.0 - n.ys).log2() - n.es * (n.xe - n.xs).log2();
-        assert!(near(n.es, 5.298, 0.005) && near(sh, -11.979, 0.02), "{} {sh}", n.es);
+        assert!(
+            near(n.es, 5.298, 0.005) && near(sh, -11.979, 0.02),
+            "{} {sh}",
+            n.es
+        );
     }
 
     /// The old fixed shader curve (day capture numbers) and the built one agree.

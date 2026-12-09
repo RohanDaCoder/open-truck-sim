@@ -38,13 +38,17 @@ const SLACK: f64 = 1.0;
 pub fn inside(node: &Node, half_size: [f32; 2], p: [f64; 3]) -> bool {
     let c = node_position(node);
     let local = dquat(node.rotation).inverse() * DVec3::new(p[0] - c[0], 0.0, p[2] - c[2]);
-    local.x.abs() <= f64::from(half_size[0]) + SLACK && local.z.abs() <= f64::from(half_size[1]) + SLACK
+    local.x.abs() <= f64::from(half_size[0]) + SLACK
+        && local.z.abs() <= f64::from(half_size[1]) + SLACK
 }
 
 /// The uids of the items the build leaves out. `items` must hold the areas
 /// that list them (an area lies within a few hundred metres of its
 /// children, so a sector and its neighbors are enough).
-pub fn hidden<'a>(items: impl Iterator<Item = &'a Item> + Clone, node: &dyn Fn(u64) -> Option<&'a Node>) -> HashSet<u64> {
+pub fn hidden<'a>(
+    items: impl Iterator<Item = &'a Item> + Clone,
+    node: &dyn Fn(u64) -> Option<&'a Node>,
+) -> HashSet<u64> {
     let mut wanted: HashSet<u64> = HashSet::new();
     for item in items.clone() {
         if let ItemData::VisibilityArea(a) = &item.data {
@@ -57,16 +61,27 @@ pub fn hidden<'a>(items: impl Iterator<Item = &'a Item> + Clone, node: &dyn Fn(u
     // Where each child is: the middle of its nodes.
     let mut place: std::collections::HashMap<u64, [f64; 3]> = std::collections::HashMap::new();
     for item in items.clone().filter(|i| wanted.contains(&i.header.uid)) {
-        let ps: Vec<[f64; 3]> = item.data.node_uids().iter().filter_map(|u| node(*u)).map(node_position).collect();
+        let ps: Vec<[f64; 3]> = item
+            .data
+            .node_uids()
+            .iter()
+            .filter_map(|u| node(*u))
+            .map(node_position)
+            .collect();
         if !ps.is_empty() {
             let n = ps.len() as f64;
-            place.insert(item.header.uid, [0, 1, 2].map(|k| ps.iter().map(|p| p[k]).sum::<f64>() / n));
+            place.insert(
+                item.header.uid,
+                [0, 1, 2].map(|k| ps.iter().map(|p| p[k]).sum::<f64>() / n),
+            );
         }
     }
     let mut out = HashSet::new();
     let mut kept = HashSet::new();
     for item in items {
-        let ItemData::VisibilityArea(a) = &item.data else { continue };
+        let ItemData::VisibilityArea(a) = &item.data else {
+            continue;
+        };
         let Some(n) = node(a.node_uid) else { continue };
         let show_inside = item.header.flags & SHOW_INSIDE != 0;
         for u in &a.child_uids {

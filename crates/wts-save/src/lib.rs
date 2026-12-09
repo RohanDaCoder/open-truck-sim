@@ -16,4 +16,4 @@ pub mod game;
 pub mod profile;
 pub mod text;
 
-pub use container::{decode, Encoding, Error};
+pub use container::{Encoding, Error, decode};

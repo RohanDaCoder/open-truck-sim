@@ -40,7 +40,14 @@ pub(crate) struct Dynamic {
 
 impl Default for Dynamic {
     fn default() -> Self {
-        Dynamic { chunk: None, buf: None, locals: Vec::new(), origin: DVec3::ZERO, rotation: Quat::IDENTITY, seen: Vec::new() }
+        Dynamic {
+            chunk: None,
+            buf: None,
+            locals: Vec::new(),
+            origin: DVec3::ZERO,
+            rotation: Quat::IDENTITY,
+            seen: Vec::new(),
+        }
     }
 }
 
@@ -57,12 +64,28 @@ impl Renderer {
             bail!("a moving object has at most {MAX_DYNAMIC_INSTANCES} instances, got {n}");
         }
         let col = |c: [f32; 4]| Vec3::new(c[0], c[1], c[2]);
-        self.dynamic.locals = chunk.flat.instances.iter().map(|i| (col(i.hi), i.hi[3], Mat3::from_cols(col(i.c0), col(i.c1), col(i.c2)))).collect();
+        self.dynamic.locals = chunk
+            .flat
+            .instances
+            .iter()
+            .map(|i| {
+                (
+                    col(i.hi),
+                    i.hi[3],
+                    Mat3::from_cols(col(i.c0), col(i.c1), col(i.c2)),
+                )
+            })
+            .collect();
         // The moving object is the player's own vehicle: by default every view but the vehicle cube draws it
         // (3; behaviour spec effects/ssao.md section 3, vehicle-reflection.md 1.4: no player vehicle in any cube face).
         self.dynamic.seen = vec![3; n];
         if self.dynamic.buf.is_none() {
-            self.dynamic.buf = Some(self.ctx.buffer(MAX_DYNAMIC_INSTANCES as u64 * ELEM[A_INST], vk::BufferUsageFlags::TRANSFER_SRC, MemoryLocation::CpuToGpu, "dynamic instances")?);
+            self.dynamic.buf = Some(self.ctx.buffer(
+                MAX_DYNAMIC_INSTANCES as u64 * ELEM[A_INST],
+                vk::BufferUsageFlags::TRANSFER_SRC,
+                MemoryLocation::CpuToGpu,
+                "dynamic instances",
+            )?);
         }
         // The sector only stands in until the first pose; the offset is written from the pose.
         let id = self.add_chunk_shared(SectorId::new(0, 0), chunk)?;
@@ -140,19 +163,32 @@ impl Renderer {
     /// The object's chunk slot and instance range, once everything it needs has been recorded for upload.
     fn dynamic_range(&self) -> Option<(u32, u32, u32)> {
         let id = self.dynamic.chunk?;
-        let c = self.chunks.get(id.slot as usize)?.as_ref().filter(|c| c.generation == id.generation)?;
+        let c = self
+            .chunks
+            .get(id.slot as usize)?
+            .as_ref()
+            .filter(|c| c.generation == id.generation)?;
         (c.ready_seq <= self.done_seq).then_some((id.slot, c.ranges[A_INST].0, c.ranges[A_INST].1))
     }
 
     /// Writes this frame's instances and records their copy. Called while the
     /// frame's command buffer is open, after the streaming transfers.
     pub(crate) fn record_dynamic(&mut self) {
-        let Some((slot, first, count)) = self.dynamic_range() else { return };
+        let Some((slot, first, count)) = self.dynamic_range() else {
+            return;
+        };
         let n = (count as usize).min(self.dynamic.locals.len());
-        let (Some(buf), true) = (self.dynamic.buf.as_mut(), n > 0) else { return };
+        let (Some(buf), true) = (self.dynamic.buf.as_mut(), n > 0) else {
+            return;
+        };
         let rot = Mat3::from_quat(self.dynamic.rotation);
-        let out: &mut [Instance] = bytemuck::cast_slice_mut(&mut buf.mapped()[..n * ELEM[A_INST] as usize]);
-        for ((o, (pos, scale, basis)), seen) in out.iter_mut().zip(&self.dynamic.locals).zip(&self.dynamic.seen) {
+        let out: &mut [Instance] =
+            bytemuck::cast_slice_mut(&mut buf.mapped()[..n * ELEM[A_INST] as usize]);
+        for ((o, (pos, scale, basis)), seen) in out
+            .iter_mut()
+            .zip(&self.dynamic.locals)
+            .zip(&self.dynamic.seen)
+        {
             let p = rot * *pos;
             let b = rot * *basis;
             *o = Instance {
@@ -163,8 +199,14 @@ impl Renderer {
                 c2: [b.z_axis.x, b.z_axis.y, b.z_axis.z, 0.0],
             };
         }
-        let region = [vk::BufferCopy::default().dst_offset(u64::from(first) * ELEM[A_INST]).size(n as u64 * ELEM[A_INST])];
-        unsafe { self.ctx.device.cmd_copy_buffer(self.cb, buf.buf, self.arenas[A_INST].buf.buf, &region) };
+        let region = [vk::BufferCopy::default()
+            .dst_offset(u64::from(first) * ELEM[A_INST])
+            .size(n as u64 * ELEM[A_INST])];
+        unsafe {
+            self.ctx
+                .device
+                .cmd_copy_buffer(self.cb, buf.buf, self.arenas[A_INST].buf.buf, &region)
+        };
     }
 
     /// Replaces the object's chunk offset (written from its stand-in sector)
@@ -173,7 +215,9 @@ impl Renderer {
         let Some(id) = self.dynamic.chunk else { return };
         let o = (self.dynamic.origin - DVec3::from_array(cam.position)).as_vec3();
         let at = id.slot as usize * 16;
-        let Some(out) = self.chunk_buf.mapped().get_mut(at..at + 16) else { return };
+        let Some(out) = self.chunk_buf.mapped().get_mut(at..at + 16) else {
+            return;
+        };
         let out: &mut [f32; 4] = bytemuck::from_bytes_mut(out);
         if out[3] != 0.0 {
             *out = [o.x, o.y, o.z, 1.0];

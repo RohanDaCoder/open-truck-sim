@@ -117,7 +117,10 @@ impl Words<14> for DeviceState {
             DeviceKind::Wheel => 1,
             DeviceKind::Raw => 2,
         };
-        w[0] = kind | u32::from(self.ffb) << 8 | u32::from(self.shifter) << 9 | u32::from(self.gear as u8) << 16;
+        w[0] = kind
+            | u32::from(self.ffb) << 8
+            | u32::from(self.shifter) << 9
+            | u32::from(self.gear as u8) << 16;
         for (i, a) in self.axes.iter().enumerate() {
             w[1 + i] = a.to_bits();
         }
@@ -170,7 +173,11 @@ pub struct RigConfig {
 
 impl Default for RigConfig {
     fn default() -> Self {
-        RigConfig { rate_hz: 250, rescan_s: 1.0, timing: FfbTiming::default() }
+        RigConfig {
+            rate_hz: 250,
+            rescan_s: 1.0,
+            timing: FfbTiming::default(),
+        }
     }
 }
 
@@ -212,10 +219,15 @@ impl Core {
         let fresh = (cmd.serial != self.last_serial).then_some(cmd.frame);
         self.last_serial = cmd.serial;
         let exiting = self.shared.exit.load(SeqCst);
-        let out = self.sched.step(fresh, self.shared.active.load(SeqCst) && !exiting, dt);
+        let out = self
+            .sched
+            .step(fresh, self.shared.active.load(SeqCst) && !exiting, dt);
         self.backend.force(&out);
         let tick = self.shared.ticks.fetch_add(1, SeqCst) + 1;
-        self.shared.sent.write(FfbCommand { frame: out, serial: tick as u32 });
+        self.shared.sent.write(FfbCommand {
+            frame: out,
+            serial: tick as u32,
+        });
         exiting && self.sched.silent()
     }
 }
@@ -236,7 +248,13 @@ pub struct WheelRig {
 }
 
 const JOY_PER_SLOT: usize = MAX_AXES + MAX_BUTTONS + MAX_SWITCHES * 4;
-const WHEEL_AXES: [&str; 5] = ["wheel.steer", "wheel.throttle", "wheel.brake", "wheel.clutch", "wheel.handbrake"];
+const WHEEL_AXES: [&str; 5] = [
+    "wheel.steer",
+    "wheel.throttle",
+    "wheel.brake",
+    "wheel.clutch",
+    "wheel.handbrake",
+];
 const WHEEL_BUTTONS: [&str; 22] = [
     "wheel.paddle_down",
     "wheel.paddle_up",
@@ -262,11 +280,25 @@ const WHEEL_BUTTONS: [&str; 22] = [
     "wheel.b16",
 ];
 /// H-shifter slots and the gear number each stands for.
-const WHEEL_GEARS: [(&str, i8); 8] = [("wheel.gear_r", -1), ("wheel.gear_1", 1), ("wheel.gear_2", 2), ("wheel.gear_3", 3), ("wheel.gear_4", 4), ("wheel.gear_5", 5), ("wheel.gear_6", 6), ("wheel.gear_7", 7)];
+const WHEEL_GEARS: [(&str, i8); 8] = [
+    ("wheel.gear_r", -1),
+    ("wheel.gear_1", 1),
+    ("wheel.gear_2", 2),
+    ("wheel.gear_3", 3),
+    ("wheel.gear_4", 4),
+    ("wheel.gear_5", 5),
+    ("wheel.gear_6", 6),
+    ("wheel.gear_7", 7),
+];
 /// The pseudo source a rig uses to tell the mapper the wheel's rotation.
 pub const SOURCE_WHEEL_ROTATION: &str = "wheel.rotation";
 /// Hat directions as (suffix, the positions that count as that direction).
-const HAT_DIRECTIONS: [(&str, [u8; 3]); 4] = [("up", [8, 1, 2]), ("right", [2, 3, 4]), ("down", [4, 5, 6]), ("left", [6, 7, 8])];
+const HAT_DIRECTIONS: [(&str, [u8; 3]); 4] = [
+    ("up", [8, 1, 2]),
+    ("right", [2, 3, 4]),
+    ("down", [4, 5, 6]),
+    ("left", [6, 7, 8]),
+];
 
 impl WheelRig {
     /// The devices of this computer: Windows.Gaming.Input on Windows with
@@ -274,7 +306,10 @@ impl WheelRig {
     pub fn start() -> Result<WheelRig> {
         #[cfg(all(windows, feature = "wheel"))]
         {
-            Self::threaded(|| Box::new(crate::wgi::Wgi::new()) as Box<dyn WheelBackend>, RigConfig::default())
+            Self::threaded(
+                || Box::new(crate::wgi::Wgi::new()) as Box<dyn WheelBackend>,
+                RigConfig::default(),
+            )
         }
         #[cfg(not(all(windows, feature = "wheel")))]
         {
@@ -294,7 +329,15 @@ impl WheelRig {
         let join = std::thread::Builder::new()
             .name("wheel-io".into())
             .spawn(move || {
-                let mut core = Core { backend: make(), sched: FfbScheduler::new(config.timing), shared: worker, states: [DeviceState::default(); MAX_DEVICES], last_serial: 0, since_scan: f32::INFINITY, rescan_s: config.rescan_s };
+                let mut core = Core {
+                    backend: make(),
+                    sched: FfbScheduler::new(config.timing),
+                    shared: worker,
+                    states: [DeviceState::default(); MAX_DEVICES],
+                    last_serial: 0,
+                    since_scan: f32::INFINITY,
+                    rescan_s: config.rescan_s,
+                };
                 let mut due = Instant::now();
                 let mut last = due;
                 loop {
@@ -317,7 +360,12 @@ impl WheelRig {
                 core.backend.force(&FfbFrame::default());
             })
             .context("wheel thread")?;
-        Ok(Self::assemble(shared, Some(join), None, period.as_secs_f32()))
+        Ok(Self::assemble(
+            shared,
+            Some(join),
+            None,
+            period.as_secs_f32(),
+        ))
     }
 
     /// A rig without a thread: the caller runs each tick with [`step`].
@@ -326,20 +374,51 @@ impl WheelRig {
     /// [`step`]: WheelRig::step
     pub fn stepped(backend: Box<dyn WheelBackend>, config: RigConfig) -> WheelRig {
         let shared = new_shared();
-        let core = Core { backend, sched: FfbScheduler::new(config.timing), shared: shared.clone(), states: [DeviceState::default(); MAX_DEVICES], last_serial: 0, since_scan: f32::INFINITY, rescan_s: config.rescan_s };
-        Self::assemble(shared, None, Some(core), 1.0 / config.rate_hz.clamp(10, 2000) as f32)
+        let core = Core {
+            backend,
+            sched: FfbScheduler::new(config.timing),
+            shared: shared.clone(),
+            states: [DeviceState::default(); MAX_DEVICES],
+            last_serial: 0,
+            since_scan: f32::INFINITY,
+            rescan_s: config.rescan_s,
+        };
+        Self::assemble(
+            shared,
+            None,
+            Some(core),
+            1.0 / config.rate_hz.clamp(10, 2000) as f32,
+        )
     }
 
-    fn assemble(shared: Arc<Shared>, join: Option<JoinHandle<()>>, core: Option<Core>, period_s: f32) -> WheelRig {
+    fn assemble(
+        shared: Arc<Shared>,
+        join: Option<JoinHandle<()>>,
+        core: Option<Core>,
+        period_s: f32,
+    ) -> WheelRig {
         let mut joy_names = Vec::with_capacity(MAX_DEVICES * JOY_PER_SLOT);
         for slot in 1..=MAX_DEVICES {
             joy_names.extend((1..=MAX_AXES).map(|a| format!("joy{slot}.a{a}")));
             joy_names.extend((1..=MAX_BUTTONS).map(|b| format!("joy{slot}.b{b}")));
             for hat in 1..=MAX_SWITCHES {
-                joy_names.extend(HAT_DIRECTIONS.iter().map(|(dir, _)| format!("joy{slot}.h{hat}_{dir}")));
+                joy_names.extend(
+                    HAT_DIRECTIONS
+                        .iter()
+                        .map(|(dir, _)| format!("joy{slot}.h{hat}_{dir}")),
+                );
             }
         }
-        WheelRig { shared, join, core, period_s, serial: 0, seen: [DeviceKind::None; MAX_DEVICES], had_wheel: false, joy_names }
+        WheelRig {
+            shared,
+            join,
+            core,
+            period_s,
+            serial: 0,
+            seen: [DeviceKind::None; MAX_DEVICES],
+            had_wheel: false,
+            joy_names,
+        }
     }
 
     /// Runs one worker tick of a stepped rig. Does nothing on a threaded one.
@@ -351,12 +430,17 @@ impl WheelRig {
 
     /// The latest state of a device slot. Never waits.
     pub fn state(&self, slot: usize) -> DeviceState {
-        self.shared.states.get(slot).map_or_else(DeviceState::default, Latest::read)
+        self.shared
+            .states
+            .get(slot)
+            .map_or_else(DeviceState::default, Latest::read)
     }
 
     /// Devices connected right now.
     pub fn connected(&self) -> usize {
-        (0..MAX_DEVICES).filter(|&i| self.state(i).kind != DeviceKind::None).count()
+        (0..MAX_DEVICES)
+            .filter(|&i| self.state(i).kind != DeviceKind::None)
+            .count()
     }
 
     /// True if a connected device can play force feedback.
@@ -368,7 +452,10 @@ impl WheelRig {
     /// to zero when frames stop arriving. Never waits.
     pub fn set_force(&mut self, frame: FfbFrame) {
         self.serial = self.serial.wrapping_add(1);
-        self.shared.wanted.write(FfbCommand { frame, serial: self.serial });
+        self.shared.wanted.write(FfbCommand {
+            frame,
+            serial: self.serial,
+        });
     }
 
     /// `set_force` from what the truck reports.
@@ -427,11 +514,14 @@ impl AxisDevice for WheelRig {
     /// Reads the slots and reports every source. Does not wait or allocate.
     fn poll(&mut self, sink: &mut dyn FnMut(SourceKind, &str, f32)) {
         const DEV: SourceKind = SourceKind::Dev;
-        let states: [DeviceState; MAX_DEVICES] = std::array::from_fn(|i| self.shared.states[i].read());
+        let states: [DeviceState; MAX_DEVICES] =
+            std::array::from_fn(|i| self.shared.states[i].read());
         let wheels = || states.iter().filter(|s| s.kind == DeviceKind::Wheel);
         if wheels().next().is_some() {
             for (i, name) in WHEEL_AXES.iter().enumerate() {
-                let v = wheels().map(|s| s.axes[i]).fold(0.0f32, |a, b| if b.abs() > a.abs() { b } else { a });
+                let v = wheels()
+                    .map(|s| s.axes[i])
+                    .fold(0.0f32, |a, b| if b.abs() > a.abs() { b } else { a });
                 sink(DEV, name, v);
             }
             let buttons = wheels().fold(0u64, |a, s| a | s.buttons);
@@ -440,11 +530,23 @@ impl AxisDevice for WheelRig {
             }
             let shifter = wheels().find(|s| s.shifter);
             for (name, gear) in WHEEL_GEARS {
-                sink(DEV, name, shifter.map_or(f32::NAN, |s| f32::from(u8::from(s.gear == gear))));
+                sink(
+                    DEV,
+                    name,
+                    shifter.map_or(f32::NAN, |s| f32::from(u8::from(s.gear == gear))),
+                );
             }
-            sink(DEV, SOURCE_WHEEL_ROTATION, wheels().map(|s| s.max_angle).fold(0.0, f32::max));
+            sink(
+                DEV,
+                SOURCE_WHEEL_ROTATION,
+                wheels().map(|s| s.max_angle).fold(0.0, f32::max),
+            );
         } else if self.had_wheel {
-            for name in WHEEL_AXES.iter().chain(&WHEEL_BUTTONS).chain(WHEEL_GEARS.iter().map(|(n, _)| n)) {
+            for name in WHEEL_AXES
+                .iter()
+                .chain(&WHEEL_BUTTONS)
+                .chain(WHEEL_GEARS.iter().map(|(n, _)| n))
+            {
                 sink(DEV, name, f32::NAN);
             }
         }
@@ -491,7 +593,10 @@ pub struct AxisLog {
 
 impl AxisLog {
     pub fn new(hz: u32) -> Self {
-        AxisLog { hz, frames: Vec::new() }
+        AxisLog {
+            hz,
+            frames: Vec::new(),
+        }
     }
 
     /// A made-up drive for trying things without a wheel: the rim swings
@@ -505,7 +610,14 @@ impl AxisLog {
             .map(|i| {
                 let t = i as f32 / hz as f32;
                 let u = t / seconds.max(1e-6);
-                let mut s = DeviceState { kind: DeviceKind::Wheel, ffb: true, shifter: true, max_angle: 900.0, id: 0x0000_0001, ..Default::default() };
+                let mut s = DeviceState {
+                    kind: DeviceKind::Wheel,
+                    ffb: true,
+                    shifter: true,
+                    max_angle: 900.0,
+                    id: 0x0000_0001,
+                    ..Default::default()
+                };
                 s.axes[AXIS_STEER] = (t * std::f32::consts::TAU / 4.0).sin();
                 s.axes[AXIS_THROTTLE] = (1.0 - (u * 4.0 - 1.0).abs()).clamp(0.0, 1.0);
                 s.axes[AXIS_BRAKE] = (1.0 - (u * 4.0 - 3.0).abs()).clamp(0.0, 1.0);
@@ -528,14 +640,27 @@ impl AxisLog {
         use std::fmt::Write;
         let mut out = String::with_capacity(32 + self.frames.len() * 96);
         let _ = writeln!(out, "wtsaxis 1 {}", self.hz);
-        let _ = writeln!(out, "# kind ffb shifter gear buttons hats rotation id axes[8]");
+        let _ = writeln!(
+            out,
+            "# kind ffb shifter gear buttons hats rotation id axes[8]"
+        );
         for f in &self.frames {
             let kind = match f.kind {
                 DeviceKind::None => 0,
                 DeviceKind::Wheel => 1,
                 DeviceKind::Raw => 2,
             };
-            let _ = write!(out, "{kind} {} {} {} {:x} {:x} {} {:x}", u8::from(f.ffb), u8::from(f.shifter), f.gear, f.buttons, u32::from_le_bytes(f.switches), f.max_angle, f.id);
+            let _ = write!(
+                out,
+                "{kind} {} {} {} {:x} {:x} {} {:x}",
+                u8::from(f.ffb),
+                u8::from(f.shifter),
+                f.gear,
+                f.buttons,
+                u32::from_le_bytes(f.switches),
+                f.max_angle,
+                f.id
+            );
             for a in f.axes {
                 let _ = write!(out, " {a}");
             }
@@ -545,8 +670,15 @@ impl AxisLog {
     }
 
     pub fn parse(text: &str) -> Result<AxisLog> {
-        let mut lines = text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty());
-        let head: Vec<&str> = lines.next().context("empty axis log")?.split_whitespace().collect();
+        let mut lines = text
+            .lines()
+            .map(|l| l.split('#').next().unwrap_or("").trim())
+            .filter(|l| !l.is_empty());
+        let head: Vec<&str> = lines
+            .next()
+            .context("empty axis log")?
+            .split_whitespace()
+            .collect();
         ensure!(head.len() == 3 && head[0] == "wtsaxis", "not an axis log");
         ensure!(head[1] == "1", "axis log version {}", head[1]);
         let hz: u32 = head[2].parse().context("axis log rate")?;
@@ -554,7 +686,11 @@ impl AxisLog {
         let mut frames = Vec::new();
         for (n, line) in lines.enumerate() {
             let w: Vec<&str> = line.split_whitespace().collect();
-            ensure!(w.len() == 8 + MAX_AXES, "axis log tick {n}: {} fields", w.len());
+            ensure!(
+                w.len() == 8 + MAX_AXES,
+                "axis log tick {n}: {} fields",
+                w.len()
+            );
             let bad = || format!("axis log tick {n}");
             let mut s = DeviceState {
                 kind: match w[0] {
@@ -567,7 +703,9 @@ impl AxisLog {
                 shifter: w[2] == "1",
                 gear: w[3].parse().with_context(bad)?,
                 buttons: u64::from_str_radix(w[4], 16).with_context(bad)?,
-                switches: u32::from_str_radix(w[5], 16).with_context(bad)?.to_le_bytes(),
+                switches: u32::from_str_radix(w[5], 16)
+                    .with_context(bad)?
+                    .to_le_bytes(),
                 max_angle: w[6].parse().with_context(bad)?,
                 id: u32::from_str_radix(w[7], 16).with_context(bad)?,
                 ..Default::default()
@@ -631,8 +769,23 @@ pub struct SimWheel {
 impl SimWheel {
     /// Plays the log once and then holds its last frame, or loops.
     pub fn new(log: AxisLog, looped: bool) -> (SimWheel, Arc<SimProbe>) {
-        let probe = Arc::new(SimProbe { last: Latest::new(FfbCommand::default()), frames: AtomicU64::new(0), rescans: AtomicU64::new(0), peak: std::sync::atomic::AtomicU32::new(0) });
-        (SimWheel { log, at: 0, looped, unplugged: 0..0, reads: 0, probe: probe.clone() }, probe)
+        let probe = Arc::new(SimProbe {
+            last: Latest::new(FfbCommand::default()),
+            frames: AtomicU64::new(0),
+            rescans: AtomicU64::new(0),
+            peak: std::sync::atomic::AtomicU32::new(0),
+        });
+        (
+            SimWheel {
+                log,
+                at: 0,
+                looped,
+                unplugged: 0..0,
+                reads: 0,
+                probe: probe.clone(),
+            },
+            probe,
+        )
     }
 
     /// The device is absent during these reads (hot-plug tests).
@@ -654,12 +807,19 @@ impl WheelBackend for SimWheel {
             out[0] = self.log.frames[self.at.min(n - 1)];
         }
         self.reads += 1;
-        self.at = if self.looped && n > 0 { (self.at + 1) % n } else { (self.at + 1).min(n) };
+        self.at = if self.looped && n > 0 {
+            (self.at + 1) % n
+        } else {
+            (self.at + 1).min(n)
+        };
     }
 
     fn force(&mut self, frame: &FfbFrame) {
         let n = self.probe.frames.fetch_add(1, SeqCst) + 1;
-        self.probe.last.write(FfbCommand { frame: *frame, serial: n as u32 });
+        self.probe.last.write(FfbCommand {
+            frame: *frame,
+            serial: n as u32,
+        });
         let peak = f32::from_bits(self.probe.peak.load(SeqCst)).max(frame.constant.abs());
         self.probe.peak.store(peak.to_bits(), SeqCst);
     }
@@ -672,7 +832,12 @@ mod tests {
     use crate::{Bindings, InputMapper};
 
     fn wheel(steer: f32, throttle: f32) -> DeviceState {
-        let mut s = DeviceState { kind: DeviceKind::Wheel, ffb: true, max_angle: 900.0, ..Default::default() };
+        let mut s = DeviceState {
+            kind: DeviceKind::Wheel,
+            ffb: true,
+            max_angle: 900.0,
+            ..Default::default()
+        };
         s.axes[AXIS_STEER] = steer;
         s.axes[AXIS_THROTTLE] = throttle;
         s
@@ -684,10 +849,23 @@ mod tests {
 
     #[test]
     fn state_round_trips_through_the_slot_words() {
-        let mut s = DeviceState { kind: DeviceKind::Raw, ffb: true, shifter: true, gear: -1, buttons: 0x8000_0001_0000_0003, switches: [1, 0, 8, 5], max_angle: 1080.0, id: 0x046d_c24f, ..Default::default() };
+        let mut s = DeviceState {
+            kind: DeviceKind::Raw,
+            ffb: true,
+            shifter: true,
+            gear: -1,
+            buttons: 0x8000_0001_0000_0003,
+            switches: [1, 0, 8, 5],
+            max_angle: 1080.0,
+            id: 0x046d_c24f,
+            ..Default::default()
+        };
         s.axes = [0.1, -0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 1.0];
         assert_eq!(DeviceState::from_words(&s.to_words()), s);
-        assert_eq!(DeviceState::from_words(&DeviceState::default().to_words()), DeviceState::default());
+        assert_eq!(
+            DeviceState::from_words(&DeviceState::default().to_words()),
+            DeviceState::default()
+        );
     }
 
     #[test]
@@ -702,9 +880,18 @@ mod tests {
 
     #[test]
     fn a_replayed_wheel_drives_the_controls() {
-        let log = AxisLog { hz: 100, frames: vec![wheel(0.5, 0.25), wheel(-1.0, 1.0)] };
+        let log = AxisLog {
+            hz: 100,
+            frames: vec![wheel(0.5, 0.25), wheel(-1.0, 1.0)],
+        };
         let (sim, _) = SimWheel::new(log, false);
-        let mut rig = WheelRig::stepped(Box::new(sim), RigConfig { rate_hz: 100, ..Default::default() });
+        let mut rig = WheelRig::stepped(
+            Box::new(sim),
+            RigConfig {
+                rate_hz: 100,
+                ..Default::default()
+            },
+        );
         let mut m = mapper();
         assert_eq!(rig.connected(), 0);
         rig.step();
@@ -732,7 +919,13 @@ mod tests {
         let mut b = a;
         b.buttons = BUTTON_PADDLE_DOWN;
         b.gear = -1;
-        let (sim, _) = SimWheel::new(AxisLog { hz: 100, frames: vec![a, a, b, wheel(0.0, 0.0)] }, false);
+        let (sim, _) = SimWheel::new(
+            AxisLog {
+                hz: 100,
+                frames: vec![a, a, b, wheel(0.0, 0.0)],
+            },
+            false,
+        );
         let mut rig = WheelRig::stepped(Box::new(sim), RigConfig::default());
         let mut m = mapper();
         rig.step();
@@ -757,9 +950,22 @@ mod tests {
 
     #[test]
     fn unplugging_releases_the_pedals_and_replugging_brings_them_back() {
-        let (sim, probe) = SimWheel::new(AxisLog { hz: 100, frames: vec![wheel(0.7, 1.0)] }, true);
+        let (sim, probe) = SimWheel::new(
+            AxisLog {
+                hz: 100,
+                frames: vec![wheel(0.7, 1.0)],
+            },
+            true,
+        );
         let sim = sim.unplugged_during(3..6);
-        let mut rig = WheelRig::stepped(Box::new(sim), RigConfig { rate_hz: 100, rescan_s: 0.02, ..Default::default() });
+        let mut rig = WheelRig::stepped(
+            Box::new(sim),
+            RigConfig {
+                rate_hz: 100,
+                rescan_s: 0.02,
+                ..Default::default()
+            },
+        );
         let mut m = mapper();
         let mut seen = Vec::new();
         for _ in 0..8 {
@@ -769,7 +975,11 @@ mod tests {
             seen.push((rig.connected(), c.throttle, c.steer));
         }
         assert_eq!(seen[2], (1, 1.0, 0.7));
-        assert_eq!(seen[3], (0, 0.0, 0.0), "an unplugged wheel leaves no stuck throttle");
+        assert_eq!(
+            seen[3],
+            (0, 0.0, 0.0),
+            "an unplugged wheel leaves no stuck throttle"
+        );
         assert_eq!(seen[5], (0, 0.0, 0.0));
         assert_eq!(seen[6], (1, 1.0, 0.7));
         assert!(probe.rescans() >= 3, "the worker keeps looking for devices");
@@ -777,12 +987,21 @@ mod tests {
 
     #[test]
     fn raw_devices_get_numbered_sources() {
-        let mut pedals = DeviceState { kind: DeviceKind::Raw, ..Default::default() };
+        let mut pedals = DeviceState {
+            kind: DeviceKind::Raw,
+            ..Default::default()
+        };
         pedals.axes[1] = 0.9; // rests at 0.9, pressed 0.1
         pedals.axes[0] = 0.75;
         pedals.buttons = 1 << 4;
         pedals.switches[0] = 3;
-        let (sim, _) = SimWheel::new(AxisLog { hz: 100, frames: vec![pedals] }, true);
+        let (sim, _) = SimWheel::new(
+            AxisLog {
+                hz: 100,
+                frames: vec![pedals],
+            },
+            true,
+        );
         let mut rig = WheelRig::stepped(Box::new(sim), RigConfig::default());
         let text = "throttle = dev:joy1.a2\nthrottle.range = 0.9 0.1\nsteer = dev:joy1.a1 centered\ngear_up = dev:joy1.b5\ngear_down = dev:joy1.h1_right\nbrake = dev:joy2.a1\n";
         let mut m = InputMapper::new(Bindings::parse(text).unwrap());
@@ -797,9 +1016,17 @@ mod tests {
 
     #[test]
     fn rotation_range_comes_from_the_device() {
-        let (sim, _) = SimWheel::new(AxisLog { hz: 100, frames: vec![wheel(0.3, 0.0)] }, true);
+        let (sim, _) = SimWheel::new(
+            AxisLog {
+                hz: 100,
+                frames: vec![wheel(0.3, 0.0)],
+            },
+            true,
+        );
         let mut rig = WheelRig::stepped(Box::new(sim), RigConfig::default());
-        let mut m = InputMapper::new(Bindings::parse(&format!("{DEFAULT_WHEEL_BINDINGS}wheel.rotation = 540\n")).unwrap());
+        let mut m = InputMapper::new(
+            Bindings::parse(&format!("{DEFAULT_WHEEL_BINDINGS}wheel.rotation = 540\n")).unwrap(),
+        );
         rig.step();
         m.poll(&mut rig);
         // 0.3 of a 900-degree wheel is 0.5 of 540 degrees.
@@ -808,9 +1035,23 @@ mod tests {
 
     #[test]
     fn force_fades_in_follows_and_ends_at_zero_stepped() {
-        let (sim, probe) = SimWheel::new(AxisLog { hz: 250, frames: vec![wheel(0.0, 0.0)] }, true);
+        let (sim, probe) = SimWheel::new(
+            AxisLog {
+                hz: 250,
+                frames: vec![wheel(0.0, 0.0)],
+            },
+            true,
+        );
         let mut rig = WheelRig::stepped(Box::new(sim), RigConfig::default());
-        let frame = FfbFrame { constant: -0.6, damper: 0.2, engine: Rumble { amplitude: 0.1, hz: 40.0 }, ..Default::default() };
+        let frame = FfbFrame {
+            constant: -0.6,
+            damper: 0.2,
+            engine: Rumble {
+                amplitude: 0.1,
+                hz: 40.0,
+            },
+            ..Default::default()
+        };
         // Not active yet: nothing reaches the device.
         for _ in 0..50 {
             rig.set_force(frame);
@@ -822,7 +1063,9 @@ mod tests {
             rig.set_force(frame);
             rig.step();
         }
-        assert!((probe.last().constant + 0.6).abs() < 1e-4 && (rig.sent().damper - 0.2).abs() < 1e-4);
+        assert!(
+            (probe.last().constant + 0.6).abs() < 1e-4 && (rig.sent().damper - 0.2).abs() < 1e-4
+        );
         assert_eq!(probe.frames(), 175, "one frame per tick: a fixed rate");
         // Focus lost.
         rig.set_active(false);
@@ -844,9 +1087,21 @@ mod tests {
     #[test]
     fn worker_thread_sends_at_its_rate_and_exits_silent() {
         let (sim, probe) = SimWheel::new(AxisLog::sweep(200, 2.0), true);
-        let mut rig = WheelRig::threaded(move || Box::new(sim) as Box<dyn WheelBackend>, RigConfig { rate_hz: 200, ..Default::default() }).unwrap();
+        let mut rig = WheelRig::threaded(
+            move || Box::new(sim) as Box<dyn WheelBackend>,
+            RigConfig {
+                rate_hz: 200,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         rig.set_active(true);
-        let gains = FfbGains { master: 1.0, centering_low: 1.0, centering_high: 1.0, ..Default::default() };
+        let gains = FfbGains {
+            master: 1.0,
+            centering_low: 1.0,
+            centering_high: 1.0,
+            ..Default::default()
+        };
         let start = Instant::now();
         let mut m = mapper();
         let mut moved = false;
@@ -854,26 +1109,46 @@ mod tests {
             m.poll(&mut rig);
             let c = m.sample(0.005);
             moved |= c.steer.abs() > 0.2;
-            rig.drive(&SpeedCentering { steer: c.steer, speed: 20.0, ..Default::default() }, &gains);
+            rig.drive(
+                &SpeedCentering {
+                    steer: c.steer,
+                    speed: 20.0,
+                    ..Default::default()
+                },
+                &gains,
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
         let ticks = rig.ticks();
         assert!(moved, "the frame loop saw the simulated wheel move");
-        assert!((30..=140).contains(&ticks), "about 120 ticks in 0.6 s at 200 Hz, got {ticks}");
-        assert!(probe.take_peak() > 0.2, "centering force reached the device");
+        assert!(
+            (30..=140).contains(&ticks),
+            "about 120 ticks in 0.6 s at 200 Hz, got {ticks}"
+        );
+        assert!(
+            probe.take_peak() > 0.2,
+            "centering force reached the device"
+        );
         // The frame loop hangs: frames stop, the worker fades out by itself.
         std::thread::sleep(Duration::from_millis(700));
         assert!(probe.last().is_zero(), "no frames for 0.7 s: silent");
         // And it comes back.
         let t = Instant::now();
         while t.elapsed() < Duration::from_millis(400) {
-            rig.set_force(FfbFrame { constant: 0.5, ..Default::default() });
+            rig.set_force(FfbFrame {
+                constant: 0.5,
+                ..Default::default()
+            });
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(probe.last().constant > 0.45);
         let t = Instant::now();
         drop(rig);
         assert!(probe.last().is_zero(), "exit leaves the device silent");
-        assert!(t.elapsed() < Duration::from_millis(600), "exit took {:?}", t.elapsed());
+        assert!(
+            t.elapsed() < Duration::from_millis(600),
+            "exit took {:?}",
+            t.elapsed()
+        );
     }
 }

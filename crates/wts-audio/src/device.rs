@@ -32,9 +32,15 @@ pub struct Output {
 /// thread. `config.rate` is replaced by the device's rate.
 pub fn open(config: Config) -> Result<(Handle, Output)> {
     let host = cpal::default_host();
-    let device = host.default_output_device().context("no sound output device")?;
-    let device_name = device.description().map_or_else(|_| "?".into(), |d| d.name().to_string());
-    let supported = device.default_output_config().with_context(|| format!("{device_name}: no default output format"))?;
+    let device = host
+        .default_output_device()
+        .context("no sound output device")?;
+    let device_name = device
+        .description()
+        .map_or_else(|_| "?".into(), |d| d.name().to_string());
+    let supported = device
+        .default_output_config()
+        .with_context(|| format!("{device_name}: no default output format"))?;
     let format = supported.sample_format();
     let stream_config: cpal::StreamConfig = supported.into();
     let rate = stream_config.sample_rate;
@@ -51,21 +57,49 @@ pub fn open(config: Config) -> Result<(Handle, Output)> {
     let stream = match format {
         cpal::SampleFormat::F32 => {
             let mut feed = Feed::new(mixer, channels, rate, timing.clone());
-            device.build_output_stream(stream_config.clone(), move |out: &mut [f32], _: &cpal::OutputCallbackInfo| feed.fill(out, |s| s), on_error, None)
+            device.build_output_stream(
+                stream_config.clone(),
+                move |out: &mut [f32], _: &cpal::OutputCallbackInfo| feed.fill(out, |s| s),
+                on_error,
+                None,
+            )
         }
         cpal::SampleFormat::I16 => {
             let mut feed = Feed::new(mixer, channels, rate, timing.clone());
-            device.build_output_stream(stream_config.clone(), move |out: &mut [i16], _: &cpal::OutputCallbackInfo| feed.fill(out, |s| (s * 32767.0) as i16), on_error, None)
+            device.build_output_stream(
+                stream_config.clone(),
+                move |out: &mut [i16], _: &cpal::OutputCallbackInfo| {
+                    feed.fill(out, |s| (s * 32767.0) as i16)
+                },
+                on_error,
+                None,
+            )
         }
         cpal::SampleFormat::U16 => {
             let mut feed = Feed::new(mixer, channels, rate, timing.clone());
-            device.build_output_stream(stream_config.clone(), move |out: &mut [u16], _: &cpal::OutputCallbackInfo| feed.fill(out, |s| ((s * 32767.0) as i32 + 32768) as u16), on_error, None)
+            device.build_output_stream(
+                stream_config.clone(),
+                move |out: &mut [u16], _: &cpal::OutputCallbackInfo| {
+                    feed.fill(out, |s| ((s * 32767.0) as i32 + 32768) as u16)
+                },
+                on_error,
+                None,
+            )
         }
         other => bail!("{device_name}: sample format {other:?} is not supported"),
     }
     .map_err(|e| anyhow!("{device_name}: {e}"))?;
     stream.play().map_err(|e| anyhow!("{device_name}: {e}"))?;
-    Ok((handle, Output { _stream: stream, device_name, rate, channels, timing }))
+    Ok((
+        handle,
+        Output {
+            _stream: stream,
+            device_name,
+            rate,
+            channels,
+            timing,
+        },
+    ))
 }
 
 /// The mixer plus the scratch buffer the callback renders into.
@@ -84,7 +118,17 @@ struct Feed {
 
 impl Feed {
     fn new(mixer: Mixer, channels: u16, rate: u32, timing: Arc<CallbackTiming>) -> Feed {
-        Feed { mixer, channels: usize::from(channels).max(1), scratch: vec![0.0; CHUNK * 2].into_boxed_slice(), rate, timing, last_start: None, last_frames: 0, first_start: None, mmcss: std::env::var("OTS_AUDIO_MMCSS").map_or(true, |v| v != "0") }
+        Feed {
+            mixer,
+            channels: usize::from(channels).max(1),
+            scratch: vec![0.0; CHUNK * 2].into_boxed_slice(),
+            rate,
+            timing,
+            last_start: None,
+            last_frames: 0,
+            first_start: None,
+            mmcss: std::env::var("OTS_AUDIO_MMCSS").map_or(true, |v| v != "0"),
+        }
     }
 
     /// One device callback: `out` holds `channels` samples per frame.
@@ -107,8 +151,14 @@ impl Feed {
         }
         if self.first_start.is_none() {
             // Once, on the device's own thread: join the system's audio scheduling class.
-            let (priority, mmcss) = if self.mmcss { join_pro_audio() } else { (thread_priority(), false) };
-            self.timing.priority.store(i64::from(priority), Ordering::Relaxed);
+            let (priority, mmcss) = if self.mmcss {
+                join_pro_audio()
+            } else {
+                (thread_priority(), false)
+            };
+            self.timing
+                .priority
+                .store(i64::from(priority), Ordering::Relaxed);
             self.timing.mmcss.store(mmcss, Ordering::Relaxed);
         }
         self.last_start = Some(started);
@@ -133,19 +183,26 @@ impl Feed {
         let took = started.elapsed().as_nanos() as u64;
         let t = &self.timing;
         t.callbacks.fetch_add(1, Ordering::Relaxed);
-        t.frames.fetch_add(self.last_frames as u64, Ordering::Relaxed);
+        t.frames
+            .fetch_add(self.last_frames as u64, Ordering::Relaxed);
         t.total_ns.fetch_add(took, Ordering::Relaxed);
         let cpu = thread_cycles().wrapping_sub(cycles);
         t.total_cycles.fetch_add(cpu, Ordering::Relaxed);
         t.durations.add(took);
         if t.worst_ns.fetch_max(took, Ordering::Relaxed) < took {
             t.worst_cycles.store(cpu, Ordering::Relaxed);
-            t.worst_at_ns.store(started.duration_since(first).as_nanos() as u64, Ordering::Relaxed);
+            t.worst_at_ns.store(
+                started.duration_since(first).as_nanos() as u64,
+                Ordering::Relaxed,
+            );
         }
         if took > STALL_NS {
             let i = t.stall_count.fetch_add(1, Ordering::Relaxed) as usize;
             if let Some(s) = t.stalls.get(i) {
-                s[0].store(started.duration_since(first).as_nanos() as u64, Ordering::Relaxed);
+                s[0].store(
+                    started.duration_since(first).as_nanos() as u64,
+                    Ordering::Relaxed,
+                );
                 s[1].store(took, Ordering::Relaxed);
                 s[2].store(cpu, Ordering::Relaxed);
             }
@@ -172,7 +229,12 @@ fn callback_zone() -> &'static tracy_client::SpanLocation {
 fn thread_cycles() -> u64 {
     let mut c = 0u64;
     // SAFETY: GetCurrentThread returns a pseudo-handle that needs no closing; `c` is a valid u64 to write.
-    unsafe { windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime(windows_sys::Win32::System::Threading::GetCurrentThread(), &mut c) };
+    unsafe {
+        windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime(
+            windows_sys::Win32::System::Threading::GetCurrentThread(),
+            &mut c,
+        )
+    };
     c
 }
 
@@ -188,7 +250,9 @@ fn thread_cycles() -> u64 {
 /// and ends with the stream.
 #[cfg(windows)]
 fn join_pro_audio() -> (i32, bool) {
-    use windows_sys::Win32::System::Threading::{AvSetMmThreadCharacteristicsW, GetCurrentThread, GetThreadPriority};
+    use windows_sys::Win32::System::Threading::{
+        AvSetMmThreadCharacteristicsW, GetCurrentThread, GetThreadPriority,
+    };
     const TASK: [u16; 10] = [80, 114, 111, 32, 65, 117, 100, 105, 111, 0]; // "Pro Audio"
     let mut index = 0u32;
     // SAFETY: TASK is a NUL-terminated UTF-16 string that outlives the call; `index` is a valid u32 to write.
@@ -202,7 +266,11 @@ fn join_pro_audio() -> (i32, bool) {
 #[cfg(windows)]
 fn thread_priority() -> i32 {
     // SAFETY: a pseudo-handle to the calling thread.
-    unsafe { windows_sys::Win32::System::Threading::GetThreadPriority(windows_sys::Win32::System::Threading::GetCurrentThread()) }
+    unsafe {
+        windows_sys::Win32::System::Threading::GetThreadPriority(
+            windows_sys::Win32::System::Threading::GetCurrentThread(),
+        )
+    }
 }
 
 #[cfg(not(windows))]
@@ -249,7 +317,8 @@ impl Histogram {
     /// The duration below which a fraction `q` of the counts lie, rounded up
     /// to its bucket's top (within 19 %). 0 when empty.
     pub fn quantile_ns(&self, q: f64) -> f64 {
-        let counts: [u64; Self::BUCKETS] = std::array::from_fn(|i| self.0[i].load(Ordering::Relaxed));
+        let counts: [u64; Self::BUCKETS] =
+            std::array::from_fn(|i| self.0[i].load(Ordering::Relaxed));
         let total: u64 = counts.iter().sum();
         if total == 0 {
             return 0.0;
@@ -308,7 +377,11 @@ impl CallbackTiming {
     fn cpu_ns(&self, cycles: u64) -> f64 {
         let ns = self.total_ns.load(Ordering::Relaxed) as f64;
         let cy = self.total_cycles.load(Ordering::Relaxed) as f64;
-        if cy > 0.0 { cycles as f64 * ns / cy } else { f64::NAN }
+        if cy > 0.0 {
+            cycles as f64 * ns / cy
+        } else {
+            f64::NAN
+        }
     }
 
     /// The callbacks over 20 ms, one per line: start, wall, CPU (ms).
@@ -318,11 +391,20 @@ impl CallbackTiming {
         let mut s = format!(
             "thread priority {} at the first callback, MMCSS Pro Audio {}; audio callbacks over 20 ms: {}",
             self.priority.load(Ordering::Relaxed),
-            if self.mmcss.load(Ordering::Relaxed) { "joined" } else { "not joined" },
+            if self.mmcss.load(Ordering::Relaxed) {
+                "joined"
+            } else {
+                "not joined"
+            },
             get(&self.stall_count)
         );
         for st in &self.stalls[..n] {
-            s += &format!("\n  at {:.2} s: {:.1} ms wall, {:.2} ms of thread CPU", get(&st[0]) as f64 / 1e9, get(&st[1]) as f64 / 1e6, self.cpu_ns(get(&st[2])) / 1e6);
+            s += &format!(
+                "\n  at {:.2} s: {:.1} ms wall, {:.2} ms of thread CPU",
+                get(&st[0]) as f64 / 1e9,
+                get(&st[1]) as f64 / 1e6,
+                self.cpu_ns(get(&st[2])) / 1e6
+            );
         }
         s
     }

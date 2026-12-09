@@ -50,7 +50,13 @@ pub struct ViewParams {
 }
 
 impl ViewDistance {
-    pub const ALL: [ViewDistance; 5] = [ViewDistance::Potato, ViewDistance::Low, ViewDistance::Medium, ViewDistance::High, ViewDistance::Ultra];
+    pub const ALL: [ViewDistance; 5] = [
+        ViewDistance::Potato,
+        ViewDistance::Low,
+        ViewDistance::Medium,
+        ViewDistance::High,
+        ViewDistance::Ultra,
+    ];
 
     /// Step 0..=4; larger values give `Ultra`.
     pub fn from_step(step: u32) -> Self {
@@ -77,7 +83,10 @@ impl ViewDistance {
         *V.get_or_init(|| {
             let v = std::env::var("WTS_VIEW").ok()?;
             let v = v.trim().to_lowercase();
-            v.parse::<u32>().ok().map(Self::from_step).or_else(|| Self::ALL.into_iter().find(|s| s.name() == v))
+            v.parse::<u32>()
+                .ok()
+                .map(Self::from_step)
+                .or_else(|| Self::ALL.into_iter().find(|s| s.name() == v))
         })
     }
 
@@ -90,23 +99,44 @@ impl ViewDistance {
             ViewDistance::High => (6000.0, 0.35, 4, 2500.0, 400.0, 60.0, 1.5, 80.0),
             ViewDistance::Ultra => (10000.0, 0.25, 4, 5000.0, 900.0, 120.0, 1.0, 150.0),
         };
-        ViewParams { object_m: o, min_pixels: px, cascades: c, far_shadow: self >= ViewDistance::High, vegetation_m: v, tree_shadow_m: t, plant_shadow_m: p, plant_radius_m: 2.5, veg_lod_scale: l, veg_soft_shadow_m: s }
+        ViewParams {
+            object_m: o,
+            min_pixels: px,
+            cascades: c,
+            far_shadow: self >= ViewDistance::High,
+            vegetation_m: v,
+            tree_shadow_m: t,
+            plant_shadow_m: p,
+            plant_radius_m: 2.5,
+            veg_lod_scale: l,
+            veg_soft_shadow_m: s,
+        }
     }
 }
 
 impl ViewParams {
     /// Sun shadows reach this far, metres.
     pub fn shadow_m(&self) -> f32 {
-        match self.cascades { 0 => 0.0, c if c >= 4 && self.far_shadow => SHADOW_FAR_M, c => CASCADE_FAR[c as usize - 1] }
+        match self.cascades {
+            0 => 0.0,
+            c if c >= 4 && self.far_shadow => SHADOW_FAR_M,
+            c => CASCADE_FAR[c as usize - 1],
+        }
     }
 
     /// Applies `key=value` pairs (comma separated) from env `WTS_VIEW_SET`, for
     /// tuning without a rebuild. Keys are the field names.
     pub fn with_env_overrides(mut self) -> Self {
-        let Ok(set) = std::env::var("WTS_VIEW_SET") else { return self };
+        let Ok(set) = std::env::var("WTS_VIEW_SET") else {
+            return self;
+        };
         for pair in set.split(',') {
-            let Some((k, v)) = pair.split_once('=') else { continue };
-            let Ok(v) = v.trim().parse::<f32>() else { continue };
+            let Some((k, v)) = pair.split_once('=') else {
+                continue;
+            };
+            let Ok(v) = v.trim().parse::<f32>() else {
+                continue;
+            };
             match k.trim() {
                 "object_m" => self.object_m = v,
                 "min_pixels" => self.min_pixels = v,

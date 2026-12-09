@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use wts_save::bsii::Document;
-use wts_save::game::{facing, GameSave, SKILLS};
+use wts_save::game::{GameSave, SKILLS, facing};
 use wts_save::profile::load_game_file;
 
 fn check(mut g: GameSave) -> GameSave {
@@ -25,7 +25,11 @@ fn check(mut g: GameSave) -> GameSave {
     assert!((truck.pos[0] - to.pos[0]).abs() < 0.01 && (truck.pos[2] - to.pos[2]).abs() < 0.01);
     let econ = g.first("economy").unwrap();
     for k in SKILLS {
-        assert_eq!(g.int(econ, k).unwrap(), if k == "adr" { 63 } else { 6 }, "{k}");
+        assert_eq!(
+            g.int(econ, k).unwrap(),
+            if k == "adr" { 63 } else { 6 },
+            "{k}"
+        );
     }
     assert_eq!(g.int(g.bank().unwrap(), "loan_limit").unwrap(), 1_000_000);
     assert_eq!(g.cheat_unlock_screens().unwrap(), 0, "nothing left locked");
@@ -37,7 +41,12 @@ fn cheats_read_back_on_text_and_binary_saves() {
     if let Ok(dir) = std::env::var("OTS_TRAILER_ASSIGN") {
         let g = check(load_game_file(&Path::new(&dir).join("assigned.sii")).unwrap());
         // With the own trailer attached, it travels with the truck.
-        assert!(g.summary().unwrap().trailer.is_some_and(|t| (t.pos[0] + 46890.0).abs() < 30.0));
+        assert!(
+            g.summary()
+                .unwrap()
+                .trailer
+                .is_some_and(|t| (t.pos[0] + 46890.0).abs() < 30.0)
+        );
     }
     if let Ok(dir) = std::env::var("OTS_TRAILER_BUY") {
         let g = check(load_game_file(&Path::new(&dir).join("post-bin.sii")).unwrap());

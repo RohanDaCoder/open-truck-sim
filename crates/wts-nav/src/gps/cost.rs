@@ -16,9 +16,25 @@ pub struct Set {
 }
 
 /// The routing set (`navigation_*`) defaults; stock does not override them.
-pub const ROUTING: Set = Set { narrow_usage: 0.8, road_usage: 0.9, city_or_slow: 0.25, semaphore: 90.0, stop: 60.0, own_turn: 15.0, opposite_turn: 45.0 };
+pub const ROUTING: Set = Set {
+    narrow_usage: 0.8,
+    road_usage: 0.9,
+    city_or_slow: 0.25,
+    semaphore: 90.0,
+    stop: 60.0,
+    own_turn: 15.0,
+    opposite_turn: 45.0,
+};
 /// The time set (`navigation_time_*`) defaults.
-pub const TIME: Set = Set { narrow_usage: 0.8, road_usage: 0.9, city_or_slow: 0.85, semaphore: 60.0, stop: 30.0, own_turn: 10.0, opposite_turn: 30.0 };
+pub const TIME: Set = Set {
+    narrow_usage: 0.8,
+    road_usage: 0.9,
+    city_or_slow: 0.85,
+    semaphore: 60.0,
+    stop: 30.0,
+    own_turn: 10.0,
+    opposite_turn: 30.0,
+};
 
 /// Speed floor 10 km/h and the no-limit speed 30 km/h (route-advisor 2.3, 13.1).
 pub const V_MIN: f32 = 2.777_778;
@@ -126,7 +142,12 @@ pub fn base_speed(known_class: bool, limit: Option<f32>, lowest: Option<f32>, v_
 /// Speed after the usage and city/slow factors (2.3 steps 3-4; 13.1 step 5: x city factor once when
 /// slow-time or in city).
 pub fn speed(v0: f32, flags: u32, set: &Set) -> f32 {
-    let mut v = v0 * if flags & flag::NARROW != 0 { set.narrow_usage } else { set.road_usage };
+    let mut v = v0
+        * if flags & flag::NARROW != 0 {
+            set.narrow_usage
+        } else {
+            set.road_usage
+        };
     if flags & (flag::SLOW | flag::CITY) != 0 {
         v *= set.city_or_slow;
     }
@@ -172,7 +193,11 @@ pub fn ground(p: &Params, l: f32, tc: f32, v0: f32, flags: u32) -> Ground {
     let d = tc * l;
     let t = drive_time(d, v0, flags, &p.routing);
     let t_fast = d / p.v_fast;
-    let r = if t_fast > 0.0 { (t / t_fast).max(1.0) } else { 1.0 };
+    let r = if t_fast > 0.0 {
+        (t / t_fast).max(1.0)
+    } else {
+        1.0
+    };
     let mut m = r;
     if flags & flag::ROUNDABOUT != 0 {
         m *= p.roundabout.max(1.0);
@@ -180,7 +205,11 @@ pub fn ground(p: &Params, l: f32, tc: f32, v0: f32, flags: u32) -> Ground {
     let a = if flags & flag::GPS_AVOID != 0 {
         p.gps_avoid.max(0.0)
     } else if flags & flag::SPECIAL != 0 {
-        if flags & flag::CITY != 0 { p.special_city } else { p.special }
+        if flags & flag::CITY != 0 {
+            p.special_city
+        } else {
+            p.special
+        }
     } else {
         0.0
     };
@@ -220,7 +249,10 @@ mod tests {
 
     #[test]
     fn s4_tc_fifteen_branch_behind_its_switch() {
-        let p = Params { tc_corrections: Some(15.0), ..Params::default() };
+        let p = Params {
+            tc_corrections: Some(15.0),
+            ..Params::default()
+        };
         assert_eq!(p.tc(0xa00), 15.0);
         assert_eq!(p.tc(0x800), 20.0);
         assert_eq!(p.tc(0xa00 | NODE_SLOW), 3.0, "slow wins");
@@ -228,14 +260,21 @@ mod tests {
 
     #[test]
     fn s4_tc_floored_at_three() {
-        let p = Params { tc_slow: 1.0, ..Params::default() };
+        let p = Params {
+            tc_slow: 1.0,
+            ..Params::default()
+        };
         assert_eq!(p.tc(NODE_SLOW), 3.0);
     }
 
     #[test]
     fn s4_base_speed_known_class_clamped() {
         assert_eq!(base_speed(true, Some(55.0 * MPH), None, 30.6), 55.0 * MPH);
-        assert_eq!(base_speed(true, Some(75.0 * MPH), None, 30.6), 30.6, "clamped to v_max");
+        assert_eq!(
+            base_speed(true, Some(75.0 * MPH), None, 30.6),
+            30.6,
+            "clamped to v_max"
+        );
         assert_eq!(base_speed(true, Some(1.0), None, 30.6), V_MIN, "floored");
     }
 
@@ -277,7 +316,13 @@ mod tests {
     #[test]
     fn s4_ground_cost_slow_city_narrow_road() {
         let p = Params::default();
-        let g = ground(&p, 39.730_469, 3.0, 30.0 * MPH, flag::SLOW | flag::CITY | flag::NARROW);
+        let g = ground(
+            &p,
+            39.730_469,
+            3.0,
+            30.0 * MPH,
+            flag::SLOW | flag::CITY | flag::NARROW,
+        );
         assert!((g.t - 44.437_263).abs() < 2e-4, "{g:?}");
         assert!((g.t_fast - 3.895_144).abs() < 1e-5, "{g:?}");
         assert!((g.cost - 453.260_1).abs() < 0.008, "{g:?}");
@@ -293,7 +338,10 @@ mod tests {
 
     #[test]
     fn s4_ground_cost_floored_at_l() {
-        let p = Params { v_fast: 1.0, ..Params::default() };
+        let p = Params {
+            v_fast: 1.0,
+            ..Params::default()
+        };
         // D = 3 L, v huge → r = 1 → (3 L) / 3 = L; never below L.
         let g = ground(&p, 10.0, 3.0, 1.0, 0);
         assert!(g.cost >= 10.0);
@@ -328,7 +376,12 @@ mod tests {
         // route-advisor 13.2: semaphore +918, stop +612, left +459, right +153 (when r > 1 both ways).
         let p = Params::default();
         let base = ground(&p, 50.0, 3.0, 13.0, flag::SLOW).cost;
-        for (f, add) in [(flag::SEMAPHORE, 918.0), (flag::STOP, 612.0), (flag::OPP_TURN, 459.0), (flag::OWN_TURN, 153.0)] {
+        for (f, add) in [
+            (flag::SEMAPHORE, 918.0),
+            (flag::STOP, 612.0),
+            (flag::OPP_TURN, 459.0),
+            (flag::OWN_TURN, 153.0),
+        ] {
             let c = ground(&p, 50.0, 3.0, 13.0, flag::SLOW | f).cost;
             assert!((c - base - add).abs() < 0.01, "{f}: {}", c - base);
         }
@@ -369,7 +422,12 @@ mod tests {
     fn s8_1_entry_time_waits_60_30_10_30() {
         let p = Params::default();
         let base = entry_time(&p, 100.0, 10.0, 0);
-        let all = entry_time(&p, 100.0, 10.0, flag::SEMAPHORE | flag::STOP | flag::OWN_TURN | flag::OPP_TURN);
+        let all = entry_time(
+            &p,
+            100.0,
+            10.0,
+            flag::SEMAPHORE | flag::STOP | flag::OWN_TURN | flag::OPP_TURN,
+        );
         assert!((all - base - 130.0).abs() < 1e-3);
     }
 }

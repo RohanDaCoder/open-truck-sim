@@ -31,13 +31,29 @@ static PORT: Mutex<Option<Port>> = Mutex::new(None);
 
 /// Opens the port and waits for the driver. Call once before the first frame.
 pub fn start() {
-    let Some(port) = std::env::var("OTS_DRIVE_PORT").ok().and_then(|p| p.parse::<u16>().ok()) else { return };
+    let Some(port) = std::env::var("OTS_DRIVE_PORT")
+        .ok()
+        .and_then(|p| p.parse::<u16>().ok())
+    else {
+        return;
+    };
     let accept = TcpListener::bind(("127.0.0.1", port)).and_then(|l| {
         println!("drive port: waiting on 127.0.0.1:{port}");
         l.accept()
     });
     match accept.and_then(|(s, _)| Ok((BufReader::new(s.try_clone()?), s))) {
-        Ok((reader, writer)) => *PORT.lock().unwrap() = Some(Port { reader, writer, left: 0, values: [0.0; 3], reply: false, state: String::new(), free: false, gear: 0 }),
+        Ok((reader, writer)) => {
+            *PORT.lock().unwrap() = Some(Port {
+                reader,
+                writer,
+                left: 0,
+                values: [0.0; 3],
+                reply: false,
+                state: String::new(),
+                free: false,
+                gear: 0,
+            })
+        }
         Err(e) => eprintln!("drive port: {e}"),
     }
 }
@@ -48,12 +64,22 @@ fn heading(q: [f32; 4]) -> f32 {
 }
 
 /// Keeps what the next answer says.
-pub fn observe(time_s: f64, truck: ([f64; 3], [f32; 4], f32, i32), coupled: bool, trailer: ([f64; 3], [f32; 4])) {
+pub fn observe(
+    time_s: f64,
+    truck: ([f64; 3], [f32; 4], f32, i32),
+    coupled: bool,
+    trailer: ([f64; 3], [f32; 4]),
+) {
     let Ok(mut g) = PORT.lock() else { return };
     let Some(p) = g.as_mut() else { return };
     let ([x, y, z], q, speed, gear) = truck;
     let ([tx, _, tz], tq) = trailer;
-    p.state = format!("s {time_s:.3} {x:.2} {y:.2} {z:.2} {:.1} {speed:.2} {gear} {} {tx:.2} {tz:.2} {:.1}", heading(q), u8::from(coupled), heading(tq));
+    p.state = format!(
+        "s {time_s:.3} {x:.2} {y:.2} {z:.2} {:.1} {speed:.2} {gear} {} {tx:.2} {tz:.2} {:.1}",
+        heading(q),
+        u8::from(coupled),
+        heading(tq)
+    );
 }
 
 /// The frame's inputs from the driver; returns a key to press, if one was asked.
@@ -77,7 +103,11 @@ pub fn apply(c: &mut Controls) -> Option<KeyCode> {
         match w.as_slice() {
             ["d", n, s, t, b] => {
                 p.left = n.parse().unwrap_or(1);
-                p.values = [s.parse().unwrap_or(0.0), t.parse().unwrap_or(0.0), b.parse().unwrap_or(0.0)];
+                p.values = [
+                    s.parse().unwrap_or(0.0),
+                    t.parse().unwrap_or(0.0),
+                    b.parse().unwrap_or(0.0),
+                ];
                 p.reply = true;
             }
             ["k", name] => {
@@ -98,7 +128,10 @@ pub fn apply(c: &mut Controls) -> Option<KeyCode> {
             }
             ["r"] => {
                 let mut out = String::from("r");
-                crate::ui::route::with_line(&mut |pts, _, _| pts.iter().for_each(|q| out.push_str(&format!(" {:.1},{:.1}", q[0], q[1]))));
+                crate::ui::route::with_line(&mut |pts, _, _| {
+                    pts.iter()
+                        .for_each(|q| out.push_str(&format!(" {:.1},{:.1}", q[0], q[1])))
+                });
                 let _ = writeln!(p.writer, "{out}");
             }
             ["q"] => {

@@ -33,15 +33,27 @@ const CAPSULE: usize = 7;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Form {
     /// Full extent along the shape's own axes.
-    Box { size: [f32; 3] },
-    Sphere { radius: f32 },
+    Box {
+        size: [f32; 3],
+    },
+    Sphere {
+        radius: f32,
+    },
     /// Axis along the shape's own Z, `depth` long, centred.
-    Cylinder { radius: f32, depth: f32 },
+    Cylinder {
+        radius: f32,
+        depth: f32,
+    },
     /// Axis along the shape's own Z: a cylinder `depth` long with a half sphere of `radius` on each end
     /// (type word 7; the record has the cylinder's size, so only the type word tells them apart).
-    Capsule { radius: f32, depth: f32 },
+    Capsule {
+        radius: f32,
+        depth: f32,
+    },
     /// Convex piece `piece` of the file.
-    Convex { piece: usize },
+    Convex {
+        piece: usize,
+    },
 }
 
 /// One collision shape, in the model's frame.
@@ -79,13 +91,57 @@ impl Collision {
         for s in shapes {
             let (x, y, z, w) = (s.rotation[0], s.rotation[1], s.rotation[2], s.rotation[3]);
             // Third row of the rotation matrix: the world z of a local point.
-            let row = [2.0 * (x * z - w * y), 2.0 * (y * z + w * x), 1.0 - 2.0 * (x * x + y * y)];
+            let row = [
+                2.0 * (x * z - w * y),
+                2.0 * (y * z + w * x),
+                1.0 - 2.0 * (x * x + y * y),
+            ];
             let corners: Vec<[f32; 3]> = match &s.form {
-                Form::Box { size } => (0..8).map(|k| [0, 1, 2].map(|a| if k >> a & 1 == 0 { -size[a] / 2.0 } else { size[a] / 2.0 })).collect(),
-                Form::Sphere { radius } => (0..8).map(|k| [0, 1, 2].map(|a| if k >> a & 1 == 0 { -radius } else { *radius })).collect(),
-                Form::Cylinder { radius, depth } => (0..8).map(|k| [if k & 1 == 0 { -radius } else { *radius }, if k & 2 == 0 { -radius } else { *radius }, if k & 4 == 0 { -depth / 2.0 } else { depth / 2.0 }]).collect(),
-                Form::Capsule { radius, depth } => (0..8).map(|k| [if k & 1 == 0 { -radius } else { *radius }, if k & 2 == 0 { -radius } else { *radius }, if k & 4 == 0 { -(depth / 2.0 + radius) } else { depth / 2.0 + radius }]).collect(),
-                Form::Convex { piece } => self.pieces.get(*piece).map(|p| p.vertices.clone()).unwrap_or_default(),
+                Form::Box { size } => (0..8)
+                    .map(|k| {
+                        [0, 1, 2].map(|a| {
+                            if k >> a & 1 == 0 {
+                                -size[a] / 2.0
+                            } else {
+                                size[a] / 2.0
+                            }
+                        })
+                    })
+                    .collect(),
+                Form::Sphere { radius } => (0..8)
+                    .map(|k| [0, 1, 2].map(|a| if k >> a & 1 == 0 { -radius } else { *radius }))
+                    .collect(),
+                Form::Cylinder { radius, depth } => (0..8)
+                    .map(|k| {
+                        [
+                            if k & 1 == 0 { -radius } else { *radius },
+                            if k & 2 == 0 { -radius } else { *radius },
+                            if k & 4 == 0 {
+                                -depth / 2.0
+                            } else {
+                                depth / 2.0
+                            },
+                        ]
+                    })
+                    .collect(),
+                Form::Capsule { radius, depth } => (0..8)
+                    .map(|k| {
+                        [
+                            if k & 1 == 0 { -radius } else { *radius },
+                            if k & 2 == 0 { -radius } else { *radius },
+                            if k & 4 == 0 {
+                                -(depth / 2.0 + radius)
+                            } else {
+                                depth / 2.0 + radius
+                            },
+                        ]
+                    })
+                    .collect(),
+                Form::Convex { piece } => self
+                    .pieces
+                    .get(*piece)
+                    .map(|p| p.vertices.clone())
+                    .unwrap_or_default(),
             };
             for c in corners {
                 let wz = row[0] * c[0] + row[1] * c[1] + row[2] * c[2] + s.position[2];
@@ -101,28 +157,58 @@ fn u32_at(b: &[u8], at: usize) -> Result<usize> {
 }
 
 fn f32_at(b: &[u8], at: usize) -> Result<f32> {
-    Ok(f32::from_le_bytes(b.get(at..at + 4).context("pmc cut short")?.try_into()?))
+    Ok(f32::from_le_bytes(
+        b.get(at..at + 4).context("pmc cut short")?.try_into()?,
+    ))
 }
 
 fn token_at(b: &[u8], at: usize) -> Result<String> {
-    Ok(crate::token_text(u64::from_le_bytes(b.get(at..at + 8).context("pmc cut short")?.try_into()?)))
+    Ok(crate::token_text(u64::from_le_bytes(
+        b.get(at..at + 8).context("pmc cut short")?.try_into()?,
+    )))
 }
 
 /// Reads a `.pmc`.
 pub fn parse(b: &[u8]) -> Result<Collision> {
-    ensure!(u32_at(b, 0)? == VERSION, "pmc version {} (6 is read)", u32_at(b, 0)?);
+    ensure!(
+        u32_at(b, 0)? == VERSION,
+        "pmc version {} (6 is read)",
+        u32_at(b, 0)?
+    );
     let (variant_count, piece_count) = (u32_at(b, 8)?, u32_at(b, 16)?);
     let (variant_off, piece_off, def_off) = (u32_at(b, 24)?, u32_at(b, 32)?, u32_at(b, 36)?);
-    ensure!(variant_count < 4096 && piece_count < 65536, "pmc counts out of range");
+    ensure!(
+        variant_count < 4096 && piece_count < 65536,
+        "pmc counts out of range"
+    );
     let mut pieces = Vec::with_capacity(piece_count);
     for i in 0..piece_count {
         let p = piece_off + i * 16;
-        let (indices, verts, vert_off, face_off) = (u32_at(b, p)?, u32_at(b, p + 4)?, u32_at(b, p + 8)?, u32_at(b, p + 12)?);
-        let v: &[u8] = b.get(vert_off..vert_off + verts * 12).context("pmc piece vertices cut short")?;
-        let f: &[u8] = b.get(face_off..face_off + indices / 3 * 6).context("pmc piece faces cut short")?;
-        let vertices = v.chunks_exact(12).map(|c| [0, 4, 8].map(|k| f32::from_le_bytes(c[k..k + 4].try_into().unwrap()))).collect();
-        let triangles = f.chunks_exact(6).map(|c| [0, 2, 4].map(|k| u16::from_le_bytes(c[k..k + 2].try_into().unwrap()))).filter(|t: &[u16; 3]| t.iter().all(|&i| (i as usize) < verts)).collect();
-        pieces.push(Piece { vertices, triangles });
+        let (indices, verts, vert_off, face_off) = (
+            u32_at(b, p)?,
+            u32_at(b, p + 4)?,
+            u32_at(b, p + 8)?,
+            u32_at(b, p + 12)?,
+        );
+        let v: &[u8] = b
+            .get(vert_off..vert_off + verts * 12)
+            .context("pmc piece vertices cut short")?;
+        let f: &[u8] = b
+            .get(face_off..face_off + indices / 3 * 6)
+            .context("pmc piece faces cut short")?;
+        let vertices = v
+            .chunks_exact(12)
+            .map(|c| [0, 4, 8].map(|k| f32::from_le_bytes(c[k..k + 4].try_into().unwrap())))
+            .collect();
+        let triangles = f
+            .chunks_exact(6)
+            .map(|c| [0, 2, 4].map(|k| u16::from_le_bytes(c[k..k + 2].try_into().unwrap())))
+            .filter(|t: &[u16; 3]| t.iter().all(|&i| (i as usize) < verts))
+            .collect();
+        pieces.push(Piece {
+            vertices,
+            triangles,
+        });
     }
     let mut variants = Vec::with_capacity(variant_count);
     for i in 0..variant_count {
@@ -136,20 +222,41 @@ pub fn parse(b: &[u8]) -> Result<Collision> {
             }
             let f = |k: usize| f32_at(b, at + 4 * k);
             let position = [f(6)?, f(7)?, f(8)?];
-            let rotation = if size == 40 { [0.0, 0.0, 0.0, 1.0] } else { [f(10)?, f(11)?, f(12)?, f(9)?] };
+            let rotation = if size == 40 {
+                [0.0, 0.0, 0.0, 1.0]
+            } else {
+                [f(10)?, f(11)?, f(12)?, f(9)?]
+            };
             let form = match size {
                 40 => Form::Sphere { radius: f(9)? },
                 56 => {
                     let piece = u32_at(b, at + 52)?;
-                    ensure!(piece < pieces.len(), "pmc convex shape names piece {piece} of {}", pieces.len());
+                    ensure!(
+                        piece < pieces.len(),
+                        "pmc convex shape names piece {piece} of {}",
+                        pieces.len()
+                    );
                     Form::Convex { piece }
                 }
-                60 if u32_at(b, at)? == CAPSULE => Form::Capsule { radius: f(13)?, depth: f(14)? },
-                60 => Form::Cylinder { radius: f(13)?, depth: f(14)? },
-                64 => Form::Box { size: [f(13)?, f(14)?, f(15)?] },
+                60 if u32_at(b, at)? == CAPSULE => Form::Capsule {
+                    radius: f(13)?,
+                    depth: f(14)?,
+                },
+                60 => Form::Cylinder {
+                    radius: f(13)?,
+                    depth: f(14)?,
+                },
+                64 => Form::Box {
+                    size: [f(13)?, f(14)?, f(15)?],
+                },
                 other => bail!("pmc shape record of {other} bytes"),
             };
-            shapes.push(Shape { name: token_at(b, at + 16)?, position, rotation, form });
+            shapes.push(Shape {
+                name: token_at(b, at + 16)?,
+                position,
+                rotation,
+                form,
+            });
             ensure!(shapes.len() < 65536, "pmc shape chain does not end");
             at += size;
         }
@@ -160,7 +267,10 @@ pub fn parse(b: &[u8]) -> Result<Collision> {
 
 /// The path of the collision file of the model at `pmd`.
 pub fn path_of(pmd: &str) -> String {
-    format!("{}.pmc", pmd.trim_start_matches('/').trim_end_matches(".pmd"))
+    format!(
+        "{}.pmc",
+        pmd.trim_start_matches('/').trim_end_matches(".pmd")
+    )
 }
 
 /// Collision of the model at `pmd` (the `.pmc` next to it), or None when the
@@ -170,7 +280,9 @@ pub fn load(vfs: &Vfs, pmd: &str) -> Result<Option<Collision>> {
     if !vfs.contains(&pmc) {
         return Ok(None);
     }
-    parse(&vfs.read(&pmc).with_context(|| pmc.clone())?).with_context(|| pmc.clone()).map(Some)
+    parse(&vfs.read(&pmc).with_context(|| pmc.clone())?)
+        .with_context(|| pmc.clone())
+        .map(Some)
 }
 
 #[cfg(test)]
@@ -191,11 +303,17 @@ mod tests {
             put32(&mut b, at, value);
         }
         b[84..92].copy_from_slice(&crate::token("body").to_le_bytes());
-        for (i, value) in [1.0f32, 2.0, 3.0, 1.0, 0.0, 0.0, 0.0, 4.0, 5.0, 6.0].into_iter().enumerate() {
+        for (i, value) in [1.0f32, 2.0, 3.0, 1.0, 0.0, 0.0, 0.0, 4.0, 5.0, 6.0]
+            .into_iter()
+            .enumerate()
+        {
             b[92 + i * 4..96 + i * 4].copy_from_slice(&value.to_le_bytes());
         }
         put32(&mut b, 136, u32::MAX);
-        for (i, value) in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0].into_iter().enumerate() {
+        for (i, value) in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+            .into_iter()
+            .enumerate()
+        {
             b[140 + i * 4..144 + i * 4].copy_from_slice(&value.to_le_bytes());
         }
         for (i, value) in [0u16, 1, 2].into_iter().enumerate() {
@@ -214,26 +332,53 @@ mod tests {
         assert_eq!(shapes[0].name, "body");
         assert_eq!(shapes[0].position, [1.0, 2.0, 3.0]);
         assert_eq!(shapes[0].rotation, [0.0, 0.0, 0.0, 1.0]);
-        assert_eq!(shapes[0].form, Form::Box { size: [4.0, 5.0, 6.0] });
+        assert_eq!(
+            shapes[0].form,
+            Form::Box {
+                size: [4.0, 5.0, 6.0]
+            }
+        );
     }
 
     /// Tractor lengths of enforcement.md 9.20.2 (Lz = z max - z min over the chassis and cabin variants).
     #[test]
     #[ignore = "reads the player's install"]
     fn tractor_lengths_from_the_install() -> anyhow::Result<()> {
-        let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+        let game = std::env::var("WTS_GAME")
+            .unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
         let vfs = crate::vfs::Vfs::open(std::path::Path::new(&game))?;
-        let sii = String::from_utf8_lossy(&vfs.read("def/vehicle/truck/peterbilt.579/chassis/long.sii")?).into_owned();
-        println!("{}", sii.lines().filter(|l| l.contains("collision")).collect::<Vec<_>>().join("
-"));
-        let path = sii.lines().find_map(|l| l.split('"').nth(1).filter(|_| l.contains("collision"))).unwrap_or("").trim_start_matches('/').to_string();
+        let sii =
+            String::from_utf8_lossy(&vfs.read("def/vehicle/truck/peterbilt.579/chassis/long.sii")?)
+                .into_owned();
+        println!(
+            "{}",
+            sii.lines()
+                .filter(|l| l.contains("collision"))
+                .collect::<Vec<_>>()
+                .join(
+                    "
+"
+                )
+        );
+        let path = sii
+            .lines()
+            .find_map(|l| l.split('"').nth(1).filter(|_| l.contains("collision")))
+            .unwrap_or("")
+            .trim_start_matches('/')
+            .to_string();
         let c579 = parse(&vfs.read(&path)?)?;
         for v in c579.variants.iter().map(|v| v.0.as_str()) {
             println!("579 {v}: {:?}", c579.z_bounds(v));
         }
-        for (variants, name) in [(["chs_long", "cab_c"], "579 long"), (["chs_6x2_sh", "cab_a"], "579 day cab")] {
+        for (variants, name) in [
+            (["chs_long", "cab_c"], "579 long"),
+            (["chs_6x2_sh", "cab_a"], "579 day cab"),
+        ] {
             let r: Vec<_> = variants.iter().filter_map(|v| c579.z_bounds(v)).collect();
-            let (lo, hi) = (r.iter().map(|b| b.0).fold(f32::MAX, f32::min), r.iter().map(|b| b.1).fold(f32::MIN, f32::max));
+            let (lo, hi) = (
+                r.iter().map(|b| b.0).fold(f32::MAX, f32::min),
+                r.iter().map(|b| b.1).fold(f32::MIN, f32::max),
+            );
             println!("{name}: z {lo:.3} to {hi:.3}, Lz {:.3}", hi - lo);
         }
         Ok(())

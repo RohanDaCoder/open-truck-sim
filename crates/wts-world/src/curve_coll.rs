@@ -31,10 +31,17 @@ pub(crate) fn solid(item_flags: u32) -> bool {
 
 /// The collision twin of each part of `m` that has one: part token to twin token.
 pub(crate) fn twins(m: &Model) -> HashMap<u64, u64> {
-    let names: HashMap<String, u64> = m.part_names.iter().map(|t| (wts_formats::token_text(*t), *t)).collect();
+    let names: HashMap<String, u64> = m
+        .part_names
+        .iter()
+        .map(|t| (wts_formats::token_text(*t), *t))
+        .collect();
     let mut out = HashMap::new();
     for (text, token) in &names {
-        if let Some(twin) = ["_c", "col", "_col"].iter().find_map(|s| names.get(&format!("{text}{s}"))) {
+        if let Some(twin) = ["_c", "col", "_col"]
+            .iter()
+            .find_map(|s| names.get(&format!("{text}{s}")))
+        {
             out.insert(*token, *twin);
         }
     }
@@ -61,7 +68,12 @@ impl Shape {
         let before = self.points.len();
         self.points.extend(points);
         let n = (self.points.len() - before) as u32;
-        self.tris.extend(indices.chunks_exact(3).filter(|t| t.iter().all(|&i| i < n)).map(|t| [t[0] + base, t[1] + base, t[2] + base]));
+        self.tris.extend(
+            indices
+                .chunks_exact(3)
+                .filter(|t| t.iter().all(|&i| i < n))
+                .map(|t| [t[0] + base, t[1] + base, t[2] + base]),
+        );
     }
 }
 
@@ -79,8 +91,13 @@ impl CollSet {
         let mut out = CollSet::default();
         for s in c.shapes.into_iter().filter(|s| !s.tris.is_empty()) {
             let base = out.points.len() as u32;
-            out.points.extend(s.points.iter().map(|p| (*p - origin).as_vec3().to_array()));
-            out.shapes.push([out.tris.len() as u32, s.tris.len() as u32, u32::from(s.invis)]);
+            out.points
+                .extend(s.points.iter().map(|p| (*p - origin).as_vec3().to_array()));
+            out.shapes.push([
+                out.tris.len() as u32,
+                s.tris.len() as u32,
+                u32::from(s.invis),
+            ]);
             out.tris.extend(s.tris.iter().map(|t| t.map(|i| i + base)));
         }
         out
@@ -89,7 +106,11 @@ impl CollSet {
     /// Whether every index is in range (a cache file check).
     pub(crate) fn whole(&self) -> bool {
         let n = self.points.len() as u32;
-        self.tris.iter().all(|t| t.iter().all(|&i| i < n)) && self.shapes.iter().all(|s| s[0] as usize + s[1] as usize <= self.tris.len())
+        self.tris.iter().all(|t| t.iter().all(|&i| i < n))
+            && self
+                .shapes
+                .iter()
+                .all(|s| s[0] as usize + s[1] as usize <= self.tris.len())
     }
 
     /// Shape `i`: its points and triangles, indices from 0.
@@ -98,7 +119,11 @@ impl CollSet {
         let tris = &self.tris[first as usize..(first + count) as usize];
         let lo = tris.iter().flatten().copied().min().unwrap_or(0);
         let hi = tris.iter().flatten().copied().max().map_or(0, |h| h + 1);
-        (self.points[lo as usize..hi as usize].to_vec(), tris.iter().map(|t| t.map(|i| i - lo)).collect(), invis != 0)
+        (
+            self.points[lo as usize..hi as usize].to_vec(),
+            tris.iter().map(|t| t.map(|i| i - lo)).collect(),
+            invis != 0,
+        )
     }
 }
 
@@ -118,9 +143,22 @@ mod tests {
     fn sets_keep_shapes_apart() {
         let mut c = CurveColl::default();
         let mut a = Shape::default();
-        a.add([DVec3::new(10.0, 0.0, 0.0), DVec3::new(11.0, 0.0, 0.0), DVec3::new(10.0, 1.0, 0.0)], &[0, 1, 2, 0, 1, 7]);
-        let mut b = Shape { invis: true, ..Default::default() };
-        b.add([DVec3::ZERO, DVec3::X, DVec3::Y, DVec3::Z], &[0, 1, 2, 1, 2, 3]);
+        a.add(
+            [
+                DVec3::new(10.0, 0.0, 0.0),
+                DVec3::new(11.0, 0.0, 0.0),
+                DVec3::new(10.0, 1.0, 0.0),
+            ],
+            &[0, 1, 2, 0, 1, 7],
+        );
+        let mut b = Shape {
+            invis: true,
+            ..Default::default()
+        };
+        b.add(
+            [DVec3::ZERO, DVec3::X, DVec3::Y, DVec3::Z],
+            &[0, 1, 2, 1, 2, 3],
+        );
         c.shapes.extend([a, b, Shape::default()]);
         let set = CollSet::of(c, DVec3::new(10.0, 0.0, 0.0));
         assert!(set.whole());

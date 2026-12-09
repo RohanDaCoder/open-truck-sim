@@ -33,8 +33,16 @@ pub fn path_for(game: &Path) -> Result<PathBuf> {
         let path = entry.path();
         if path.extension().is_some_and(|e| e == "scs") {
             let meta = entry.metadata()?;
-            let time = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
-            stamps.push(format!("{}:{}:{time}", entry.file_name().to_string_lossy(), meta.len()));
+            let time = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            stamps.push(format!(
+                "{}:{}:{time}",
+                entry.file_name().to_string_lossy(),
+                meta.len()
+            ));
         }
     }
     ensure!(!stamps.is_empty(), "no .scs archives in {}", game.display());
@@ -43,14 +51,21 @@ pub fn path_for(game: &Path) -> Result<PathBuf> {
     // A map mod (docs/testmap.md) gets its own graph: its map name and its root file as written.
     if let (Ok(map), Some(dir)) = (std::env::var("OTS_MAP"), std::env::var_os("OTS_MOD")) {
         let mbd = Path::new(&dir).join("map").join(format!("{map}.mbd"));
-        let time = std::fs::metadata(&mbd).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+        let time = std::fs::metadata(&mbd)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
         text.push_str(&format!("mod {map} {time}\n"));
     }
     for s in &stamps {
         text.push_str(s);
         text.push('\n');
     }
-    Ok(dir().join(format!("{:016x}.nav", xxhash_rust::xxh3::xxh3_64(text.as_bytes()))))
+    Ok(dir().join(format!(
+        "{:016x}.nav",
+        xxhash_rust::xxh3::xxh3_64(text.as_bytes())
+    )))
 }
 
 /// Every array starts at a multiple of this in the file, so the mapped file can be read in place.
@@ -87,7 +102,10 @@ struct Sections<'a> {
 impl Sections<'_> {
     /// The count and byte position of the next section of `T`, and moves past it.
     fn next<T: Pod>(&mut self) -> Result<(usize, usize)> {
-        let len = self.map.get(self.at..self.at + 8).context("cache file cut short")?;
+        let len = self
+            .map
+            .get(self.at..self.at + 8)
+            .context("cache file cut short")?;
         let len = u64::from_le_bytes(len.try_into()?);
         ensure!(len < 1 << 31, "section length {len} is not plausible");
         let start = (self.at + 8).next_multiple_of(ALIGN as usize);
@@ -115,7 +133,13 @@ pub fn save(graph: &Graph, path: &Path) -> Result<()> {
     }
     let part = path.with_extension("nav.part");
     {
-        let mut w = Counted { w: BufWriter::with_capacity(1 << 20, File::create(&part).with_context(|| part.display().to_string())?), at: 0 };
+        let mut w = Counted {
+            w: BufWriter::with_capacity(
+                1 << 20,
+                File::create(&part).with_context(|| part.display().to_string())?,
+            ),
+            at: 0,
+        };
         w.bytes(MAGIC)?;
         w.bytes(&FORMAT_VERSION.to_le_bytes())?;
         w.put(graph.map.as_bytes())?;
@@ -141,7 +165,11 @@ pub fn save(graph: &Graph, path: &Path) -> Result<()> {
 
 /// The cached graph, or a fresh build saved for next time (a new game
 /// version or a FORMAT_VERSION bump).
-pub fn load_or_build(vfs: &wts_formats::vfs::Vfs, jobs: &wts_jobs::Jobs, path: &Path) -> Result<Graph> {
+pub fn load_or_build(
+    vfs: &wts_formats::vfs::Vfs,
+    jobs: &wts_jobs::Jobs,
+    path: &Path,
+) -> Result<Graph> {
     if let Ok(g) = load(path) {
         return Ok(g);
     }
@@ -165,13 +193,33 @@ pub fn load(path: &Path) -> Result<Graph> {
     // a changed file is a new name (the hash of the archives and FORMAT_VERSION).
     let map = Arc::new(unsafe { Mmap::map(&file) }.with_context(|| path.display().to_string())?);
     if map.len() < 12 || &map[..8] != MAGIC || map[8..12] != FORMAT_VERSION.to_le_bytes() {
-        bail!("{}: not a wts-nav version {FORMAT_VERSION} file", path.display());
+        bail!(
+            "{}: not a wts-nav version {FORMAT_VERSION} file",
+            path.display()
+        );
     }
     let mut s = Sections { map: &map, at: 12 };
     let map_name = s.text()?;
     let names = s.text()?.split('\n').map(str::to_string).collect();
     let report = s.text()?;
-    Ok(Graph { map: map_name, names, report, sectors: s.table()?, edges: s.table()?, succ: s.table()?, points: s.table()?, items: s.table()?, looks: s.table()?, cells: s.table()?, segs: s.table()?, alt: s.table()?, curve_len: s.table()?, snap_nodes: s.table()?, edge_snap: s.table()?, exits: s.table()? })
+    Ok(Graph {
+        map: map_name,
+        names,
+        report,
+        sectors: s.table()?,
+        edges: s.table()?,
+        succ: s.table()?,
+        points: s.table()?,
+        items: s.table()?,
+        looks: s.table()?,
+        cells: s.table()?,
+        segs: s.table()?,
+        alt: s.table()?,
+        curve_len: s.table()?,
+        snap_nodes: s.table()?,
+        edge_snap: s.table()?,
+        exits: s.table()?,
+    })
 }
 
 #[cfg(test)]
@@ -182,12 +230,40 @@ mod tests {
     fn save_then_load_maps_every_array() {
         let dir = std::env::temp_dir().join(format!("wts-nav-cache-{}", std::process::id()));
         let path = dir.join("g.nav");
-        let g = Graph { map: "m".into(), names: vec!["a".into(), "b".into()], report: "r".into(), succ: vec![1u32, 2, 3].into(), points: vec![[1.0f32, 2.0, 3.0]].into(), alt: vec![0.5f32; 5].into(), snap_nodes: vec![[1.0f64, 2.0, 3.0]].into(), edge_snap: vec![[4u32, 5]].into(), ..Graph::default() };
+        let g = Graph {
+            map: "m".into(),
+            names: vec!["a".into(), "b".into()],
+            report: "r".into(),
+            succ: vec![1u32, 2, 3].into(),
+            points: vec![[1.0f32, 2.0, 3.0]].into(),
+            alt: vec![0.5f32; 5].into(),
+            snap_nodes: vec![[1.0f64, 2.0, 3.0]].into(),
+            edge_snap: vec![[4u32, 5]].into(),
+            ..Graph::default()
+        };
         save(&g, &path).unwrap();
         let back = load(&path).unwrap();
-        assert_eq!((back.map.as_str(), back.names.len(), back.report.as_str()), ("m", 2, "r"));
+        assert_eq!(
+            (back.map.as_str(), back.names.len(), back.report.as_str()),
+            ("m", 2, "r")
+        );
         assert!(back.succ.is_mapped() && back.snap_nodes.is_mapped());
-        assert_eq!((&back.succ[..], &back.points[..], &back.alt[..], &back.snap_nodes[..], &back.edge_snap[..]), (&g.succ[..], &g.points[..], &g.alt[..], &g.snap_nodes[..], &g.edge_snap[..]));
+        assert_eq!(
+            (
+                &back.succ[..],
+                &back.points[..],
+                &back.alt[..],
+                &back.snap_nodes[..],
+                &back.edge_snap[..]
+            ),
+            (
+                &g.succ[..],
+                &g.points[..],
+                &g.alt[..],
+                &g.snap_nodes[..],
+                &g.edge_snap[..]
+            )
+        );
         drop(back);
         std::fs::remove_dir_all(&dir).ok();
     }

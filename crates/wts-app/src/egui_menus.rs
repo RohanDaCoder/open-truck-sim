@@ -25,7 +25,12 @@ pub struct Hook {
 impl Drop for Hook {
     fn drop(&mut self) {
         let (n, sum, worst) = self.cost;
-        println!("egui menus: {n} frames with a screen open, UI CPU mean {:.0} us, worst {worst:.0} us; {} frames with none open, mean {:.2} us", sum / n.max(1) as f64, self.idle.0, self.idle.1 / self.idle.0.max(1) as f64);
+        println!(
+            "egui menus: {n} frames with a screen open, UI CPU mean {:.0} us, worst {worst:.0} us; {} frames with none open, mean {:.2} us",
+            sum / n.max(1) as f64,
+            self.idle.0,
+            self.idle.1 / self.idle.0.max(1) as f64
+        );
     }
 }
 
@@ -43,10 +48,17 @@ pub fn take(args: &mut Vec<String>, bindings: &Bindings) -> Option<Hook> {
         Some("settings") => ui.show(Screen::Settings),
         Some(t @ ("graphics" | "sound" | "controls" | "units")) => ui.show_settings_tab(t),
         Some("market") => ui.show(Screen::Market),
-        Some(other) => eprintln!("ots play: --ui-show {other}: debug, menu, settings, graphics, sound, controls, units or market"),
+        Some(other) => eprintln!(
+            "ots play: --ui-show {other}: debug, menu, settings, graphics, sound, controls, units or market"
+        ),
         None => {}
     }
-    Some(Hook { ui, market_sent: false, cost: (0, 0.0, 0.0), idle: (0, 0.0) })
+    Some(Hook {
+        ui,
+        market_sent: false,
+        cost: (0, 0.0, 0.0),
+        idle: (0, 0.0),
+    })
 }
 
 impl Hook {
@@ -73,7 +85,15 @@ impl Hook {
     }
 
     /// Once a frame, after the dashboard and the other overlay screens.
-    pub fn frame(&mut self, overlay: &mut wts_render::overlay::Overlay, r: &mut wts_render::Renderer, window: (u32, u32), dt: f32, gpu_ms: f32, menu: Option<&Menu>) -> anyhow::Result<()> {
+    pub fn frame(
+        &mut self,
+        overlay: &mut wts_render::overlay::Overlay,
+        r: &mut wts_render::Renderer,
+        window: (u32, u32),
+        dt: f32,
+        gpu_ms: f32,
+        menu: Option<&Menu>,
+    ) -> anyhow::Result<()> {
         if self.ui.screen() == Screen::Market
             && !self.market_sent
             && let Some(rows) = menu.and_then(Menu::market_rows)
@@ -81,7 +101,12 @@ impl Hook {
             self.ui.set_market(rows);
             self.market_sent = true;
         }
-        let info = DebugInfo { frame_ms: dt * 1e3, gpu_ms, overlay_quads: overlay.quad_count(), overlay_dropped: overlay.dropped };
+        let info = DebugInfo {
+            frame_ms: dt * 1e3,
+            gpu_ms,
+            overlay_quads: overlay.quad_count(),
+            overlay_dropped: overlay.dropped,
+        };
         let t = std::time::Instant::now();
         let open = self.ui.visible();
         let res = self.ui.frame(overlay, r, window, dt, &info);
@@ -103,8 +128,12 @@ impl Hook {
                 Request::Rebind(action, key) => mapper.rebind_key(action, &key),
                 Request::SettingsChanged => {}
                 // Stubs: the saves and economy lanes fill these.
-                Request::Continue | Request::Load(_) | Request::NewProfile(_) => eprintln!("ots play: menu: {r:?} (profile stubs; the saves lane fills them)"),
-                Request::TakeJob(i) => eprintln!("ots play: menu: set offer row {i} as the GPS destination (Freight Market has no Take button in stock: first-job.md 11; the market is a shell, the job menu (J) starts jobs)"),
+                Request::Continue | Request::Load(_) | Request::NewProfile(_) => {
+                    eprintln!("ots play: menu: {r:?} (profile stubs; the saves lane fills them)")
+                }
+                Request::TakeJob(i) => eprintln!(
+                    "ots play: menu: set offer row {i} as the GPS destination (Freight Market has no Take button in stock: first-job.md 11; the market is a shell, the job menu (J) starts jobs)"
+                ),
             }
         }
         quit

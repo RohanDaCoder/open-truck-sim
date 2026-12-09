@@ -44,18 +44,17 @@
 //!   takes [`ROAD_HALF_WIDTH`]); a terrain item is measured from its own curve;
 //! - terrain height is the curve height (flat terrain, milestone 0).
 
-
 use std::collections::HashMap;
 
 use glam::DVec3;
 use wts_formats::defs::WorldDefs;
+use wts_formats::map::common::{QuadInfo, Vegetation, VegetationSphere};
+use wts_formats::map::files::DataPayload;
 use wts_formats::map::items::Road;
+use wts_formats::map::kdop::node_position;
+use wts_formats::map::{ItemData, Node};
 use wts_formats::model::Model;
 use wts_formats::vfs::Vfs;
-use wts_formats::map::files::DataPayload;
-use wts_formats::map::kdop::node_position;
-use wts_formats::map::common::{QuadInfo, Vegetation, VegetationSphere};
-use wts_formats::map::{ItemData, Node};
 
 use crate::bent::CurveRec;
 use crate::build::{Area, Region, hermite};
@@ -72,7 +71,6 @@ const MAX_PER_BAND: usize = 20_000;
 pub const ROAD_HALF_WIDTH: f64 = 4.5;
 /// Curve sample spacing used to turn the Hermite curve into arc length.
 const STEP: f64 = 2.0;
-
 
 /// One plant: model file, world position, rotation about +Y, uniform scale.
 ///
@@ -127,7 +125,6 @@ impl Rng {
     }
 }
 
-
 /// Item flag bit 21 ("use linear path"): the curve item runs straight between its two nodes
 /// (spec map-item-visibility 3; `items.rs` lays the model curves the same way).
 const CURVE_STRAIGHT: u32 = 1 << 21;
@@ -135,7 +132,11 @@ const CURVE_STRAIGHT: u32 = 1 << 21;
 /// The path of a curve item between its nodes `a` and `d`: the Hermite spline, or the straight
 /// line when the item sets [`CURVE_STRAIGHT`].
 fn curve_item_path(a: &Node, d: &Node, item_flags: u32) -> CurveRec {
-    if item_flags & CURVE_STRAIGHT != 0 { CurveRec::line(node_position(a), node_position(d)) } else { CurveRec::from_nodes(a, d) }
+    if item_flags & CURVE_STRAIGHT != 0 {
+        CurveRec::line(node_position(a), node_position(d))
+    } else {
+        CurveRec::from_nodes(a, d)
+    }
 }
 
 /// Where a curve plant's sample lands (spec yard-rows-14-17 9.2 step 5 and 6, 9.3): the path at
@@ -143,7 +144,9 @@ fn curve_item_path(a: &Node, d: &Node, item_flags: u32) -> CurveRec {
 /// and `off.1` up.
 fn curve_plant_sample(path: &CurveRec, t: f64, lateral: f64, off: (f64, f64)) -> DVec3 {
     let (p, tan) = path.at(t.clamp(0.0, 1.0));
-    let right = DVec3::new(-tan.z, 0.0, tan.x).try_normalize().unwrap_or(DVec3::X);
+    let right = DVec3::new(-tan.z, 0.0, tan.x)
+        .try_normalize()
+        .unwrap_or(DVec3::X);
     p + right * (lateral - off.0) + DVec3::Y * off.1
 }
 
@@ -162,7 +165,8 @@ impl Curve {
         let (mut pts, mut tans, mut cum) = (Vec::new(), Vec::new(), Vec::new());
         for i in 0..=n {
             let (p, d) = hermite(a, b, i as f64 / n as f64);
-            let len = pts.last().map_or(0.0, |q: &DVec3| q.distance(p)) + cum.last().copied().unwrap_or(0.0);
+            let len = pts.last().map_or(0.0, |q: &DVec3| q.distance(p))
+                + cum.last().copied().unwrap_or(0.0);
             pts.push(p);
             tans.push(d);
             cum.push(len);
@@ -173,10 +177,15 @@ impl Curve {
     fn from_rec(c: &CurveRec) -> Curve {
         let chord = DVec3::from(c.p0).distance(DVec3::from(c.p1));
         let n = ((chord / STEP).ceil() as usize).clamp(2, 4000);
-        let (mut pts, mut tans, mut cum) = (Vec::with_capacity(n + 1), Vec::with_capacity(n + 1), Vec::with_capacity(n + 1));
+        let (mut pts, mut tans, mut cum) = (
+            Vec::with_capacity(n + 1),
+            Vec::with_capacity(n + 1),
+            Vec::with_capacity(n + 1),
+        );
         for i in 0..=n {
             let (p, d) = c.at(i as f64 / n as f64);
-            let len = pts.last().map_or(0.0, |q: &DVec3| q.distance(p)) + cum.last().copied().unwrap_or(0.0);
+            let len = pts.last().map_or(0.0, |q: &DVec3| q.distance(p))
+                + cum.last().copied().unwrap_or(0.0);
             pts.push(p);
             tans.push(d);
             cum.push(len);
@@ -189,9 +198,16 @@ impl Curve {
     /// Point and unit tangent at arc length `s` (tests compare the spline-parameter rule against it).
     #[cfg(test)]
     fn at(&self, s: f64) -> (DVec3, DVec3) {
-        let i = self.cum.partition_point(|&c| c < s).clamp(1, self.pts.len() - 1);
+        let i = self
+            .cum
+            .partition_point(|&c| c < s)
+            .clamp(1, self.pts.len() - 1);
         let (c0, c1) = (self.cum[i - 1], self.cum[i]);
-        let f = if c1 > c0 { ((s - c0) / (c1 - c0)).clamp(0.0, 1.0) } else { 0.0 };
+        let f = if c1 > c0 {
+            ((s - c0) / (c1 - c0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let p = self.pts[i - 1].lerp(self.pts[i], f);
         let t = self.tans[i - 1].lerp(self.tans[i], f);
         (p, t.try_normalize().unwrap_or(DVec3::NEG_Z))
@@ -231,7 +247,17 @@ struct Band<'a> {
 }
 
 /// The nine (min, max) scale pairs, indexed by `scale_type`.
-const SCALES: [(f32, f32); 9] = [(0.8, 1.2), (0.6, 1.0), (0.5, 0.8), (1.0, 1.4), (0.35, 0.5), (1.0, 1.0), (0.8, 0.8), (0.6, 0.6), (1.8, 2.0)];
+const SCALES: [(f32, f32); 9] = [
+    (0.8, 1.2),
+    (0.6, 1.0),
+    (0.5, 0.8),
+    (1.0, 1.4),
+    (0.35, 0.5),
+    (1.0, 1.0),
+    (0.8, 0.8),
+    (0.6, 0.6),
+    (1.8, 2.0),
+];
 
 /// Quad word bits 30:29 equal to this: the cell grows nothing.
 const NO_VEGETATION: u32 = 0x2000_0000;
@@ -250,7 +276,11 @@ fn inclusion_mode(type_id: u32, flags: u32) -> bool {
 /// The item's spheres against one plant point (spec world-content-2 18.4.1): the first sphere in list order that holds
 /// the point (edge inside) decides. `None`: the point is removed (normal mode: kind 1; inclusion mode: no sphere holds
 /// it). `Some(kind)`: kept, with the kind of the sphere that holds it, if any (2 forces the sprite, 3 the hi model).
-fn sphere_test(spheres: &[([f64; 3], f64, u32)], pos: DVec3, inclusion: bool) -> Option<Option<u32>> {
+fn sphere_test(
+    spheres: &[([f64; 3], f64, u32)],
+    pos: DVec3,
+    inclusion: bool,
+) -> Option<Option<u32>> {
     let kind = spheres
         .iter()
         .find(|(c, rad, _)| {
@@ -279,7 +309,12 @@ impl DistMap {
         let h = u32::from(u16::from_le_bytes([*bytes.get(14)?, *bytes.get(15)?]));
         let data = bytes.get(44..44 + (w * h) as usize)?.to_vec();
         let fix = |v: f64| if v < 0.001 { 1.0 } else { v };
-        (w > 0 && h > 0).then_some(DistMap { w, h, data, tex_gen: [fix(tex_gen[0]), fix(tex_gen[1])] })
+        (w > 0 && h > 0).then_some(DistMap {
+            w,
+            h,
+            data,
+            tex_gen: [fix(tex_gen[0]), fix(tex_gen[1])],
+        })
     }
 
     /// The byte under world (x, z): nearest texel, repeating, modulo taken on the 32-bit unsigned wrap.
@@ -292,7 +327,10 @@ impl DistMap {
 
 /// Seed of the (side, slot) stream: `((side + 666 + slot + item_seed) * 333) mod 2^32`.
 fn stream_seed(side: u32, slot: u32, item_seed: u32) -> u32 {
-    side.wrapping_add(666).wrapping_add(slot).wrapping_add(item_seed).wrapping_mul(333)
+    side.wrapping_add(666)
+        .wrapping_add(slot)
+        .wrapping_add(item_seed)
+        .wrapping_mul(333)
 }
 
 /// The engine's side index of a side: left 0, right 1 (spec section 8.2).
@@ -302,7 +340,11 @@ fn side_index(side: f64) -> u32 {
 
 /// Barycentric weights of `p` in the triangle (x, z of the corners), when inside.
 fn in_triangle(p: (f64, f64), a: DVec3, b: DVec3, c: DVec3) -> Option<[f64; 3]> {
-    let (v0, v1, v2) = ((b.x - a.x, b.z - a.z), (c.x - a.x, c.z - a.z), (p.0 - a.x, p.1 - a.z));
+    let (v0, v1, v2) = (
+        (b.x - a.x, b.z - a.z),
+        (c.x - a.x, c.z - a.z),
+        (p.0 - a.x, p.1 - a.z),
+    );
     let den = v0.0 * v1.1 - v1.0 * v0.1;
     if den.abs() < 1e-12 {
         return None;
@@ -313,10 +355,24 @@ fn in_triangle(p: (f64, f64), a: DVec3, b: DVec3, c: DVec3) -> Option<[f64; 3]> 
     (u >= E && v >= E && u + v <= 1.0 - E).then_some([1.0 - u - v, u, v])
 }
 
-fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area: &Region, out: &mut Vec<Placement>, cap: usize) {
+fn place_band(
+    curve: &Curve,
+    band: &Band,
+    spheres: &[([f64; 3], f64, u32)],
+    area: &Region,
+    out: &mut Vec<Placement>,
+    cap: usize,
+) {
     let cell = band.veg.density.to_f64();
     let length = curve.length();
-    if cell <= 0.0 || (if band.dmap.is_some() { band.unique.is_empty() } else { band.models.is_empty() }) || length <= 0.0 {
+    if cell <= 0.0
+        || (if band.dmap.is_some() {
+            band.unique.is_empty()
+        } else {
+            band.models.is_empty()
+        })
+        || length <= 0.0
+    {
         return;
     }
     let (start, end) = (band.veg.start.to_f64(), band.veg.end.to_f64());
@@ -325,13 +381,30 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
     let hi_dist = f64::from(band.veg.high_poly_distance.0);
     let hi_d2 = hi_dist * hi_dist;
     // The grid: the item's own, or an even one of about 4 m cells when the item stores none.
-    let (qx, qy, stride, words): (usize, usize, usize, &[u32]) = match (usize::from(band.quads.size_x), usize::from(band.quads.size_y)) {
-        (0, _) | (_, 0) => ((band.width / 4.0).ceil().clamp(1.0, 64.0) as usize, (length / 4.0).ceil().clamp(1.0, 4000.0) as usize, 0, &[]),
-        (qx, qy) if band.quads.quads.len() >= (qx + 1) * (qy + 1) => (qx, qy, qx + 1, &band.quads.quads),
+    let (qx, qy, stride, words): (usize, usize, usize, &[u32]) = match (
+        usize::from(band.quads.size_x),
+        usize::from(band.quads.size_y),
+    ) {
+        (0, _) | (_, 0) => (
+            (band.width / 4.0).ceil().clamp(1.0, 64.0) as usize,
+            (length / 4.0).ceil().clamp(1.0, 4000.0) as usize,
+            0,
+            &[],
+        ),
+        (qx, qy) if band.quads.quads.len() >= (qx + 1) * (qy + 1) => {
+            (qx, qy, qx + 1, &band.quads.quads)
+        }
         (qx, qy) if band.quads.quads.len() >= qx * qy => (qx, qy, qx, &band.quads.quads),
         (qx, qy) => (qx, qy, 0, &[]),
     };
-    let far = if band.cols.len() == qx { band.cols.last().map_or(band.width, |&c| f64::from(c)) } else { band.cols.last().map_or(band.width, |&c| f64::from(c)).min(band.width) };
+    let far = if band.cols.len() == qx {
+        band.cols.last().map_or(band.width, |&c| f64::from(c))
+    } else {
+        band.cols
+            .last()
+            .map_or(band.width, |&c| f64::from(c))
+            .min(band.width)
+    };
     // Distance of grid column `c` from the strip's inner edge.
     let dist = |c: usize| -> f64 {
         if c == 0 {
@@ -352,8 +425,16 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
     // the first K stored rows the previous profile blends in by smoothstep (column distances linearly), and the noise of
     // the world position is added to the height of the vertices that take it.
     let noise = band.noise;
-    let k = if noise.join_rows > 0 { noise.join_rows.min(qy) } else { 0 };
-    let prev_cross: Option<Vec<f32>> = sec.from.and_then(|(p0, _)| p0).map(|p0| p0.vertices(size).into_iter().map(|(d, _)| d).collect()).filter(|v: &Vec<f32>| v.len() == qx + 1);
+    let k = if noise.join_rows > 0 {
+        noise.join_rows.min(qy)
+    } else {
+        0
+    };
+    let prev_cross: Option<Vec<f32>> = sec
+        .from
+        .and_then(|(p0, _)| p0)
+        .map(|p0| p0.vertices(size).into_iter().map(|(d, _)| d).collect())
+        .filter(|v: &Vec<f32>| v.len() == qx + 1);
     let mut grid = Vec::with_capacity((qy + 1) * (qx + 1));
     for r in 0..=qy {
         let t = r as f64 / qy as f64;
@@ -370,7 +451,8 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                     let prev = crate::terrain::height(p0, c0, d as f32, size);
                     h = prev + (h - prev) * crate::terrain::join_weight(r, k);
                 } else {
-                    h = crate::terrain::height(p0, c0, d as f32, size) * (1.0 - t as f32) + h * t as f32;
+                    h = crate::terrain::height(p0, c0, d as f32, size) * (1.0 - t as f32)
+                        + h * t as f32;
                 }
             }
             let across = p + right * (band.side * (band.base + d));
@@ -379,7 +461,8 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
             }
             let mut w = across + up * f64::from(h);
             if let Some(o) = crate::terrain::quad_offset(band.quads, r as u16, c as u16) {
-                let moved_to = origin + DVec3::new(f64::from(o[0]), f64::from(o[1]), f64::from(o[2]));
+                let moved_to =
+                    origin + DVec3::new(f64::from(o[0]), f64::from(o[1]), f64::from(o[2]));
                 if moved_to.distance(w) < crate::sidewalk::MOVED_LIMIT {
                     w = moved_to;
                 }
@@ -393,7 +476,11 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
     let mut made = 0usize;
     for r in 0..qy {
         for c in 0..qx {
-            let word = if stride > 0 { words.get(r * stride + c).copied().unwrap_or(0) } else { 0 };
+            let word = if stride > 0 {
+                words.get(r * stride + c).copied().unwrap_or(0)
+            } else {
+                0
+            };
             if word & 0x6000_0000 == NO_VEGETATION {
                 continue;
             }
@@ -403,10 +490,20 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                 NO_DISTANCE => false,
                 _ => band.item_flags & ITEM_NO_DISTANCE == 0,
             };
-            let (mut v0, mut v1, mut v2, mut v3) = (vertex(r, c), vertex(r + 1, c), vertex(r, c + 1), vertex(r + 1, c + 1));
+            let (mut v0, mut v1, mut v2, mut v3) = (
+                vertex(r, c),
+                vertex(r + 1, c),
+                vertex(r, c + 1),
+                vertex(r + 1, c + 1),
+            );
             let (e0, e1) = (vertex(r, 0), vertex(r + 1, 0));
             let mid = (e0 + e1) * 0.5;
-            let (d0, d1, d2, d3) = (v0.distance_squared(e0), v1.distance_squared(e1), v2.distance_squared(e0), v3.distance_squared(e1));
+            let (d0, d1, d2, d3) = (
+                v0.distance_squared(e0),
+                v1.distance_squared(e1),
+                v2.distance_squared(e0),
+                v3.distance_squared(e1),
+            );
             if d0 > e2 || d1 > e2 || d2 < s2 || d3 < s2 {
                 continue;
             }
@@ -424,12 +521,23 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                 v3 = o1.lerp(o3, (e2 - d1) / (d3 - d1));
             }
             // A cell whose four corners all sit inside one kind-1 sphere is dropped before any draw (spec yard-rows-14-17 7.3).
-            if !band.inclusion && spheres.iter().any(|(c, rad, k)| *k == 1 && [v0, v1, v2, v3].iter().all(|v| (*v - DVec3::from(*c)).length_squared() <= rad * rad)) {
+            if !band.inclusion
+                && spheres.iter().any(|(c, rad, k)| {
+                    *k == 1
+                        && [v0, v1, v2, v3]
+                            .iter()
+                            .all(|v| (*v - DVec3::from(*c)).length_squared() <= rad * rad)
+                })
+            {
                 continue;
             }
             let corners = [v0, v1, v2, v3];
-            let (min_x, max_x) = corners.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.x), a.1.max(p.x)));
-            let (min_z, max_z) = corners.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.z), a.1.max(p.z)));
+            let (min_x, max_x) = corners
+                .iter()
+                .fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.x), a.1.max(p.x)));
+            let (min_z, max_z) = corners
+                .iter()
+                .fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.z), a.1.max(p.z)));
             for cx in (min_x / cell).floor() as i64..(max_x / cell).ceil() as i64 {
                 for cz in (min_z / cell).floor() as i64..(max_z / cell).ceil() as i64 {
                     for j in 0..veg_pool::POINTS {
@@ -438,7 +546,9 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                         if p.0 < min_x || p.0 > max_x || p.1 < min_z || p.1 > max_z {
                             continue;
                         }
-                        let y_at = |w: [f64; 3], a: DVec3, b: DVec3, c: DVec3| w[0] * a.y + w[1] * b.y + w[2] * c.y;
+                        let y_at = |w: [f64; 3], a: DVec3, b: DVec3, c: DVec3| {
+                            w[0] * a.y + w[1] * b.y + w[2] * c.y
+                        };
                         let y = if let Some(w) = in_triangle(p, v0, v1, v2) {
                             y_at(w, v0, v1, v2)
                         } else if let Some(w) = in_triangle(p, v3, v1, v2) {
@@ -459,11 +569,18 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                             let n = band.models.len();
                             &band.models[((mt.unit() * n as f64) as usize).min(n - 1)]
                         };
-                        let scale = if hi > lo { lo + mt.unit() as f32 * (hi - lo) } else { lo };
+                        let scale = if hi > lo {
+                            lo + mt.unit() as f32 * (hi - lo)
+                        } else {
+                            lo
+                        };
                         let scale = (scale * 127.5).trunc() / 127.5;
-                        let yaw = ((mt.unit() * 256.0).trunc() / 256.0 * std::f64::consts::TAU) as f32;
+                        let yaw =
+                            ((mt.unit() * 256.0).trunc() / 256.0 * std::f64::consts::TAU) as f32;
                         // The draws come first: a point a sphere then removes has still used them (spec prefab-vegetation 1.5).
-                        let Some(held) = sphere_test(spheres, pos, band.inclusion) else { continue };
+                        let Some(held) = sphere_test(spheres, pos, band.inclusion) else {
+                            continue;
+                        };
                         if out.len() >= cap {
                             return;
                         }
@@ -481,7 +598,14 @@ fn place_band(curve: &Curve, band: &Band, spheres: &[([f64; 3], f64, u32)], area
                             Some(3) => false,
                             _ => !(distance_rule && inside),
                         };
-                        out.push(Placement { model_pmd: plant.hi.clone(), sprite_pmd: plant.sprite.clone(), low, position: pos.to_array(), yaw, scale });
+                        out.push(Placement {
+                            model_pmd: plant.hi.clone(),
+                            sprite_pmd: plant.sprite.clone(),
+                            low,
+                            position: pos.to_array(),
+                            yaw,
+                            scale,
+                        });
                     }
                 }
             }
@@ -506,29 +630,56 @@ fn resolve(defs: &WorldDefs, cache: &mut HashMap<String, Models>, name: &str) ->
     let mut out = Models::default();
     if let Some(u) = defs.vegetation.get(name) {
         // `occurrence[]` runs parallel to `model[]`: a model is listed once per point of it.
-        let weights: Vec<usize> = u.all("occurrence").map(|w| w.trim().parse::<f64>().map_or(1, |w| w.round().clamp(1.0, 32.0) as usize)).collect();
+        let weights: Vec<usize> = u
+            .all("occurrence")
+            .map(|w| {
+                w.trim()
+                    .parse::<f64>()
+                    .map_or(1, |w| w.round().clamp(1.0, 32.0) as usize)
+            })
+            .collect();
         for (i, m) in u.all("model").enumerate() {
-            let Some(vm) = defs.vegetation_models.get(&short(m)) else { continue };
+            let Some(vm) = defs.vegetation_models.get(&short(m)) else {
+                continue;
+            };
             if let Some(hi) = vm.get("hi_poly_model") {
-                let plant = Plant { hi: hi.to_string(), sprite: vm.get("sprite_model").map(str::to_string) };
-                out.weighted.extend(std::iter::repeat_n(plant.clone(), weights.get(i).copied().unwrap_or(1)));
+                let plant = Plant {
+                    hi: hi.to_string(),
+                    sprite: vm.get("sprite_model").map(str::to_string),
+                };
+                out.weighted.extend(std::iter::repeat_n(
+                    plant.clone(),
+                    weights.get(i).copied().unwrap_or(1),
+                ));
                 out.unique.push(plant);
             }
         }
         if let Some(path) = u.get("distribution_map_path") {
-            let nums: Vec<f64> = u.get("distribution_tex_gen").map(|t| t.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).filter_map(|n| n.parse().ok()).collect()).unwrap_or_default();
+            let nums: Vec<f64> = u
+                .get("distribution_tex_gen")
+                .map(|t| {
+                    t.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+                        .filter_map(|n| n.parse().ok())
+                        .collect()
+                })
+                .unwrap_or_default();
             let tex = match nums.as_slice() {
                 [a, b, ..] => [*a, *b],
                 [a] => [*a, *a],
                 [] => [1.0, 1.0],
             };
-            out.dmap = Some((path.trim().trim_matches('"').trim_start_matches('/').to_string(), tex));
+            out.dmap = Some((
+                path.trim()
+                    .trim_matches('"')
+                    .trim_start_matches('/')
+                    .to_string(),
+                tex,
+            ));
         }
     }
     cache.insert(name.to_string(), out.clone());
     out
 }
-
 
 /// One `vegetation[]` line of a vegetation-only curve model: `name : vegetmodel.<id> | a : b | c : d | e : f | g : h`
 /// (spacing along the curve, sideways offset, scale, rotation in degrees; the meaning is read from the spec's
@@ -552,7 +703,14 @@ fn parse_curve_plant(line: &str) -> Option<CurvePlant> {
     let (name, model) = it.next()?.split_once(':')?;
     let model = model.trim();
     let model = model.split_once('.').map_or(model, |x| x.1).to_string();
-    Some(CurvePlant { name: name.trim().to_string(), model, spacing: parse_range(it.next()?)?, lateral: parse_range(it.next()?)?, scale: parse_range(it.next()?)?, rot: parse_range(it.next()?)? })
+    Some(CurvePlant {
+        name: name.trim().to_string(),
+        model,
+        spacing: parse_range(it.next()?)?,
+        lateral: parse_range(it.next()?)?,
+        scale: parse_range(it.next()?)?,
+        rot: parse_range(it.next()?)?,
+    })
 }
 
 /// The `variation[]` entry a subcurve's centre token names (else the first): the plant names with weights.
@@ -571,7 +729,10 @@ fn curve_variation(unit: &wts_formats::sii::Unit, token: u64) -> Vec<(String, f6
             v
         })
         .collect();
-    let pick = all.iter().find(|v| wts_formats::token(&v[0].0) == token).or(all.first());
+    let pick = all
+        .iter()
+        .find(|v| wts_formats::token(&v[0].0) == token)
+        .or(all.first());
     pick.map(|v| v[1..].to_vec()).unwrap_or_default()
 }
 
@@ -582,21 +743,36 @@ fn curve_variation(unit: &wts_formats::sii::Unit, token: u64) -> Vec<(String, f6
 /// and one spare draw. Height is the curve's with the start/end offset blend plus `height_offsets[i]`, no terrain
 /// snap. Hi-poly unless item flag bit 20 is set; no distance rule, no skips. The lateral axis is the curve's +X, taken
 /// as right of travel (spec: inferred); the frame yaw is not added to the rotation (ours: uniform ranges only).
-fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Placement>, cap: usize) {
+fn curve_plants(
+    defs: &WorldDefs,
+    map: &Loaded,
+    area: &Region,
+    out: &mut Vec<Placement>,
+    cap: usize,
+) {
     wts_trace::zone!("world curve vegetation");
     const SPRITE_FLAG: u32 = 1 << 20;
     for item in &map.items {
         if out.len() >= cap {
             return;
         }
-        let ItemData::Curve(c) = &item.data else { continue };
-        let wts_formats::map::items::Curve::Multi(m) = &**c else { continue };
-        let (Some(a), Some(d)) = (map.node(m.node_uids[0]), map.node(m.node_uids[1])) else { continue };
+        let ItemData::Curve(c) = &item.data else {
+            continue;
+        };
+        let wts_formats::map::items::Curve::Multi(m) = &**c else {
+            continue;
+        };
+        let (Some(a), Some(d)) = (map.node(m.node_uids[0]), map.node(m.node_uids[1])) else {
+            continue;
+        };
         let path = curve_item_path(a, d, item.header.flags);
         let curve = Curve::from_rec(&path);
         let length = curve.length();
         let near = match area.circle() {
-            Some(c) => curve.pts.iter().any(|p| (p.x - c.center[0]).hypot(p.z - c.center[2]) <= c.radius + 20.0),
+            Some(c) => curve
+                .pts
+                .iter()
+                .any(|p| (p.x - c.center[0]).hypot(p.z - c.center[2]) <= c.radius + 20.0),
             None => area.holds(node_position(a)),
         };
         if length < 1.0 || !near {
@@ -604,11 +780,16 @@ fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Pla
         }
         let sprite = item.header.flags & SPRITE_FLAG != 0;
         for sub in &m.subcurves {
-            let Some(unit) = defs.curve_models.get(&sub.model.to_string()) else { continue };
+            let Some(unit) = defs.curve_models.get(&sub.model.to_string()) else {
+                continue;
+            };
             if unit.get("model_desc").is_some() {
                 continue;
             }
-            let lines: Vec<CurvePlant> = unit.all("vegetation").filter_map(parse_curve_plant).collect();
+            let lines: Vec<CurvePlant> = unit
+                .all("vegetation")
+                .filter_map(parse_curve_plant)
+                .collect();
             let options = curve_variation(unit, sub.center_part_variation.0);
             let total: f64 = options.iter().map(|o| o.1).sum();
             if options.is_empty() || total <= 0.0 {
@@ -630,8 +811,14 @@ fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Pla
                         break;
                     }
                 }
-                let Some(e) = lines.iter().find(|l| &l.name == pick) else { break };
-                let sp = if e.spacing.0 < e.spacing.1 { e.spacing.0 + mt.unit() * (e.spacing.1 - e.spacing.0) } else { e.spacing.0 };
+                let Some(e) = lines.iter().find(|l| &l.name == pick) else {
+                    break;
+                };
+                let sp = if e.spacing.0 < e.spacing.1 {
+                    e.spacing.0 + mt.unit() * (e.spacing.1 - e.spacing.0)
+                } else {
+                    e.spacing.0
+                };
                 let sp = sp * stretch;
                 if sp <= 0.0 {
                     break;
@@ -645,7 +832,16 @@ fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Pla
             let shrink = length / (length - remaining.min(0.0));
             // 9.3 and 9.4: the second stream.
             let mut mt = Mt19937::new(sub.random_seed);
-            let laterals: Vec<f64> = seq.iter().map(|(e, _)| if e.lateral.0 < e.lateral.1 { e.lateral.0 + mt.unit() * (e.lateral.1 - e.lateral.0) } else { 0.0 }).collect();
+            let laterals: Vec<f64> = seq
+                .iter()
+                .map(|(e, _)| {
+                    if e.lateral.0 < e.lateral.1 {
+                        e.lateral.0 + mt.unit() * (e.lateral.1 - e.lateral.0)
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
             let blend = |t: f64| -> (f64, f64) {
                 let k = t * t * (3.0 - 2.0 * t);
                 let so = sub.start_offset.map(f64::from);
@@ -664,7 +860,11 @@ fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Pla
                     turn = e.rot.0 + mt.unit() * (e.rot.1 - e.rot.0);
                 }
                 turn = (turn % 360.0 / 360.0 * 255.0).trunc() / 255.0 * 360.0;
-                let mut scale = if e.scale.0 < e.scale.1 { e.scale.0 + mt.unit() * (e.scale.1 - e.scale.0) } else { e.scale.0 };
+                let mut scale = if e.scale.0 < e.scale.1 {
+                    e.scale.0 + mt.unit() * (e.scale.1 - e.scale.0)
+                } else {
+                    e.scale.0
+                };
                 scale = (scale * f64::from(sub.scale) * 127.5).trunc().min(255.0) / 127.5;
                 let _spare = mt.unit();
                 let lat = laterals[i];
@@ -679,10 +879,22 @@ fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Pla
                 if area.circle().is_some_and(|c| !c.holds(pos.to_array())) {
                     continue;
                 }
-                let Some(vm) = defs.vegetation_models.get(&e.model) else { continue };
-                let hi = vm.get("hi_poly_model").or_else(|| vm.get("med_poly_model")).or_else(|| vm.get("sprite_model"));
+                let Some(vm) = defs.vegetation_models.get(&e.model) else {
+                    continue;
+                };
+                let hi = vm
+                    .get("hi_poly_model")
+                    .or_else(|| vm.get("med_poly_model"))
+                    .or_else(|| vm.get("sprite_model"));
                 let Some(hi) = hi else { continue };
-                out.push(Placement { model_pmd: hi.to_string(), sprite_pmd: vm.get("sprite_model").map(str::to_string), low: sprite, position: pos.to_array(), yaw: turn.to_radians() as f32, scale: scale as f32 });
+                out.push(Placement {
+                    model_pmd: hi.to_string(),
+                    sprite_pmd: vm.get("sprite_model").map(str::to_string),
+                    low: sprite,
+                    position: pos.to_array(),
+                    yaw: turn.to_radians() as f32,
+                    scale: scale as f32,
+                });
             }
         }
     }
@@ -690,7 +902,15 @@ fn curve_plants(defs: &WorldDefs, map: &Loaded, area: &Region, out: &mut Vec<Pla
 
 fn spheres_of(list: &[VegetationSphere], out: &mut Vec<([f64; 3], f64, u32)>) {
     for s in list {
-        out.push(([f64::from(s.center.x), f64::from(s.center.y), f64::from(s.center.z)], f64::from(s.radius), s.kind));
+        out.push((
+            [
+                f64::from(s.center.x),
+                f64::from(s.center.y),
+                f64::from(s.center.z),
+            ],
+            f64::from(s.radius),
+            s.kind,
+        ));
     }
 }
 /// Plants for every Road and Terrain item of `map` whose strips reach `area`.
@@ -705,14 +925,26 @@ pub fn scatter(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Area) -> Vec<Pla
 ///
 /// `reach(template path, variant, road offset)` is [`crate::build::template_reach`] of that
 /// template model, `None` when the model does not load.
-pub(crate) fn road_half(defs: &WorldDefs, r: &Road, reach: &mut dyn FnMut(&str, u64, f32) -> Option<(f32, f32)>) -> Option<[f64; 2]> {
+pub(crate) fn road_half(
+    defs: &WorldDefs,
+    r: &Road,
+    reach: &mut dyn FnMut(&str, u64, f32) -> Option<(f32, f32)>,
+) -> Option<[f64; 2]> {
     let look = defs.road_looks.get(&r.road_look.to_string())?;
-    let offset = look.get("road_offset").and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(0.0);
+    let offset = look
+        .get("road_offset")
+        .and_then(|o| o.trim().parse::<f32>().ok())
+        .unwrap_or(0.0);
     let mut half = [0.0f32; 2];
     // The left template is laid turned half round: its own side is the road's left.
-    for (key, variant, own_side) in [("template_right", r.right_template_variant.0, 0), ("template_left", r.left_template_variant.0, 1)] {
+    for (key, variant, own_side) in [
+        ("template_right", r.right_template_variant.0, 0),
+        ("template_left", r.left_template_variant.0, 1),
+    ] {
         let Some(path) = look.get(key) else { continue };
-        let Some((own, across)) = reach(path, variant, offset) else { continue };
+        let Some((own, across)) = reach(path, variant, offset) else {
+            continue;
+        };
         half[own_side] = half[own_side].max(own);
         half[1 - own_side] = half[1 - own_side].max(across);
     }
@@ -723,85 +955,190 @@ pub(crate) fn road_half(defs: &WorldDefs, r: &Road, reach: &mut dyn FnMut(&str, 
 /// templates' own surface edge (decal strips left out) plus the width of that side's road edge model
 /// (spec terrain-edges 1; the same numbers as the ground build in build.rs). Looks without template
 /// models keep [`road_half`].
-fn road_start(vfs: &Vfs, defs: &WorldDefs, r: &Road, length: f64, templates: &mut HashMap<String, Option<Model>>, edges: &mut Option<crate::sidewalk::GroundDefs>) -> Option<[f64; 2]> {
+fn road_start(
+    vfs: &Vfs,
+    defs: &WorldDefs,
+    r: &Road,
+    length: f64,
+    templates: &mut HashMap<String, Option<Model>>,
+    edges: &mut Option<crate::sidewalk::GroundDefs>,
+) -> Option<[f64; 2]> {
     let look = defs.road_looks.get(&r.road_look.to_string())?;
-    let offset = look.get("road_offset").and_then(|o| o.trim().parse::<f32>().ok()).unwrap_or(0.0);
+    let offset = look
+        .get("road_offset")
+        .and_then(|o| o.trim().parse::<f32>().ok())
+        .unwrap_or(0.0);
     for key in ["template_right", "template_left"] {
         if let Some(path) = look.get(key) {
-            templates.entry(path.to_string()).or_insert_with(|| Model::load(vfs, path).ok());
+            templates
+                .entry(path.to_string())
+                .or_insert_with(|| Model::load(vfs, path).ok());
         }
     }
-    let find = |key: &str| look.get(key).and_then(|p| templates.get(p)).and_then(Option::as_ref);
+    let find = |key: &str| {
+        look.get(key)
+            .and_then(|p| templates.get(p))
+            .and_then(Option::as_ref)
+    };
     let (right, left) = (find("template_right"), find("template_left"));
     let (mut half, mut solid) = ([0.0f32; 2], [0.0f32; 2]);
     let decal = |m: &str| crate::build::is_decal(vfs, m);
     if let Some(t) = right {
         let (own, across) = crate::build::template_reach(t, r.right_template_variant.0, offset);
         half = [half[0].max(own), half[1].max(across)];
-        let (own, across) = crate::build::template_solid_reach(t, r.right_template_look.0, r.right_template_variant.0, offset, &decal);
+        let (own, across) = crate::build::template_solid_reach(
+            t,
+            r.right_template_look.0,
+            r.right_template_variant.0,
+            offset,
+            &decal,
+        );
         solid = [solid[0].max(own), solid[1].max(across)];
     }
     if let Some(t) = left {
         let (own, across) = crate::build::template_reach(t, r.left_template_variant.0, offset);
         half = [half[0].max(across), half[1].max(own)];
-        let (own, across) = crate::build::template_solid_reach(t, r.left_template_look.0, r.left_template_variant.0, offset, &decal);
+        let (own, across) = crate::build::template_solid_reach(
+            t,
+            r.left_template_look.0,
+            r.left_template_variant.0,
+            offset,
+            &decal,
+        );
         solid = [solid[0].max(across), solid[1].max(own)];
     }
     if half[0].max(half[1]) <= 0.5 {
         return None;
     }
     let has = [right.is_some(), left.is_some()];
-    let tok = [if has[0] { r.right_edge_right } else { r.left_edge_left }, if has[1] { r.left_edge_right } else { r.right_edge_left }];
+    let tok = [
+        if has[0] {
+            r.right_edge_right
+        } else {
+            r.left_edge_left
+        },
+        if has[1] {
+            r.left_edge_right
+        } else {
+            r.right_edge_left
+        },
+    ];
     let ground = edges.get_or_insert_with(|| crate::sidewalk::GroundDefs::load(vfs));
     let long = usize::from(length >= 10.0);
-    let w = tok.map(|t| if t.0 == 0 { 0.0 } else { crate::build::edge_width_pair(vfs, &ground.edges, &t.to_string()).map_or(0.0, |p| p[long]) });
+    let w = tok.map(|t| {
+        if t.0 == 0 {
+            0.0
+        } else {
+            crate::build::edge_width_pair(vfs, &ground.edges, &t.to_string())
+                .map_or(0.0, |p| p[long])
+        }
+    });
     Some([0, 1].map(|i| f64::from((if solid[i] > 0.5 { solid[i] } else { half[i] }) + w[i])))
 }
 
 /// [`scatter`] for a region. A circle takes the plants that stand inside it;
 /// a sector takes every plant of the roads and terrain it owns (see
 /// [`Region`]), also those that stand past its edge.
-pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region, cap: usize) -> Vec<Placement> {
+pub(crate) fn scatter_in(
+    vfs: &Vfs,
+    defs: &WorldDefs,
+    map: &Loaded,
+    area: Region,
+    cap: usize,
+) -> Vec<Placement> {
     let mut templates: HashMap<String, Option<Model>> = HashMap::new();
     let mut edges: Option<crate::sidewalk::GroundDefs> = None;
     wts_trace::zone!("world vegetation");
     let mut cache = HashMap::new();
     let mut dmaps: HashMap<String, Option<DistMap>> = HashMap::new();
     let mut out = Vec::new();
-    let probe: Option<Vec<f64>> = std::env::var("WTS_PROBE_VEG").ok().and_then(|v| v.split(',').map(|n| n.trim().parse().ok()).collect()).filter(|v: &Vec<f64>| v.len() == 3);
+    let probe: Option<Vec<f64>> = std::env::var("WTS_PROBE_VEG")
+        .ok()
+        .and_then(|v| v.split(',').map(|n| n.trim().parse().ok()).collect())
+        .filter(|v: &Vec<f64>| v.len() == 3);
     for item in &map.items {
         if out.len() >= cap {
             break;
         }
         // (nodes, sides as (+1/-1, bands), seed, base offset)
-        let (n0, n1, seed, base, sides): (u64, u64, u32, [f64; 2], [(f64, f64, &[Vegetation; 3], &QuadInfo, String); 2]);
+        let (n0, n1, seed, base, sides): (
+            u64,
+            u64,
+            u32,
+            [f64; 2],
+            [(f64, f64, &[Vegetation; 3], &QuadInfo, String); 2],
+        );
         let data;
         match &item.data {
             ItemData::Road(r) => {
-                let Some(DataPayload::Road(d)) = map.data.get(&item.header.uid) else { continue };
+                let Some(DataPayload::Road(d)) = map.data.get(&item.header.uid) else {
+                    continue;
+                };
                 data = d;
-                let grows = |s: &[Vegetation; 3]| s.iter().any(|v| v.name.0 != 0 && v.density.to_f64() > 0.0);
+                let grows = |s: &[Vegetation; 3]| {
+                    s.iter().any(|v| v.name.0 != 0 && v.density.to_f64() > 0.0)
+                };
                 if !grows(&data.right.vegetation) && !grows(&data.left.vegetation) {
                     continue;
                 }
-                (n0, n1, seed, base) = (r.node0_uid, r.node1_uid, d.random_seed, [ROAD_HALF_WIDTH; 2]);
+                (n0, n1, seed, base) = (
+                    r.node0_uid,
+                    r.node1_uid,
+                    d.random_seed,
+                    [ROAD_HALF_WIDTH; 2],
+                );
                 sides = [
-                    (1.0, data.right.terrain_size.to_f64(), &data.right.vegetation, &data.right.terrain, r.right_profile.to_string()),
-                    (-1.0, data.left.terrain_size.to_f64(), &data.left.vegetation, &data.left.terrain, r.left_profile.to_string()),
+                    (
+                        1.0,
+                        data.right.terrain_size.to_f64(),
+                        &data.right.vegetation,
+                        &data.right.terrain,
+                        r.right_profile.to_string(),
+                    ),
+                    (
+                        -1.0,
+                        data.left.terrain_size.to_f64(),
+                        &data.left.vegetation,
+                        &data.left.terrain,
+                        r.left_profile.to_string(),
+                    ),
                 ];
             }
             ItemData::Terrain(t) => {
                 (n0, n1, seed, base) = (t.node0_uid, t.node1_uid, t.random_seed, [0.0; 2]);
                 sides = [
-                    (1.0, t.right.terrain_size.to_f64(), &t.right.vegetation, &t.right_terrain, t.right.profile.to_string()),
-                    (-1.0, t.left.terrain_size.to_f64(), &t.left.vegetation, &t.left_terrain, t.left.profile.to_string()),
+                    (
+                        1.0,
+                        t.right.terrain_size.to_f64(),
+                        &t.right.vegetation,
+                        &t.right_terrain,
+                        t.right.profile.to_string(),
+                    ),
+                    (
+                        -1.0,
+                        t.left.terrain_size.to_f64(),
+                        &t.left.vegetation,
+                        &t.left_terrain,
+                        t.left.profile.to_string(),
+                    ),
                 ];
             }
             _ => continue,
         }
-        let (Some(a), Some(b)) = (map.node(n0), map.node(n1)) else { continue };
+        let (Some(a), Some(b)) = (map.node(n0), map.node(n1)) else {
+            continue;
+        };
         let base = match &item.data {
-            ItemData::Road(r) => road_start(vfs, defs, r, f64::from(r.length).max(DVec3::from(node_position(a)).distance(DVec3::from(node_position(b)))), &mut templates, &mut edges).unwrap_or(base),
+            ItemData::Road(r) => road_start(
+                vfs,
+                defs,
+                r,
+                f64::from(r.length)
+                    .max(DVec3::from(node_position(a)).distance(DVec3::from(node_position(b)))),
+                &mut templates,
+                &mut edges,
+            )
+            .unwrap_or(base),
             _ => base,
         };
         let reach = sides
@@ -813,13 +1150,19 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
         // position, never its box (18.4.3): node 0 (for roads node 0 against the node midpoint is still open; node 0 until a still settles it).
         let mut spheres = Vec::new();
         match (&item.data, map.data.get(&item.header.uid)) {
-            (ItemData::Road(_), Some(DataPayload::Road(d))) => spheres_of(&d.vegetation_spheres, &mut spheres),
+            (ItemData::Road(_), Some(DataPayload::Road(d))) => {
+                spheres_of(&d.vegetation_spheres, &mut spheres)
+            }
             (ItemData::Terrain(t), _) => spheres_of(&t.vegetation_spheres, &mut spheres),
             _ => {}
         }
         let o = node_position(a);
         for s in &mut spheres {
-            s.0 = [s.0[0] + f64::from(o[0]), s.0[1] + f64::from(o[1]), s.0[2] + f64::from(o[2])];
+            s.0 = [
+                s.0[0] + f64::from(o[0]),
+                s.0[1] + f64::from(o[1]),
+                s.0[2] + f64::from(o[2]),
+            ];
         }
         let curve = Curve::from_nodes(a, b);
         let near = match area.circle() {
@@ -833,11 +1176,37 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
             continue;
         }
         if let Some(at) = probe.as_ref() {
-            let dist = curve.pts.iter().map(|p| (p.x - at[0]).hypot(p.z - at[1])).fold(f64::MAX, f64::min);
+            let dist = curve
+                .pts
+                .iter()
+                .map(|p| (p.x - at[0]).hypot(p.z - at[1]))
+                .fold(f64::MAX, f64::min);
             if dist <= at[2] + 40.0 {
                 for (side, width, bands, ..) in &sides {
-                    let b: Vec<String> = bands.iter().map(|v| format!("{} d{} {}-{}", v.name, v.density.to_f64(), v.start.to_f64(), v.end.to_f64())).collect();
-                    eprintln!("veg item: {} {:x} side {side} width {width:.1} base {:.1}/{:.1} near {dist:.0} m | {}", if matches!(item.data, ItemData::Road(_)) { "road" } else { "terrain" }, item.header.uid, base[0], base[1], b.join(" ; "));
+                    let b: Vec<String> = bands
+                        .iter()
+                        .map(|v| {
+                            format!(
+                                "{} d{} {}-{}",
+                                v.name,
+                                v.density.to_f64(),
+                                v.start.to_f64(),
+                                v.end.to_f64()
+                            )
+                        })
+                        .collect();
+                    eprintln!(
+                        "veg item: {} {:x} side {side} width {width:.1} base {:.1}/{:.1} near {dist:.0} m | {}",
+                        if matches!(item.data, ItemData::Road(_)) {
+                            "road"
+                        } else {
+                            "terrain"
+                        },
+                        item.header.uid,
+                        base[0],
+                        base[1],
+                        b.join(" ; ")
+                    );
                 }
             }
         }
@@ -845,22 +1214,49 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
             let is_road = matches!(item.data, ItemData::Road(_));
             let noise = match &item.data {
                 ItemData::Road(_) => crate::terrain::SideNoise::road(item.header.flags, si == 1),
-                ItemData::Terrain(_) => crate::terrain::SideNoise::terrain(item.header.flags, si == 1),
+                ItemData::Terrain(_) => {
+                    crate::terrain::SideNoise::terrain(item.header.flags, si == 1)
+                }
                 _ => crate::terrain::SideNoise::default(),
             };
             let base = base[si];
             let ground = crate::build::terrain_profile(defs, profile);
             let cols: Vec<f32> = match &ground {
-                Some(p) => p.vertices(*width as f32).into_iter().skip(1).map(|(d, _)| d).collect(),
+                Some(p) => p
+                    .vertices(*width as f32)
+                    .into_iter()
+                    .skip(1)
+                    .map(|(d, _)| d)
+                    .collect(),
                 None => vec![*width as f32],
             };
             // The item's profile coefficient, and for a terrain item the cross-section it starts from.
             let (coef, previous) = match &item.data {
-                ItemData::Road(r) => (if si == 0 { r.right_profile_coef } else { r.left_profile_coef }, None),
+                ItemData::Road(r) => (
+                    if si == 0 {
+                        r.right_profile_coef
+                    } else {
+                        r.left_profile_coef
+                    },
+                    None,
+                ),
                 ItemData::Terrain(t) => {
                     let ts = if si == 0 { &t.right } else { &t.left };
-                    let differs = ts.previous_profile.0 != 0 && (ts.previous_profile.0 != ts.profile.0 || ts.previous_profile_coef != ts.profile_coef);
-                    (ts.profile_coef, differs.then(|| (crate::build::terrain_profile(defs, &ts.previous_profile.to_string()), ts.previous_profile_coef)))
+                    let differs = ts.previous_profile.0 != 0
+                        && (ts.previous_profile.0 != ts.profile.0
+                            || ts.previous_profile_coef != ts.profile_coef);
+                    (
+                        ts.profile_coef,
+                        differs.then(|| {
+                            (
+                                crate::build::terrain_profile(
+                                    defs,
+                                    &ts.previous_profile.to_string(),
+                                ),
+                                ts.previous_profile_coef,
+                            )
+                        }),
+                    )
                 }
                 _ => (0.0, None),
             };
@@ -869,14 +1265,55 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
                     continue;
                 }
                 let set = resolve(defs, &mut cache, &veg.name.to_string());
-                let dmap = set.dmap.as_ref().and_then(|(path, tex)| dmaps.entry(format!("{path}|{tex:?}")).or_insert_with(|| vfs.read(path).ok().and_then(|b| DistMap::parse(&b, *tex))).as_ref());
-                let item_flags = if matches!(item.data, ItemData::Terrain(_)) { item.header.flags } else { 0 };
+                let dmap = set.dmap.as_ref().and_then(|(path, tex)| {
+                    dmaps
+                        .entry(format!("{path}|{tex:?}"))
+                        .or_insert_with(|| {
+                            vfs.read(path).ok().and_then(|b| DistMap::parse(&b, *tex))
+                        })
+                        .as_ref()
+                });
+                let item_flags = if matches!(item.data, ItemData::Terrain(_)) {
+                    item.header.flags
+                } else {
+                    0
+                };
                 let stream = stream_seed(side_index(*side), bi as u32, seed);
                 let first = out.len();
-                place_band(&curve, &Band { veg, models: &set.weighted, unique: &set.unique, dmap, item_flags, side: *side, base, width: *width, seed: stream, quads, cols: &cols, nodes: (a, b), inclusion: inclusion_mode(item.data.type_id(), item.header.flags), noise, section: crate::build::Section { profile: ground.as_ref(), coef, from: previous.as_ref().map(|(p, c)| (p.as_ref(), *c)) } }, &spheres, &area, &mut out, cap);
+                place_band(
+                    &curve,
+                    &Band {
+                        veg,
+                        models: &set.weighted,
+                        unique: &set.unique,
+                        dmap,
+                        item_flags,
+                        side: *side,
+                        base,
+                        width: *width,
+                        seed: stream,
+                        quads,
+                        cols: &cols,
+                        nodes: (a, b),
+                        inclusion: inclusion_mode(item.data.type_id(), item.header.flags),
+                        noise,
+                        section: crate::build::Section {
+                            profile: ground.as_ref(),
+                            coef,
+                            from: previous.as_ref().map(|(p, c)| (p.as_ref(), *c)),
+                        },
+                    },
+                    &spheres,
+                    &area,
+                    &mut out,
+                    cap,
+                );
                 // `WTS_PROBE_VEG=x,z,radius` prints every band plant near a point with the band it came from.
                 if let Some(at) = probe.as_ref() {
-                    for p in out[first..].iter().filter(|p| (p.position[0] - at[0]).hypot(p.position[2] - at[1]) <= at[2]) {
+                    for p in out[first..]
+                        .iter()
+                        .filter(|p| (p.position[0] - at[0]).hypot(p.position[2] - at[1]) <= at[2])
+                    {
                         let name = p.model_pmd.rsplit('/').next().unwrap_or("");
                         eprintln!(
                             "veg probe: {name} at {:.1} {:.1} height {:.1} scale {:.2} | set {} density {} from {} to {} side {side} width {width} | item {:x} {} flags {:x}",
@@ -889,7 +1326,11 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
                             veg.start.to_f64(),
                             veg.end.to_f64(),
                             item.header.uid,
-                            if is_road { format!("road edge {base:.1}") } else { "terrain".to_string() },
+                            if is_road {
+                                format!("road edge {base:.1}")
+                            } else {
+                                "terrain".to_string()
+                            },
                             item.header.flags
                         );
                     }
@@ -901,7 +1342,6 @@ pub(crate) fn scatter_in(vfs: &Vfs, defs: &WorldDefs, map: &Loaded, area: Region
     out
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -911,7 +1351,11 @@ mod tests {
     fn node(x: f64, z: f64) -> Node {
         let c = |v: f64| wts_formats::map::primitives::Coord::from_f64(v).unwrap();
         // Identity rotation faces -Z.
-        Node { position: [c(x), c(0.0), c(z)], rotation: [1.0, 0.0, 0.0, 0.0], ..Default::default() }
+        Node {
+            position: [c(x), c(0.0), c(z)],
+            rotation: [1.0, 0.0, 0.0, 0.0],
+            ..Default::default()
+        }
     }
 
     fn veg(density: f64, start: f64, end: f64, scale_type: u8) -> Vegetation {
@@ -925,34 +1369,114 @@ mod tests {
     }
 
     fn big() -> Region {
-        Area { center: [0.0, 0.0, -500.0], radius: 10_000.0 }.into()
+        Area {
+            center: [0.0, 0.0, -500.0],
+            radius: 10_000.0,
+        }
+        .into()
     }
 
     /// A 100 m item with a side grid of `qx` columns of 10 m by 25 rows; `words` per cell.
-    fn run(v: &Vegetation, words: Vec<u32>, qx: u16, spheres: &[([f64; 3], f64, u32)], seed: u32) -> Vec<Placement> {
+    fn run(
+        v: &Vegetation,
+        words: Vec<u32>,
+        qx: u16,
+        spheres: &[([f64; 3], f64, u32)],
+        seed: u32,
+    ) -> Vec<Placement> {
         run_full(v, words, qx, spheres, seed, 0, None)
     }
 
-    fn run_full(v: &Vegetation, words: Vec<u32>, qx: u16, spheres: &[([f64; 3], f64, u32)], seed: u32, item_flags: u32, dmap: Option<&DistMap>) -> Vec<Placement> {
-        run_noise(v, words, qx, spheres, seed, item_flags, dmap, crate::terrain::SideNoise::default())
+    fn run_full(
+        v: &Vegetation,
+        words: Vec<u32>,
+        qx: u16,
+        spheres: &[([f64; 3], f64, u32)],
+        seed: u32,
+        item_flags: u32,
+        dmap: Option<&DistMap>,
+    ) -> Vec<Placement> {
+        run_noise(
+            v,
+            words,
+            qx,
+            spheres,
+            seed,
+            item_flags,
+            dmap,
+            crate::terrain::SideNoise::default(),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run_noise(v: &Vegetation, words: Vec<u32>, qx: u16, spheres: &[([f64; 3], f64, u32)], seed: u32, item_flags: u32, dmap: Option<&DistMap>, noise: crate::terrain::SideNoise) -> Vec<Placement> {
+    fn run_noise(
+        v: &Vegetation,
+        words: Vec<u32>,
+        qx: u16,
+        spheres: &[([f64; 3], f64, u32)],
+        seed: u32,
+        item_flags: u32,
+        dmap: Option<&DistMap>,
+        noise: crate::terrain::SideNoise,
+    ) -> Vec<Placement> {
         let curve = Curve::from_nodes(&node(0.0, 0.0), &node(0.0, -100.0));
-        let models = vec![Plant { hi: "/a.pmd".into(), sprite: Some("/a_sprite.pmd".into()) }, Plant { hi: "/b.pmd".into(), sprite: None }];
-        let quads = QuadInfo { size_x: qx, size_y: 25, quads: words, ..Default::default() };
+        let models = vec![
+            Plant {
+                hi: "/a.pmd".into(),
+                sprite: Some("/a_sprite.pmd".into()),
+            },
+            Plant {
+                hi: "/b.pmd".into(),
+                sprite: None,
+            },
+        ];
+        let quads = QuadInfo {
+            size_x: qx,
+            size_y: 25,
+            quads: words,
+            ..Default::default()
+        };
         let cols: Vec<f32> = (1..=qx).map(|c| f32::from(c) * 10.0).collect();
         let mut out = Vec::new();
         let (a, b) = (node(0.0, 0.0), node(0.0, -100.0));
-        place_band(&curve, &Band { veg: v, models: &models, unique: &models, dmap, item_flags, side: 1.0, base: 0.0, width: f64::from(qx) * 10.0, seed, quads: &quads, cols: &cols, nodes: (&a, &b), inclusion: false, noise, section: crate::build::Section { profile: None, coef: 0.0, from: None } }, spheres, &big(), &mut out, 100_000);
+        place_band(
+            &curve,
+            &Band {
+                veg: v,
+                models: &models,
+                unique: &models,
+                dmap,
+                item_flags,
+                side: 1.0,
+                base: 0.0,
+                width: f64::from(qx) * 10.0,
+                seed,
+                quads: &quads,
+                cols: &cols,
+                nodes: (&a, &b),
+                inclusion: false,
+                noise,
+                section: crate::build::Section {
+                    profile: None,
+                    coef: 0.0,
+                    from: None,
+                },
+            },
+            spheres,
+            &big(),
+            &mut out,
+            100_000,
+        );
         out
     }
 
     /// A node at (x, 0, z) turned `deg` about Y (0 faces -Z, 90 faces -X).
     fn turned(x: f64, z: f64, deg: f32) -> Node {
         let h = deg.to_radians() * 0.5;
-        Node { rotation: [h.cos(), 0.0, h.sin(), 0.0], ..node(x, z) }
+        Node {
+            rotation: [h.cos(), 0.0, h.sin(), 0.0],
+            ..node(x, z)
+        }
     }
 
     /// Spec map-item-visibility 3 (item flag bit 21, "use linear path"): a vegetation curve with the bit runs
@@ -960,12 +1484,20 @@ mod tests {
     #[test]
     fn a_linear_path_curve_lays_its_plants_on_the_chord() {
         let (a, d) = (turned(0.0, 0.0, 90.0), node(0.0, -100.0));
-        let line = curve_plant_sample(&curve_item_path(&a, &d, CURVE_STRAIGHT), 0.5, 0.0, (0.0, 0.0));
+        let line = curve_plant_sample(
+            &curve_item_path(&a, &d, CURVE_STRAIGHT),
+            0.5,
+            0.0,
+            (0.0, 0.0),
+        );
         assert!(line.distance(DVec3::new(0.0, 0.0, -50.0)) < 1e-6, "{line}");
         let spline = curve_plant_sample(&curve_item_path(&a, &d, 0), 0.5, 0.0, (0.0, 0.0));
         assert!(spline.distance(line) > 1.0, "{spline}");
         // The polyline the rest of the pass reads (reach test, length) is the same path.
-        assert!((Curve::from_rec(&curve_item_path(&a, &d, CURVE_STRAIGHT)).length() - 100.0).abs() < 1e-6);
+        assert!(
+            (Curve::from_rec(&curve_item_path(&a, &d, CURVE_STRAIGHT)).length() - 100.0).abs()
+                < 1e-6
+        );
     }
 
     /// Spec yard-rows-14-17 9.2 step 5: a plant slot is sampled at the spline parameter `t = c / L`, not at arc
@@ -978,7 +1510,10 @@ mod tests {
         let t = 0.25;
         let got = curve_plant_sample(&path, t, 0.0, (0.0, 0.0));
         assert!(got.distance(path.at(t).0) < 1e-9);
-        assert!(got.distance(poly.at(t * poly.length()).0) > 0.5, "the arc-length point is not the rule");
+        assert!(
+            got.distance(poly.at(t * poly.length()).0) > 0.5,
+            "the arc-length point is not the rule"
+        );
         // Lateral goes right of travel, the start/end offset's x the other way, its y up.
         let (_, tan) = path.at(t);
         let right = DVec3::new(-tan.z, 0.0, tan.x).normalize();
@@ -993,14 +1528,29 @@ mod tests {
         let v = veg(20.0, 0.0, 100.0, 5);
         let flat = run(&v, vec![0; 25], 3, &[], 1);
         assert!(flat.iter().all(|p| p.position[1] == 0.0));
-        let noise = crate::terrain::SideNoise { factor: 1.5, join_rows: 0, quiet: false };
+        let noise = crate::terrain::SideNoise {
+            factor: 1.5,
+            join_rows: 0,
+            quiet: false,
+        };
         let bumpy = run_noise(&v, vec![0; 75], 3, &[], 1, 0, None, noise);
         assert!(bumpy.iter().any(|p| p.position[1].abs() > 0.05));
-        assert!(bumpy.iter().all(|p| p.position[1].abs() <= 1.5 * 0.76 + 1e-6));
+        assert!(
+            bumpy
+                .iter()
+                .all(|p| p.position[1].abs() <= 1.5 * 0.76 + 1e-6)
+        );
         // Row 0 and the last row, and columns 0 and 1, stay flat: a plant in the first row's cells is bounded by the
         // noisy vertices of row 1 only.
-        let quiet = crate::terrain::SideNoise { factor: 0.0, ..noise };
-        assert!(run_noise(&v, vec![0; 75], 3, &[], 1, 0, None, quiet).iter().all(|p| p.position[1] == 0.0));
+        let quiet = crate::terrain::SideNoise {
+            factor: 0.0,
+            ..noise
+        };
+        assert!(
+            run_noise(&v, vec![0; 75], 3, &[], 1, 0, None, quiet)
+                .iter()
+                .all(|p| p.position[1] == 0.0)
+        );
     }
 
     #[test]
@@ -1028,7 +1578,11 @@ mod tests {
         }
         let a = run(&veg(20.0, 0.0, 100.0, 5), words, 1, &[], 1);
         // The remaining five rows are the last 20 m of the item, z in -100..-80.
-        assert!(!a.is_empty() && a.iter().all(|p| p.position[2] <= -80.0 + 1e-6), "{:?}", a.first());
+        assert!(
+            !a.is_empty() && a.iter().all(|p| p.position[2] <= -80.0 + 1e-6),
+            "{:?}",
+            a.first()
+        );
         // Bits 30:29 = 11 is processed.
         let b = run(&veg(20.0, 0.0, 100.0, 5), vec![0x6000_0000; 25], 1, &[], 1);
         assert!(b.len() > 1000);
@@ -1040,7 +1594,11 @@ mod tests {
         assert!(!a.is_empty());
         for p in &a {
             // The clip interpolates in squared distance (spec 7.3), so over a 10 m column it lands inside the true radius: no plant stands past `end`.
-            assert!(p.position[0] >= 0.0 && p.position[0] <= 7.0, "{:?}", p.position);
+            assert!(
+                p.position[0] >= 0.0 && p.position[0] <= 7.0,
+                "{:?}",
+                p.position
+            );
         }
     }
 
@@ -1048,8 +1606,22 @@ mod tests {
     fn a_kind_1_sphere_removes_and_other_kinds_keep() {
         let c = [5.0, 0.0, -50.0];
         let all = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[], 1).len();
-        let gone = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 1)], 1).len();
-        let kept = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 2)], 1).len();
+        let gone = run(
+            &veg(20.0, 0.0, 100.0, 5),
+            vec![0; 25],
+            1,
+            &[(c, 1000.0, 1)],
+            1,
+        )
+        .len();
+        let kept = run(
+            &veg(20.0, 0.0, 100.0, 5),
+            vec![0; 25],
+            1,
+            &[(c, 1000.0, 2)],
+            1,
+        )
+        .len();
         assert_eq!((gone, kept), (0, all));
     }
 
@@ -1057,37 +1629,94 @@ mod tests {
     fn inclusion_mode_keeps_only_points_inside_a_sphere() {
         // Only a curve item (0x27) with flag bit 8 turns it on.
         assert!(inclusion_mode(0x27, 0x100) && inclusion_mode(0x27, 0x101));
-        assert!(!inclusion_mode(0x27, 0x80) && !inclusion_mode(0x03, 0x100) && !inclusion_mode(0x04, 0x100) && !inclusion_mode(0x01, 0x100));
+        assert!(
+            !inclusion_mode(0x27, 0x80)
+                && !inclusion_mode(0x03, 0x100)
+                && !inclusion_mode(0x04, 0x100)
+                && !inclusion_mode(0x01, 0x100)
+        );
         let s = [([0.0, 0.0, 0.0], 2.0, 1), ([10.0, 0.0, 0.0], 2.0, 2)];
-        let (inside1, inside2, edge, out) = (DVec3::ZERO, DVec3::new(10.0, 0.0, 0.0), DVec3::new(2.0, 0.0, 0.0), DVec3::new(5.0, 0.0, 0.0));
+        let (inside1, inside2, edge, out) = (
+            DVec3::ZERO,
+            DVec3::new(10.0, 0.0, 0.0),
+            DVec3::new(2.0, 0.0, 0.0),
+            DVec3::new(5.0, 0.0, 0.0),
+        );
         // Normal mode: kind 1 removes, the edge counts as inside, outside keeps.
-        assert_eq!((sphere_test(&s, inside1, false), sphere_test(&s, edge, false)), (None, None));
-        assert_eq!((sphere_test(&s, inside2, false), sphere_test(&s, out, false)), (Some(Some(2)), Some(None)));
+        assert_eq!(
+            (
+                sphere_test(&s, inside1, false),
+                sphere_test(&s, edge, false)
+            ),
+            (None, None)
+        );
+        assert_eq!(
+            (sphere_test(&s, inside2, false), sphere_test(&s, out, false)),
+            (Some(Some(2)), Some(None))
+        );
         // Inclusion mode: inside any sphere (kind 1 too) keeps, outside all removes.
-        assert_eq!((sphere_test(&s, inside1, true), sphere_test(&s, inside2, true), sphere_test(&s, out, true)), (Some(Some(1)), Some(Some(2)), None));
+        assert_eq!(
+            (
+                sphere_test(&s, inside1, true),
+                sphere_test(&s, inside2, true),
+                sphere_test(&s, out, true)
+            ),
+            (Some(Some(1)), Some(Some(2)), None)
+        );
     }
 
     #[test]
     fn kind_2_forces_the_sprite_and_kind_3_the_hi_poly_model() {
         let c = [5.0, 0.0, -50.0];
-        let low = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 2)], 1);
+        let low = run(
+            &veg(20.0, 0.0, 100.0, 5),
+            vec![0; 25],
+            1,
+            &[(c, 1000.0, 2)],
+            1,
+        );
         assert!(low.iter().all(|p| p.low));
         assert!(low.iter().any(|p| p.drawn_pmd() == "/a_sprite.pmd"));
         // A plant whose model has no sprite keeps its hi-poly model.
-        assert!(low.iter().filter(|p| p.model_pmd == "/b.pmd").all(|p| p.drawn_pmd() == "/b.pmd"));
-        let hi = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 3)], 1);
+        assert!(
+            low.iter()
+                .filter(|p| p.model_pmd == "/b.pmd")
+                .all(|p| p.drawn_pmd() == "/b.pmd")
+        );
+        let hi = run(
+            &veg(20.0, 0.0, 100.0, 5),
+            vec![0; 25],
+            1,
+            &[(c, 1000.0, 3)],
+            1,
+        );
         assert!(hi.iter().all(|p| !p.low && p.drawn_pmd() == p.model_pmd));
         // The first sphere in list order decides.
         // (A small kind-1 sphere: one that held a whole cell would drop the cell before any point is tested.)
-        let first = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 3), (c, 3.0, 1)], 1);
+        let first = run(
+            &veg(20.0, 0.0, 100.0, 5),
+            vec![0; 25],
+            1,
+            &[(c, 1000.0, 3), (c, 3.0, 1)],
+            1,
+        );
         assert_eq!(first.len(), hi.len());
         // A kind-1 sphere that holds every corner of a cell drops the cell whole, even behind an earlier kind-3 sphere (spec 7.3).
-        let whole = run(&veg(20.0, 0.0, 100.0, 5), vec![0; 25], 1, &[(c, 1000.0, 3), (c, 1000.0, 1)], 1);
+        let whole = run(
+            &veg(20.0, 0.0, 100.0, 5),
+            vec![0; 25],
+            1,
+            &[(c, 1000.0, 3), (c, 1000.0, 1)],
+            1,
+        );
         assert!(whole.is_empty());
     }
 
     fn hi_veg(dist: u8) -> Vegetation {
-        Vegetation { high_poly_distance: wts_formats::map::primitives::Fixed(dist), ..veg(20.0, 0.0, 100.0, 5) }
+        Vegetation {
+            high_poly_distance: wts_formats::map::primitives::Fixed(dist),
+            ..veg(20.0, 0.0, 100.0, 5)
+        }
     }
 
     /// Reference of row r: the midpoint of its column-0 edge vertices (x = 0 curve, z from -4r to -4(r+1) here).
@@ -1116,13 +1745,21 @@ mod tests {
         let v = hi_veg(250);
         assert!(run(&v, vec![0; 25], 1, &[], 1).iter().all(|p| !p.low));
         // Item bit 13: everything is low.
-        assert!(run_full(&v, vec![0; 25], 1, &[], 1, ITEM_NO_DISTANCE, None).iter().all(|p| p.low));
+        assert!(
+            run_full(&v, vec![0; 25], 1, &[], 1, ITEM_NO_DISTANCE, None)
+                .iter()
+                .all(|p| p.low)
+        );
         // Cell word 0x40000000: low in that cell only (row 0 here).
         let mut w = vec![0u32; 25];
         w[0] = NO_DISTANCE;
         let a = run(&v, w.clone(), 1, &[], 1);
         assert!(a.iter().any(|p| p.low) && a.iter().any(|p| !p.low));
-        assert!(a.iter().filter(|p| p.low).all(|p| p.position[2] > -4.0 && p.position[2] <= 0.0));
+        assert!(
+            a.iter()
+                .filter(|p| p.low)
+                .all(|p| p.position[2] > -4.0 && p.position[2] <= 0.0)
+        );
         // Cell word 0x60000000 forces the rule on over the item bit.
         w[0] = FORCE_DISTANCE;
         let b = run_full(&v, w, 1, &[], 1, ITEM_NO_DISTANCE, None);
@@ -1147,14 +1784,23 @@ mod tests {
         let free = run(&hi_veg(100), vec![0; 25], 1, &[], 1);
         assert!(!a.is_empty() && a.len() < free.len());
         // Item x runs 0 to 10 m: texels 5..64 are empty, so only x < 5 m keeps plants; byte 40 maps to model 1.
-        assert!(a.iter().all(|p| p.position[0] >= 0.0 && p.position[0] < 5.0 && p.model_pmd == "/b.pmd"));
+        assert!(
+            a.iter()
+                .all(|p| p.position[0] >= 0.0 && p.position[0] < 5.0 && p.model_pmd == "/b.pmd")
+        );
     }
 
     #[test]
     fn a_curve_vegetation_line_parses() {
         let p = parse_curve_plant("tree_3 : vegetmodel.boxelder.tree.dense03 | 4.5 : 8.5 | -3.0 : 3.0 | 0.7 : 1.1 | 0.0 : 360.0").unwrap();
-        assert_eq!((p.name.as_str(), p.model.as_str()), ("tree_3", "boxelder.tree.dense03"));
-        assert_eq!((p.spacing, p.lateral, p.scale, p.rot), ((4.5, 8.5), (-3.0, 3.0), (0.7, 1.1), (0.0, 360.0)));
+        assert_eq!(
+            (p.name.as_str(), p.model.as_str()),
+            ("tree_3", "boxelder.tree.dense03")
+        );
+        assert_eq!(
+            (p.spacing, p.lateral, p.scale, p.rot),
+            ((4.5, 8.5), (-3.0, 3.0), (0.7, 1.1), (0.0, 360.0))
+        );
         assert!(parse_curve_plant("tree_3 : vegetmodel.x | 1 : 2").is_none());
     }
 
@@ -1163,7 +1809,11 @@ mod tests {
         for (t, lo, hi) in [(4u8, 0.35, 0.5), (7, 0.6, 0.6), (8, 1.8, 2.0)] {
             let a = run(&veg(20.0, 0.0, 100.0, t), vec![0; 25], 1, &[], 3);
             assert!(!a.is_empty());
-            assert!(a.iter().all(|p| p.scale >= lo - 0.01 && p.scale <= hi + 0.01), "type {t}");
+            assert!(
+                a.iter()
+                    .all(|p| p.scale >= lo - 0.01 && p.scale <= hi + 0.01),
+                "type {t}"
+            );
         }
     }
 }

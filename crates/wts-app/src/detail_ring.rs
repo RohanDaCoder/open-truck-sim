@@ -112,19 +112,35 @@ impl Flight {
         }
         let home = cam.sector();
         let near = |id: &SectorId| (id.x - home.x).abs() <= 1 && (id.z - home.z).abs() <= 1;
-        let loaded = (-1..=1).flat_map(|dz| (-1..=1).map(move |dx| SectorId::new(home.x + dx, home.z + dz))).filter(|id| near(id) && self.loader.package(*id).is_some()).count();
-        if self.ring.built.is_some_and(|(at, n)| n == loaded && (at.x - cam.0.x).hypot(at.z - cam.0.z) < STEP) {
+        let loaded = (-1..=1)
+            .flat_map(|dz| (-1..=1).map(move |dx| SectorId::new(home.x + dx, home.z + dz)))
+            .filter(|id| near(id) && self.loader.package(*id).is_some())
+            .count();
+        if self
+            .ring
+            .built
+            .is_some_and(|(at, n)| n == loaded && (at.x - cam.0.x).hypot(at.z - cam.0.z) < STEP)
+        {
             return Ok(());
         }
         self.ring.built = Some((cam.0, loaded));
-        let pkgs: Vec<Arc<SectorPackage>> =
-            (-1..=1).flat_map(|dz| (-1..=1).map(move |dx| SectorId::new(home.x + dx, home.z + dz))).filter_map(|id| self.loader.package(id).cloned()).filter(|p| !p.detail.plants.is_empty()).collect();
+        let pkgs: Vec<Arc<SectorPackage>> = (-1..=1)
+            .flat_map(|dz| (-1..=1).map(move |dx| SectorId::new(home.x + dx, home.z + dz)))
+            .filter_map(|id| self.loader.package(id).cloned())
+            .filter(|p| !p.detail.plants.is_empty())
+            .collect();
         if pkgs.is_empty() && self.ring.chunk.is_none() {
             return Ok(());
         }
         self.ring.busy = true;
         self.ring.serial += 1;
-        let (assets, done, serial, centre, probe) = (self.assets.clone(), self.ring.done.clone(), self.ring.serial, cam.0, self.ring.probe);
+        let (assets, done, serial, centre, probe) = (
+            self.assets.clone(),
+            self.ring.done.clone(),
+            self.ring.serial,
+            cam.0,
+            self.ring.probe,
+        );
         self.jobs.spawn_at(Priority::Streaming, "detail ring", move || {
             let t = Instant::now();
             let sets: Vec<(DVec3, &wts_world::detail::DetailSet)> = pkgs.iter().map(|p| (DVec3::from(p.origin), &p.detail)).collect();

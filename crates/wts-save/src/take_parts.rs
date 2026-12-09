@@ -21,10 +21,22 @@ pub fn unit_tree(units: &[TextUnit], root: &str) -> Option<Vec<TextUnit>> {
 /// source company's country with an empty plate type, and zero wear for each wheel accessory
 /// (stock p2: three axle accessories, three `wheels_wear` entries). A variant that pulls a second
 /// trailer (`slave_trailer` set) is refused: chains are not built yet.
-pub fn job_trailer(mut variant: Vec<TextUnit>, cargo_mass: f32, plate: &str) -> Result<Vec<TextUnit>, String> {
-    let wheels = variant.iter().filter(|u| u.kind == "vehicle_wheel_accessory").count();
-    let t = variant.first_mut().filter(|u| u.kind == "trailer").ok_or("the variant's first unit is not a trailer")?;
-    if t.get("slave_trailer").is_some_and(|s| s.first().is_some_and(|s| s != "null")) {
+pub fn job_trailer(
+    mut variant: Vec<TextUnit>,
+    cargo_mass: f32,
+    plate: &str,
+) -> Result<Vec<TextUnit>, String> {
+    let wheels = variant
+        .iter()
+        .filter(|u| u.kind == "vehicle_wheel_accessory")
+        .count();
+    let t = variant
+        .first_mut()
+        .filter(|u| u.kind == "trailer")
+        .ok_or("the variant's first unit is not a trailer")?;
+    if t.get("slave_trailer")
+        .is_some_and(|s| s.first().is_some_and(|s| s != "null"))
+    {
         return Err(format!("{}: trailer chains are not built yet", t.name));
     }
     t.set("cargo_mass", format!("{cargo_mass}"));
@@ -35,18 +47,23 @@ pub fn job_trailer(mut variant: Vec<TextUnit>, cargo_mass: f32, plate: &str) -> 
     Ok(variant)
 }
 
-
 /// A trailer variant's chain (7.2): the head `trailer` and each `slave_trailer` after it, each
 /// member with exactly its own accessories, in the variant's order.
 pub fn chain_members(units: &[TextUnit], root: &str) -> Result<Vec<Vec<TextUnit>>, String> {
     let mut out = vec![];
     let mut name = root.to_string();
     loop {
-        let m = unit_tree(units, &name).ok_or_else(|| format!("{name}: missing in the variant file or lists a missing part"))?;
+        let m = unit_tree(units, &name).ok_or_else(|| {
+            format!("{name}: missing in the variant file or lists a missing part")
+        })?;
         if m[0].kind != "trailer" {
             return Err(format!("{name} is not a trailer"));
         }
-        let next = m[0].get("slave_trailer").and_then(|s| s.first()).filter(|s| s.as_str() != "null").cloned();
+        let next = m[0]
+            .get("slave_trailer")
+            .and_then(|s| s.first())
+            .filter(|s| s.as_str() != "null")
+            .cloned();
         out.push(m);
         if out.len() > 8 {
             return Err(format!("{root}: chain longer than 8"));
@@ -68,15 +85,33 @@ pub struct MemberJob {
 /// Sets each member's job fields: `trailer_definition` on the head only (`null` on slaves),
 /// `slave_trailer` to the next member (`null` on the last), load, plate, empty plate type, and zero
 /// wear for its tires.
-pub fn fill_chain(members: &mut [Vec<TextUnit>], trailer_definition: &str, jobs: &[MemberJob]) -> Result<(), String> {
+pub fn fill_chain(
+    members: &mut [Vec<TextUnit>],
+    trailer_definition: &str,
+    jobs: &[MemberJob],
+) -> Result<(), String> {
     if members.len() != jobs.len() {
-        return Err(format!("{} members, {} member jobs", members.len(), jobs.len()));
+        return Err(format!(
+            "{} members, {} member jobs",
+            members.len(),
+            jobs.len()
+        ));
     }
     let names: Vec<String> = members.iter().map(|m| m[0].name.clone()).collect();
     for (i, (m, j)) in members.iter_mut().zip(jobs).enumerate() {
         let t = &mut m[0];
-        t.set("trailer_definition", if i == 0 { trailer_definition.to_string() } else { "null".into() });
-        t.set("slave_trailer", names.get(i + 1).cloned().unwrap_or_else(|| "null".into()));
+        t.set(
+            "trailer_definition",
+            if i == 0 {
+                trailer_definition.to_string()
+            } else {
+                "null".into()
+            },
+        );
+        t.set(
+            "slave_trailer",
+            names.get(i + 1).cloned().unwrap_or_else(|| "null".into()),
+        );
         t.set("cargo_mass", format!("{}", j.cargo_mass));
         t.set("license_plate", format!("\"{}\"", j.plate));
         t.set("license_plate_type", "\"\"");
@@ -109,7 +144,11 @@ pub struct TruckWear {
 
 impl TruckWear {
     /// The first-job truck (desktop folder): new, full tank.
-    pub const NEW: TruckWear = TruckWear { odometer: 0, integrity_odometer: 0, fuel_relative: 1.0 };
+    pub const NEW: TruckWear = TruckWear {
+        odometer: 0,
+        integrity_odometer: 0,
+        fuel_relative: 1.0,
+    };
 
     /// A quick-job truck from its 32-bit seed `h` ([`seed`]): 60,000 to 960,000 km, integrity
     /// odometer that mod 475,000, fuel 0.4 to 0.9. Electric trucks divide the odometer by 100 and
@@ -122,12 +161,21 @@ impl TruckWear {
         let odometer = 60_000 + ((u64::from(y) * 900_000) >> 32) as u32;
         let s = h.wrapping_add(h >> 3);
         let z = s ^ (s << 11);
-        let fuel = 0.4 + f64::from((z ^ (((y >> 11) ^ z) >> 8) ^ y) & 0xFF_FFFF) / f64::from(1u32 << 25);
+        let fuel =
+            0.4 + f64::from((z ^ (((y >> 11) ^ z) >> 8) ^ y) & 0xFF_FFFF) / f64::from(1u32 << 25);
         if electric {
             let odometer = odometer / 100;
-            return TruckWear { odometer, integrity_odometer: odometer % 475_000, fuel_relative: 1.0 };
+            return TruckWear {
+                odometer,
+                integrity_odometer: odometer % 475_000,
+                fuel_relative: 1.0,
+            };
         }
-        TruckWear { odometer, integrity_odometer: odometer % 475_000, fuel_relative: fuel as f32 }
+        TruckWear {
+            odometer,
+            integrity_odometer: odometer % 475_000,
+            fuel_relative: fuel as f32,
+        }
     }
 
     /// Writes the wear into the truck's `vehicle` unit (the first unit of a truck def).
@@ -143,7 +191,10 @@ impl TruckWear {
 /// `company_truck`, the source company as `<base>.<city>` and the offer's `target` (found by matching
 /// both p1 quick-job trucks: odometers 552907 and 560318 at take, see the test).
 pub fn seed(parts: &[&str]) -> u32 {
-    parts.iter().flat_map(|p| p.bytes()).fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)))
+    parts
+        .iter()
+        .flat_map(|p| p.bytes())
+        .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)))
 }
 
 #[cfg(test)]
@@ -155,8 +206,24 @@ mod tests {
     /// 552918 and 560319 and fuel 0.859 and 0.766 (a little burnt).
     #[test]
     fn quick_job_seed_matches_the_p1_trucks() {
-        let a = TruckWear::quick_job(seed(&["potatoes", "double/kenworth_k100of_a", "ven_whs.ramosar", "gal_oil_ref.torreon"]), false);
-        let b = TruckWear::quick_job(seed(&["const_house", "freightliner_cascadia2019_a", "frd_epw_svc.torreon", "tay_con_sit1.monclova"]), false);
+        let a = TruckWear::quick_job(
+            seed(&[
+                "potatoes",
+                "double/kenworth_k100of_a",
+                "ven_whs.ramosar",
+                "gal_oil_ref.torreon",
+            ]),
+            false,
+        );
+        let b = TruckWear::quick_job(
+            seed(&[
+                "const_house",
+                "freightliner_cascadia2019_a",
+                "frd_epw_svc.torreon",
+                "tay_con_sit1.monclova",
+            ]),
+            false,
+        );
         assert_eq!((a.odometer, a.integrity_odometer), (552907, 77907));
         assert_eq!((b.odometer, b.integrity_odometer), (560318, 85318));
         assert!((a.fuel_relative - 0.8681).abs() < 1e-3 && (b.fuel_relative - 0.7669).abs() < 1e-3);
@@ -164,14 +231,24 @@ mod tests {
 
     #[test]
     fn quick_job_wear_stays_in_the_stock_ranges() {
-        for h in [0u32, 1, 7, 0xDEAD_BEEF, u32::MAX, seed(&["cargo.stones", "aml_rail_str", "bakersfield"])] {
+        for h in [
+            0u32,
+            1,
+            7,
+            0xDEAD_BEEF,
+            u32::MAX,
+            seed(&["cargo.stones", "aml_rail_str", "bakersfield"]),
+        ] {
             let w = TruckWear::quick_job(h, false);
             assert!((60_000..960_000).contains(&w.odometer), "{w:?}");
             assert_eq!(w.integrity_odometer, w.odometer % 475_000);
             assert!((0.4..=0.9).contains(&w.fuel_relative), "{w:?}");
             assert_eq!(TruckWear::quick_job(h, true).fuel_relative, 1.0);
         }
-        assert_eq!(TruckWear::quick_job(0, false), TruckWear::quick_job(0x2E35_D5FF, false));
+        assert_eq!(
+            TruckWear::quick_job(0, false),
+            TruckWear::quick_job(0x2E35_D5FF, false)
+        );
     }
 
     #[test]
@@ -183,7 +260,10 @@ mod tests {
         let j = job_trailer(tree, 16100.0, "1LD9503|california").unwrap();
         assert_eq!(j[0].get("cargo_mass").unwrap(), &["16100".to_string()]);
         assert_eq!(j[0].get("wheels_wear").unwrap().len(), 2);
-        assert_eq!(j[0].get("license_plate").unwrap(), &["\"1LD9503|california\"".to_string()]);
+        assert_eq!(
+            j[0].get("license_plate").unwrap(),
+            &["\"1LD9503|california\"".to_string()]
+        );
         assert!(unit_tree(&u, "trailer.y").is_none());
     }
 }

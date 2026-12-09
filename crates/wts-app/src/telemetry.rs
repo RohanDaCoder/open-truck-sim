@@ -12,12 +12,16 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<()> {
     if !args.iter().any(|a| a == "--max-seconds") {
         args.extend(["--max-seconds".into(), "60".into()]);
     }
-    let rec = rerun::RecordingStreamBuilder::new("open-truck-sim").spawn().context("start Rerun viewer")?;
+    let rec = rerun::RecordingStreamBuilder::new("open-truck-sim")
+        .spawn()
+        .context("start Rerun viewer")?;
     std::thread::scope(|scope| {
         let game = scope.spawn(|| crate::fly::fly(c, args));
         let mut client = connect(Instant::now() + Duration::from_secs(30))?;
         for channel in ["frame_stats", "stream_state", "camera"] {
-            let reply = client.request(&format!(r#"{{"op":"subscribe","channel":"{channel}","every":1}}"#))?;
+            let reply = client.request(&format!(
+                r#"{{"op":"subscribe","channel":"{channel}","every":1}}"#
+            ))?;
             let value: Value = serde_json::from_str(&reply)?;
             if value["ok"] != true {
                 anyhow::bail!("bus subscription failed: {reply}");
@@ -28,18 +32,29 @@ pub fn run(c: &Common, mut args: Vec<String>) -> Result<()> {
         while !game.is_finished() {
             match client.read_line() {
                 Ok(line) => log_sample(&rec, &line)?,
-                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) => {}
                 Err(e) if game.is_finished() && e.kind() == io::ErrorKind::UnexpectedEof => break,
                 Err(e) => return Err(e).context("read telemetry bus"),
             }
             sequence += 1;
             rec.set_time_sequence("sample", sequence);
             for zone in wts_trace::report() {
-                rec.log(format!("trace/{}/mean_ms", zone.name), &rerun::Scalars::new([zone.mean as f64]))?;
-                rec.log(format!("trace/{}/p99_ms", zone.name), &rerun::Scalars::new([zone.p99 as f64]))?;
+                rec.log(
+                    format!("trace/{}/mean_ms", zone.name),
+                    &rerun::Scalars::new([zone.mean as f64]),
+                )?;
+                rec.log(
+                    format!("trace/{}/p99_ms", zone.name),
+                    &rerun::Scalars::new([zone.p99 as f64]),
+                )?;
             }
         }
-        game.join().map_err(|_| anyhow::anyhow!("scripted run panicked"))??;
+        game.join()
+            .map_err(|_| anyhow::anyhow!("scripted run panicked"))??;
         Ok(())
     })
 }
@@ -59,7 +74,9 @@ fn connect(deadline: Instant) -> Result<Client> {
 
 fn log_sample(rec: &rerun::RecordingStream, line: &str) -> Result<()> {
     let sample: Value = serde_json::from_str(line).context("decode bus sample")?;
-    let Some(channel) = sample["ch"].as_str() else { return Ok(()) };
+    let Some(channel) = sample["ch"].as_str() else {
+        return Ok(());
+    };
     let tick = sample["tick"].as_i64().unwrap_or(0);
     rec.set_time_sequence("tick", tick);
     let value = &sample["v"];
@@ -75,7 +92,11 @@ fn log_sample(rec: &rerun::RecordingStream, line: &str) -> Result<()> {
         }
         "camera" => {
             for (i, field) in ["x", "y", "z"].iter().enumerate() {
-                scalar(rec, &format!("camera/{field}"), number(&value["position"][i]))?;
+                scalar(
+                    rec,
+                    &format!("camera/{field}"),
+                    number(&value["position"][i]),
+                )?;
             }
         }
         _ => {}
@@ -84,7 +105,11 @@ fn log_sample(rec: &rerun::RecordingStream, line: &str) -> Result<()> {
 }
 
 fn number(value: &Value) -> f64 {
-    value.as_f64().or_else(|| value.as_i64().map(|v| v as f64)).or_else(|| value.as_u64().map(|v| v as f64)).unwrap_or(f64::NAN)
+    value
+        .as_f64()
+        .or_else(|| value.as_i64().map(|v| v as f64))
+        .or_else(|| value.as_u64().map(|v| v as f64))
+        .unwrap_or(f64::NAN)
 }
 
 fn scalar(rec: &rerun::RecordingStream, path: &str, value: f64) -> Result<()> {

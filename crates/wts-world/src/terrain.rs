@@ -72,8 +72,8 @@
 //! - A missing profile gives height 0 (flat), as the game's default `profile0`
 //!   is flat.
 
-use wts_formats::sii::Unit;
 use wts_formats::map::common::QuadInfo;
+use wts_formats::sii::Unit;
 
 /// One terrain cross-section: column widths and the height at the inner edge
 /// of each column, before the per-item coefficient.
@@ -90,15 +90,25 @@ pub struct Profile {
 impl Profile {
     /// Reads a `terrain_profile` unit. `None` when it has no steps.
     pub fn parse(unit: &Unit) -> Option<Profile> {
-        let steps: Vec<f32> = unit.all("step").filter_map(|v| v.trim().parse().ok()).collect();
+        let steps: Vec<f32> = unit
+            .all("step")
+            .filter_map(|v| v.trim().parse().ok())
+            .collect();
         if steps.is_empty() {
             return None;
         }
-        let mut heights: Vec<f32> = unit.all("height").filter_map(|v| v.trim().parse().ok()).collect();
+        let mut heights: Vec<f32> = unit
+            .all("height")
+            .filter_map(|v| v.trim().parse().ok())
+            .collect();
         // Unpaired lists: hold the last height (or flat) for the missing ones.
         let last = heights.last().copied().unwrap_or(0.0);
         heights.resize(steps.len(), last);
-        Some(Profile { name: unit.get("name").unwrap_or_default().to_string(), steps, heights })
+        Some(Profile {
+            name: unit.get("name").unwrap_or_default().to_string(),
+            steps,
+            heights,
+        })
     }
 
     /// Cross-section vertices for a strip of `size_m`: `(distance from the
@@ -195,7 +205,11 @@ impl QuadWord {
     /// off: any flag set gives all four corners B.
     pub fn takes_b(self, per_corner: bool) -> [bool; 4] {
         let flags = [9, 11, 8, 10].map(|bit| self.0 >> bit & 1 != 0);
-        if per_corner { flags } else { [flags.iter().any(|&f| f); 4] }
+        if per_corner {
+            flags
+        } else {
+            [flags.iter().any(|&f| f); 4]
+        }
     }
 
     /// Colour index (into the grid's colour list) of corners V0..V3.
@@ -216,7 +230,12 @@ impl QuadWord {
 /// linear, at half scale (the shader doubles it: a stored 0.5 is no tint, as for every mesh
 /// colour); alpha 255 where the corner takes B, else 0 ([inferred] direction, checked against a stock still).
 /// Palette entries are red-low (see [`keyed`]); a missing entry is white. `mats` are plain `.mat` paths.
-pub fn cell_paint(q: u32, per_corner: bool, mats: &[String], colors: &[u32]) -> (String, [[u8; 4]; 4]) {
+pub fn cell_paint(
+    q: u32,
+    per_corner: bool,
+    mats: &[String],
+    colors: &[u32],
+) -> (String, [[u8; 4]; 4]) {
     let w = QuadWord(q);
     let mat = |i: usize| mats.get(i).or(mats.first()).cloned().unwrap_or_default();
     let b = w.takes_b(per_corner);
@@ -229,7 +248,11 @@ pub fn cell_paint(q: u32, per_corner: bool, mats: &[String], colors: &[u32]) -> 
     };
     let lin = |v: u32| {
         let x = f64::from(v & 0xff) / 255.0;
-        let l = if x < 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) };
+        let l = if x < 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        };
         (l * 128.0 + 0.5).floor() as u8
     };
     let cols = w.colors();
@@ -237,7 +260,12 @@ pub fn cell_paint(q: u32, per_corner: bool, mats: &[String], colors: &[u32]) -> 
         // The ground builder reads palette entry 0 only: one constant tint for every corner (spec terrain-vertex-colour.md 7).
         let _ = cols[k];
         let c = colors.first().copied().unwrap_or(0x00ff_ffff);
-        [lin(c), lin(c >> 8), lin(c >> 16), if b[k] { 255 } else { 0 }]
+        [
+            lin(c),
+            lin(c >> 8),
+            lin(c >> 16),
+            if b[k] { 255 } else { 0 },
+        ]
     });
     (key, col)
 }
@@ -249,7 +277,18 @@ pub fn cell_paint(q: u32, per_corner: bool, mats: &[String], colors: &[u32]) -> 
 /// Corners come back in the strip builders' order: `[(0, 0), (0, 1), (1, 0), (1, 1)]` as (row, column) steps.
 /// `None` when the stored grid has no size or too few words.
 #[allow(clippy::too_many_arguments)]
-pub fn drawn_cell_paint(words: &[u32], qx: usize, qy: usize, along: usize, across: usize, r: usize, c: usize, per_corner: bool, mats: &[String], colors: &[u32]) -> Option<(String, [[u8; 4]; 4])> {
+pub fn drawn_cell_paint(
+    words: &[u32],
+    qx: usize,
+    qy: usize,
+    along: usize,
+    across: usize,
+    r: usize,
+    c: usize,
+    per_corner: bool,
+    mats: &[String],
+    colors: &[u32],
+) -> Option<(String, [[u8; 4]; 4])> {
     if qx == 0 || qy == 0 || along == 0 || across == 0 || words.len() < qx * qy {
         return None;
     }
@@ -276,7 +315,11 @@ pub fn noise(x: f64, z: f64) -> f32 {
     let t = TABLE.get_or_init(noise_table);
     // Section 1.1: in f32 like the builder; both coordinates far negative shift the lattice by (43402, 28089).
     let (x, z) = (x as f32, z as f32);
-    let (cx, cz) = if x >= -31100.0 || z >= -5450.0 { ((x + 0.5).floor(), (z + 0.5).floor()) } else { ((x + 43402.5).floor(), (z + 28089.5).floor()) };
+    let (cx, cz) = if x >= -31100.0 || z >= -5450.0 {
+        ((x + 0.5).floor(), (z + 0.5).floor())
+    } else {
+        ((x + 43402.5).floor(), (z + 28089.5).floor())
+    };
     t[((cx as i32 & 255) as usize) << 8 | (cz as i32 & 255) as usize]
 }
 
@@ -344,14 +387,21 @@ impl SideNoise {
     pub fn terrain(flags: u32, left: bool) -> Self {
         SideNoise {
             factor: noise_factor(terrain_flags::noise_level(flags, left)),
-            join_rows: join_rows(terrain_flags::join_setting(flags, left), flags & terrain_flags::JOIN_TRIPLE != 0),
+            join_rows: join_rows(
+                terrain_flags::join_setting(flags, left),
+                flags & terrain_flags::JOIN_TRIPLE != 0,
+            ),
             quiet: flags & terrain_flags::QUIET != 0,
         }
     }
 
     /// A road's side terrain from the road item's flags: the noise level only.
     pub fn road(flags: u32, left: bool) -> Self {
-        SideNoise { factor: noise_factor(road_noise_level(flags, left)), join_rows: 0, quiet: false }
+        SideNoise {
+            factor: noise_factor(road_noise_level(flags, left)),
+            join_rows: 0,
+            quiet: false,
+        }
     }
 }
 
@@ -362,7 +412,10 @@ impl SideNoise {
 pub fn grey_factor(x: f64, z: f64) -> f32 {
     static TABLE: std::sync::OnceLock<Box<[f32]>> = std::sync::OnceLock::new();
     let t = TABLE.get_or_init(colour_table);
-    let (ix, iz) = (((x as f32 + 0.5).floor() as i32 & 255) as usize, ((z as f32 + 0.5).floor() as i32 & 255) as usize);
+    let (ix, iz) = (
+        ((x as f32 + 0.5).floor() as i32 & 255) as usize,
+        ((z as f32 + 0.5).floor() as i32 & 255) as usize,
+    );
     // The stored byte is rounded to 1/255 (`floor(b * 255 + 0.5)`).
     let b = (0.5 + 0.2 * t[ix << 8 | iz]).min(1.0);
     2.0 * ((b * 255.0 + 0.5).floor().clamp(0.0, 255.0) / 255.0)
@@ -390,19 +443,30 @@ fn build_table(colour: bool) -> Box<[f32]> {
     fn r(x: i32, y: i32) -> f32 {
         let n = x.wrapping_add(57i32.wrapping_mul(y));
         let n = (n << 13) ^ n;
-        let m = n.wrapping_mul(n.wrapping_mul(n).wrapping_mul(15731).wrapping_add(789_221)).wrapping_add(1_376_312_589) & 0x7fff_ffff;
+        let m = n
+            .wrapping_mul(n.wrapping_mul(n).wrapping_mul(15731).wrapping_add(789_221))
+            .wrapping_add(1_376_312_589)
+            & 0x7fff_ffff;
         1.0 - m as f32 / 1_073_741_824.0
     }
     fn s(x: i32, y: i32) -> f32 {
-        let (x1, x0, y1, y0) = (x.wrapping_add(1), x.wrapping_sub(1), y.wrapping_add(1), y.wrapping_sub(1));
-        (r(x, y1) + r(x, y0) + r(x1, y) + r(x0, y)) / 8.0 + (r(x1, y1) + r(x0, y1) + r(x1, y0) + r(x0, y0)) / 16.0 + r(x, y) / 4.0
+        let (x1, x0, y1, y0) = (
+            x.wrapping_add(1),
+            x.wrapping_sub(1),
+            y.wrapping_add(1),
+            y.wrapping_sub(1),
+        );
+        (r(x, y1) + r(x, y0) + r(x1, y) + r(x0, y)) / 8.0
+            + (r(x1, y1) + r(x0, y1) + r(x1, y0) + r(x0, y0)) / 16.0
+            + r(x, y) / 4.0
     }
     fn n(a: f32, b: f32) -> f32 {
         let (ia, ib) = (a.trunc(), b.trunc());
         let w = |f: f32| (1.0 - (f * std::f32::consts::PI).cos()) * 0.5;
         let (wa, wb) = (w(a - ia), w(b - ib));
         let (ia, ib) = (ia as i32, ib as i32);
-        (s(ia, ib) * (1.0 - wa) + s(ia + 1, ib) * wa) * (1.0 - wb) + (s(ia + 1, ib + 1) * wa + s(ia, ib + 1) * (1.0 - wa)) * wb
+        (s(ia, ib) * (1.0 - wa) + s(ia + 1, ib) * wa) * (1.0 - wb)
+            + (s(ia + 1, ib + 1) * wa + s(ia, ib + 1) * (1.0 - wa)) * wb
     }
     let mut t = vec![0.0f32; 256 * 256].into_boxed_slice();
     for i in 0..256 {
@@ -411,7 +475,9 @@ fn build_table(colour: bool) -> Box<[f32]> {
             let fj = j as f32;
             t[i << 8 | j] = if colour {
                 // Integer halving of the index, as the spec says.
-                0.25 * n(fi, fj) + n((i / 2) as f32, (j / 2) as f32) + 0.0625 * n(2.0 * fi, 2.0 * fj)
+                0.25 * n(fi, fj)
+                    + n((i / 2) as f32, (j / 2) as f32)
+                    + 0.0625 * n(2.0 * fi, 2.0 * fj)
             } else {
                 0.25 * n(2.0 * fi, fj) + n(fi, fj / 2.0) + 0.0625 * n(4.0 * fi, 2.0 * fj)
             };
@@ -449,13 +515,21 @@ pub fn keyed(mats: &[String], colors: &[u32]) -> Vec<String> {
         return Vec::new();
     }
     let white = [0x00ff_ffff];
-    let colors = if colors.is_empty() { &white[..] } else { &colors[..colors.len().min(16)] };
+    let colors = if colors.is_empty() {
+        &white[..]
+    } else {
+        &colors[..colors.len().min(16)]
+    };
     let mut out = Vec::with_capacity(colors.len() * 16);
     for c in colors {
         let (r, g, b) = (c & 0xff, (c >> 8) & 0xff, (c >> 16) & 0xff);
         for m in 0..16 {
             let name = mats.get(m).unwrap_or(&mats[0]);
-            out.push(if (r, g, b) == (255, 255, 255) { name.clone() } else { format!("{name}#{r:02x}{g:02x}{b:02x}") });
+            out.push(if (r, g, b) == (255, 255, 255) {
+                name.clone()
+            } else {
+                format!("{name}#{r:02x}{g:02x}{b:02x}")
+            });
         }
     }
     out
@@ -487,7 +561,11 @@ pub fn quad_indices(quad: [glam::DVec3; 4]) -> [u32; 6] {
     let up = |a: usize, b: usize, c: usize| (quad[b] - quad[a]).cross(quad[c] - quad[a]).y;
     let (a, b) = (up(0, 1, 2), up(2, 1, 3));
     if a * b >= 0.0 {
-        if a + b >= 0.0 { [0, 1, 2, 2, 1, 3] } else { [0, 2, 1, 1, 2, 3] }
+        if a + b >= 0.0 {
+            [0, 1, 2, 2, 1, 3]
+        } else {
+            [0, 2, 1, 1, 2, 3]
+        }
     } else if up(0, 1, 3) + up(0, 3, 2) >= 0.0 {
         [0, 1, 3, 0, 3, 2]
     } else {
@@ -505,7 +583,10 @@ pub fn grid_cells(quads: &QuadInfo) -> Vec<usize> {
     } else if quads.quads.len() >= (qx + 1) * (qy + 1) {
         cell_materials(&quads.quads, qx, qy)
     } else if quads.quads.len() >= qx * qy {
-        quads.quads[..qx * qy].iter().map(|q| vertex_key(*q)).collect()
+        quads.quads[..qx * qy]
+            .iter()
+            .map(|q| vertex_key(*q))
+            .collect()
     } else {
         Vec::new()
     }
@@ -524,7 +605,11 @@ pub fn cell_materials(quads: &[u32], cols: usize, rows: usize) -> Vec<usize> {
         .map(|k| {
             let at = k / cols * (cols + 1) + k % cols;
             let corners = [at, at + 1, at + cols + 1, at + cols + 2].map(|i| vertex_key(quads[i]));
-            corners.into_iter().rev().max_by_key(|&m| corners.iter().filter(|&&o| o == m).count()).unwrap_or(0)
+            corners
+                .into_iter()
+                .rev()
+                .max_by_key(|&m| corners.iter().filter(|&&o| o == m).count())
+                .unwrap_or(0)
         })
         .collect()
 }
@@ -535,8 +620,13 @@ mod tests {
 
     #[test]
     fn grey_factor_stays_near_one_and_applies_to_rgb_only() {
-        let (lo, hi) = (0..256).flat_map(|x| (0..256).map(move |z| grey_factor(f64::from(x), f64::from(z)))).fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)));
-        assert!((0.69..0.71).contains(&lo) && (1.29..1.31).contains(&hi), "{lo} {hi}");
+        let (lo, hi) = (0..256)
+            .flat_map(|x| (0..256).map(move |z| grey_factor(f64::from(x), f64::from(z))))
+            .fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)));
+        assert!(
+            (0.69..0.71).contains(&lo) && (1.29..1.31).contains(&hi),
+            "{lo} {hi}"
+        );
         let c = with_grey([100, 50, 200, 77], 12.0, 34.0);
         assert_eq!(c[3], 77);
     }
@@ -544,10 +634,16 @@ mod tests {
     #[test]
     fn colour_table_range() {
         let t = colour_table();
-        let (lo, hi) = t.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+        let (lo, hi) = t
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
         let mean = t.iter().sum::<f32>() / t.len() as f32;
         let below = t.iter().filter(|&&v| v < 0.0).count();
-        println!("Tc range {lo} .. {hi} mean {mean} negative {below} brightness {} .. {}", 0.5 + 0.2 * lo, (0.5 + 0.2 * hi).min(1.0));
+        println!(
+            "Tc range {lo} .. {hi} mean {mean} negative {below} brightness {} .. {}",
+            0.5 + 0.2 * lo,
+            (0.5 + 0.2 * hi).min(1.0)
+        );
     }
 
     #[test]
@@ -557,7 +653,12 @@ mod tests {
         // Sum of the two triangles' areas, and whether both face up.
         let cover = |q: [DVec3; 4]| {
             let i = quad_indices(q);
-            let tri = |k: usize| (q[i[k + 1] as usize] - q[i[k] as usize]).cross(q[i[k + 2] as usize] - q[i[k] as usize]).y * 0.5;
+            let tri = |k: usize| {
+                (q[i[k + 1] as usize] - q[i[k] as usize])
+                    .cross(q[i[k + 2] as usize] - q[i[k] as usize])
+                    .y
+                    * 0.5
+            };
             (tri(0) + tri(3), tri(0) > 0.0 && tri(3) > 0.0)
         };
         let square = [v(0.0, 0.0), v(0.0, 1.0), v(1.0, 0.0), v(1.0, 1.0)];
@@ -598,19 +699,68 @@ mod tests {
         ];
         for ((x, z), want) in pairs {
             let got = noise(x, z);
-            assert!((got - want).abs() < 1e-6, "noise({x}, {z}) = {got}, spec {want}");
+            assert!(
+                (got - want).abs() < 1e-6,
+                "noise({x}, {z}) = {got}, spec {want}"
+            );
         }
-        assert_eq!((noise_factor(0), noise_factor(1), noise_factor(2), noise_factor(3)), (1.5, 0.85, 0.0, 0.0));
-        assert_eq!((join_rows(0, false), join_rows(1, false), join_rows(2, false), join_rows(3, true)), (16, 8, 4, 96));
-        assert_eq!((join_weight(0, 16), join_weight(8, 16), join_weight(16, 16)), (0.0, 0.5, 1.0));
+        assert_eq!(
+            (
+                noise_factor(0),
+                noise_factor(1),
+                noise_factor(2),
+                noise_factor(3)
+            ),
+            (1.5, 0.85, 0.0, 0.0)
+        );
+        assert_eq!(
+            (
+                join_rows(0, false),
+                join_rows(1, false),
+                join_rows(2, false),
+                join_rows(3, true)
+            ),
+            (16, 8, 4, 96)
+        );
+        assert_eq!(
+            (join_weight(0, 16), join_weight(8, 16), join_weight(16, 16)),
+            (0.0, 0.5, 1.0)
+        );
         // Columns 0-1 and the end rows never; a quiet side only inside the join rows.
-        assert!(!noisy(3, 1, 10, 0, false) && !noisy(0, 5, 10, 0, false) && !noisy(10, 5, 10, 0, false));
+        assert!(
+            !noisy(3, 1, 10, 0, false) && !noisy(0, 5, 10, 0, false) && !noisy(10, 5, 10, 0, false)
+        );
         assert!(noisy(3, 2, 10, 0, false) && noisy(3, 2, 10, 4, true) && !noisy(5, 2, 10, 4, true));
-        assert_eq!((terrain_flags::noise_level(0x0100_0001, false), terrain_flags::noise_level(0x0200_0001, true)), (1, 2));
-        assert_eq!((terrain_flags::join_setting(0x0c00_0004, false), terrain_flags::join_setting(0x0c00_0004, true)), (1, 3));
-        assert_eq!((road_noise_level(0b1001, false), road_noise_level(0b1001, true)), (2, 1));
+        assert_eq!(
+            (
+                terrain_flags::noise_level(0x0100_0001, false),
+                terrain_flags::noise_level(0x0200_0001, true)
+            ),
+            (1, 2)
+        );
+        assert_eq!(
+            (
+                terrain_flags::join_setting(0x0c00_0004, false),
+                terrain_flags::join_setting(0x0c00_0004, true)
+            ),
+            (1, 3)
+        );
+        assert_eq!(
+            (
+                road_noise_level(0b1001, false),
+                road_noise_level(0b1001, true)
+            ),
+            (2, 1)
+        );
         // Right side level 1, join setting 2 tripled, quiet.
-        assert_eq!(SideNoise::terrain(0b1001 | 1 << 12 | 1 << 15, false), SideNoise { factor: 0.85, join_rows: 12, quiet: true });
+        assert_eq!(
+            SideNoise::terrain(0b1001 | 1 << 12 | 1 << 15, false),
+            SideNoise {
+                factor: 0.85,
+                join_rows: 12,
+                quiet: true
+            }
+        );
         assert_eq!(SideNoise::terrain(0x0200_0000, true).factor, 0.0);
     }
 
@@ -620,7 +770,10 @@ mod tests {
         // Colours are stored red-low: 0x00cacaec is r ec, g ca, b ca.
         let keys = keyed(&mats, &[0x00ff_ffff, 0x00ca_caec]);
         assert_eq!(split_tint(&keys[0]), ("/umatlib/a.mat", None));
-        assert_eq!(split_tint(&keys[17]), ("/umatlib/b.mat", Some([0xec, 0xca, 0xca])));
+        assert_eq!(
+            split_tint(&keys[17]),
+            ("/umatlib/b.mat", Some([0xec, 0xca, 0xca]))
+        );
         // Not a colour: left whole.
         assert_eq!(split_tint("/m/odd#name.mat"), ("/m/odd#name.mat", None));
         assert_eq!(split_tint("/m/a.mat#12345"), ("/m/a.mat#12345", None));
@@ -635,7 +788,10 @@ mod tests {
         // Tie goes to the first corner: cell 0 corners 3,4,5,6.
         assert_eq!(cell_materials(&[3, 4, 9, 5, 6, 9], 2, 1)[0], 3);
         // Only the low four bits count.
-        assert_eq!(cell_materials(&[0x10, 0x20, 0x31, 0x41, 0x50, 0x61], 2, 1), vec![0, 0]);
+        assert_eq!(
+            cell_materials(&[0x10, 0x20, 0x31, 0x41, 0x50, 0x61], 2, 1),
+            vec![0, 0]
+        );
         // Clear majority with high bits set: 0x13,0x23,0x33,0x42 -> 3.
         assert_eq!(cell_materials(&[0x13, 0x23, 0, 0x33, 0x42, 0], 2, 1)[0], 3);
         // Too few values: material 0.
@@ -644,8 +800,14 @@ mod tests {
         assert_eq!(vertex_key(0xa21), 2);
         assert_eq!(vertex_key(0x321), 1);
         assert_eq!(vertex_key(0x1111033), 3 | 1 << 4);
-        let k = keyed(&["a".to_string(), "b".to_string()], &[0x00ff_ffff, 0x00ca_caec]);
-        assert_eq!((k[1].as_str(), k[16 + 1].as_str(), k[16 + 5].as_str()), ("b", "b#eccaca", "a#eccaca"));
+        let k = keyed(
+            &["a".to_string(), "b".to_string()],
+            &[0x00ff_ffff, 0x00ca_caec],
+        );
+        assert_eq!(
+            (k[1].as_str(), k[16 + 1].as_str(), k[16 + 5].as_str()),
+            ("b", "b#eccaca", "a#eccaca")
+        );
     }
 
     #[test]
@@ -658,7 +820,10 @@ mod tests {
         assert_eq!(QuadWord(0x21).takes_b(false), [false; 4]);
         assert_eq!(q.colors(), [3, 5, 4, 6]);
         // V1 is one row on, V2 one column on.
-        assert_eq!([(0, 0), (1, 0), (0, 1), (1, 1)].map(|(r, c)| QuadWord::corner(r, c)), [0, 1, 2, 3]);
+        assert_eq!(
+            [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(r, c)| QuadWord::corner(r, c)),
+            [0, 1, 2, 3]
+        );
         // V1 bit 11 and V2 bit 8.
         assert_eq!(QuadWord(0x900).takes_b(true), [false, true, true, false]);
     }
@@ -676,7 +841,11 @@ mod tests {
         // Every corner takes palette entry 0 (here white), whatever colour index its nibble holds.
         assert!(col.iter().all(|c| c[..3] == [128, 128, 128]), "{col:?}");
         let (_, pink) = cell_paint(q, true, &mats, &[0x00ca_caec, 0x00ff_ffff]);
-        assert!(pink.iter().all(|c| c[..3] == pink[0][..3] && c[0] > c[1] && c[1] == c[2]), "{pink:?}");
+        assert!(
+            pink.iter()
+                .all(|c| c[..3] == pink[0][..3] && c[0] > c[1] && c[1] == c[2]),
+            "{pink:?}"
+        );
         // Mode off: one flag gives all four corners B, so the cell is plain B.
         let (key, col) = cell_paint(0x210, false, &mats, &pal);
         assert_eq!((key.as_str(), col.map(|c| c[3])), ("/m/b.mat", [255; 4]));
@@ -692,7 +861,10 @@ mod tests {
         let words = [0xc10];
         // Same grid: the corners as stored, in strip order (0,0), (0,1), (1,0), (1,1).
         let (key, col) = drawn_cell_paint(&words, 1, 1, 1, 1, 0, 0, true, &mats, &[]).unwrap();
-        assert_eq!((key.as_str(), col.map(|c| c[3])), ("/m/a.mat+/m/b.mat", [0, 0, 255, 255]));
+        assert_eq!(
+            (key.as_str(), col.map(|c| c[3])),
+            ("/m/a.mat+/m/b.mat", [0, 0, 255, 255])
+        );
         // Drawn twice as fine along: the second drawn row runs from half to full B.
         let (_, col) = drawn_cell_paint(&words, 1, 1, 2, 1, 1, 0, true, &mats, &[]).unwrap();
         assert_eq!(col.map(|c| c[3]), [128, 128, 255, 255]);
@@ -734,7 +906,9 @@ terrain_profile : terrain.profile12
 
     #[test]
     fn columns_match_the_stock_counts() {
-        let flat = unit("SiiNunit\n{\nterrain_profile : terrain.profile0\n{\n height[]: 0\n step[]: 1\n height[]: 0\n step[]: 1\n height[]: 0\n step[]: 1\n height[]: 0\n step[]: 2\n height[]: 0\n step[]: 6\n height[]: 0\n step[]: 6\n height[]: 0\n step[]: 10\n height[]: 0\n step[]: 10\n height[]: 0\n step[]: 10\n height[]: 0\n step[]: 27\n height[]: 0\n step[]: 40\n}\n}\n");
+        let flat = unit(
+            "SiiNunit\n{\nterrain_profile : terrain.profile0\n{\n height[]: 0\n step[]: 1\n height[]: 0\n step[]: 1\n height[]: 0\n step[]: 1\n height[]: 0\n step[]: 2\n height[]: 0\n step[]: 6\n height[]: 0\n step[]: 6\n height[]: 0\n step[]: 10\n height[]: 0\n step[]: 10\n height[]: 0\n step[]: 10\n height[]: 0\n step[]: 27\n height[]: 0\n step[]: 40\n}\n}\n",
+        );
         let p = Profile::parse(&flat).unwrap();
         assert_eq!(p.columns(6.0), 5);
         assert_eq!(p.columns(10.0), 5);
@@ -777,17 +951,35 @@ terrain_profile : terrain.profile12
         assert_eq!(p.columns(50.0), 3);
     }
 
-
     #[test]
     fn down_straight_is_straight() {
         // The shape of stock `profile80` ("down straight"), written out here: a steady fall of
         // 0.2 m per metre from 3 m out, which only holds with each height at its column's inner edge.
-        let pairs = [(0.0, 1), (0.0, 1), (0.0, 1), (-0.2, 2), (-0.6, 6), (-1.8, 6), (-3.0, 10), (-5.0, 10), (-7.0, 10), (-9.0, 20), (-13.0, 40)];
-        let body: String = pairs.iter().map(|(h, s)| format!(" height[]: {h}\n step[]: {s}\n")).collect();
+        let pairs = [
+            (0.0, 1),
+            (0.0, 1),
+            (0.0, 1),
+            (-0.2, 2),
+            (-0.6, 6),
+            (-1.8, 6),
+            (-3.0, 10),
+            (-5.0, 10),
+            (-7.0, 10),
+            (-9.0, 20),
+            (-13.0, 40),
+        ];
+        let body: String = pairs
+            .iter()
+            .map(|(h, s)| format!(" height[]: {h}\n step[]: {s}\n"))
+            .collect();
         let p = Profile::parse(&unit(&format!("SiiNunit\n{{\nterrain_profile : terrain.profile80\n{{\n name: \"down straight\"\n{body}}}\n}}\n"))).unwrap();
         for d in [5.0f32, 11.0, 20.0, 37.0, 60.0] {
             let want = -0.2 * (d - 2.0);
-            assert!((height(Some(&p), 1.0, d, 100.0) - want).abs() < 1e-4, "{d} m out: {} against {want}", height(Some(&p), 1.0, d, 100.0));
+            assert!(
+                (height(Some(&p), 1.0, d, 100.0) - want).abs() < 1e-4,
+                "{d} m out: {} against {want}",
+                height(Some(&p), 1.0, d, 100.0)
+            );
         }
     }
     #[test]
@@ -796,7 +988,15 @@ terrain_profile : terrain.profile12
         let q = QuadInfo {
             size_x: 6,
             size_y: 1,
-            offsets: vec![QuadVector { x: 1, y: 6, value: Float3 { x: 1.0, y: 2.0, z: 3.0 } }],
+            offsets: vec![QuadVector {
+                x: 1,
+                y: 6,
+                value: Float3 {
+                    x: 1.0,
+                    y: 2.0,
+                    z: 3.0,
+                },
+            }],
             ..Default::default()
         };
         assert_eq!(quad_offset(&q, 1, 6), Some([1.0, 2.0, 3.0]));

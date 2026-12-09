@@ -84,11 +84,19 @@ struct World {
 
 impl World {
     fn at(&self, p: Vec3) -> [f64; 3] {
-        [self.o[0] + f64::from(p.x), self.o[1] + f64::from(p.y), self.o[2] + f64::from(p.z)]
+        [
+            self.o[0] + f64::from(p.x),
+            self.o[1] + f64::from(p.y),
+            self.o[2] + f64::from(p.z),
+        ]
     }
 
     fn rel(&self, p: [f64; 3]) -> Vec3 {
-        Vec3::new((p[0] - self.o[0]) as f32, (p[1] - self.o[1]) as f32, (p[2] - self.o[2]) as f32)
+        Vec3::new(
+            (p[0] - self.o[0]) as f32,
+            (p[1] - self.o[1]) as f32,
+            (p[2] - self.o[2]) as f32,
+        )
     }
 
     /// The ground for a tick at `pos`; waits for sectors still loading.
@@ -99,7 +107,10 @@ impl World {
             }
             for id in self.ground.missing(pos).collect::<Vec<_>>() {
                 let b = self.builder.clone();
-                self.ground.submit(&self.jobs, id, Some(self.store.clone()), move || b.build(id).map(Arc::new));
+                self.ground
+                    .submit(&self.jobs, id, Some(self.store.clone()), move || {
+                        b.build(id).map(Arc::new)
+                    });
             }
             std::thread::sleep(Duration::from_millis(2));
             self.ground.poll();
@@ -117,20 +128,30 @@ struct Scene<'a> {
 impl Scene<'_> {
     fn height(&self, x: f32, z: f32) -> Option<f32> {
         let from = self.w.at(Vec3::new(x, 60.0, z));
-        self.ground.cast(from, [0.0, -1.0, 0.0], 200.0).map(|h| 60.0 - h.distance)
+        self.ground
+            .cast(from, [0.0, -1.0, 0.0], 200.0)
+            .map(|h| 60.0 - h.distance)
     }
 
     /// Obstacle triangles whose box touches the box `lo..hi`.
     fn triangles(&self, lo: Vec3, hi: Vec3, f: &mut dyn FnMut([Vec3; 3])) {
         for s in &self.sectors {
-            let shift = Vec3::new((s.origin[0] - self.w.o[0]) as f32, (s.origin[1] - self.w.o[1]) as f32, (s.origin[2] - self.w.o[2]) as f32);
-            s.query((lo - shift).to_array().into(), (hi - shift).to_array().into(), &mut |_, t| {
-                let t = t.map(|p| Vec3::from(p.to_array()) + shift);
-                let (a, b) = (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
-                if a.cmple(hi).all() && b.cmpge(lo).all() {
-                    f(t);
-                }
-            });
+            let shift = Vec3::new(
+                (s.origin[0] - self.w.o[0]) as f32,
+                (s.origin[1] - self.w.o[1]) as f32,
+                (s.origin[2] - self.w.o[2]) as f32,
+            );
+            s.query(
+                (lo - shift).to_array().into(),
+                (hi - shift).to_array().into(),
+                &mut |_, t| {
+                    let t = t.map(|p| Vec3::from(p.to_array()) + shift);
+                    let (a, b) = (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
+                    if a.cmple(hi).all() && b.cmpge(lo).all() {
+                        f(t);
+                    }
+                },
+            );
         }
     }
 
@@ -141,13 +162,19 @@ impl Scene<'_> {
         let mut s = 0.0;
         while s <= len {
             let p = start + dir * s;
-            let Some(g) = self.height(p.x, p.z) else { return (s, None) };
+            let Some(g) = self.height(p.x, p.z) else {
+                return (s, None);
+            };
             if last.is_some_and(|l: f32| (g - l).abs() > step_up) {
                 return (s, None);
             }
             last = Some(g);
             let mut hit = None;
-            self.triangles(Vec3::new(p.x - 1.7, g + 0.6, p.z - 1.7), Vec3::new(p.x + 1.7, g + 3.6, p.z + 1.7), &mut |t| hit = hit.or(Some((t[0] + t[1] + t[2]) / 3.0)));
+            self.triangles(
+                Vec3::new(p.x - 1.7, g + 0.6, p.z - 1.7),
+                Vec3::new(p.x + 1.7, g + 3.6, p.z + 1.7),
+                &mut |t| hit = hit.or(Some((t[0] + t[1] + t[2]) / 3.0)),
+            );
             if hit.is_some() {
                 return (s, hit);
             }
@@ -179,7 +206,11 @@ fn inside(p: Vec3, lo: Vec3, hi: Vec3, pad: f32) -> bool {
 fn boxes(scene: &Scene<'_>, radius: f32) -> Vec<(Vec3, Vec3, u32)> {
     let mut out = Vec::new();
     for s in &scene.sectors {
-        let shift = Vec3::new((s.origin[0] - scene.w.o[0]) as f32, (s.origin[1] - scene.w.o[1]) as f32, (s.origin[2] - scene.w.o[2]) as f32);
+        let shift = Vec3::new(
+            (s.origin[0] - scene.w.o[0]) as f32,
+            (s.origin[1] - scene.w.o[1]) as f32,
+            (s.origin[2] - scene.w.o[2]) as f32,
+        );
         for p in s.placed() {
             let (lo, hi) = (Vec3::from(p.min) + shift, Vec3::from(p.max) + shift);
             let c = (lo + hi) * 0.5;
@@ -197,10 +228,17 @@ fn boxes(scene: &Scene<'_>, radius: f32) -> Vec<(Vec3, Vec3, u32)> {
 
 /// A head-on run at a box that passes `fits`. With `face`, what is met must
 /// stand across the whole width of the truck (a wall, not a post or an edge).
-fn find_head_on(scene: &Scene<'_>, all: &[(Vec3, Vec3, u32)], face: bool, fits: impl Fn(Vec3, f32, u32) -> bool) -> Option<Site> {
+fn find_head_on(
+    scene: &Scene<'_>,
+    all: &[(Vec3, Vec3, u32)],
+    face: bool,
+    fits: impl Fn(Vec3, f32, u32) -> bool,
+) -> Option<Site> {
     for &(lo, hi, kind) in all {
         let (c, size) = ((lo + hi) * 0.5, hi - lo);
-        let Some(g) = scene.height(c.x, c.z) else { continue };
+        let Some(g) = scene.height(c.x, c.z) else {
+            continue;
+        };
         if !fits(size, lo.y - g, kind) {
             continue;
         }
@@ -215,11 +253,17 @@ fn find_head_on(scene: &Scene<'_>, all: &[(Vec3, Vec3, u32)], face: bool, fits: 
                 continue;
             }
             let at = back + dir * (free + 0.5);
-            let Some(g) = scene.height((at - dir * 3.0).x, (at - dir * 3.0).z) else { continue };
+            let Some(g) = scene.height((at - dir * 3.0).x, (at - dir * 3.0).z) else {
+                continue;
+            };
             let stands = |side: f32| {
                 let p = at + across * side;
                 let mut n = 0;
-                scene.triangles(Vec3::new(p.x - 0.9, g + 0.8, p.z - 0.9), Vec3::new(p.x + 0.9, g + 2.6, p.z + 0.9), &mut |_| n += 1);
+                scene.triangles(
+                    Vec3::new(p.x - 0.9, g + 0.8, p.z - 0.9),
+                    Vec3::new(p.x + 0.9, g + 2.6, p.z + 0.9),
+                    &mut |_| n += 1,
+                );
                 n > 0
             };
             if face && ![-1.2, -0.6, 0.0, 0.6, 1.2].into_iter().all(stands) {
@@ -227,7 +271,14 @@ fn find_head_on(scene: &Scene<'_>, all: &[(Vec3, Vec3, u32)], face: bool, fits: 
             }
             let start = back + dir * BEHIND;
             let y = scene.height(start.x, start.z)?;
-            return Some(Site { start: Vec3::new(start.x, y, start.z), dir, reach: free - BEHIND, middle: c, size, along: Vec3::ZERO });
+            return Some(Site {
+                start: Vec3::new(start.x, y, start.z),
+                dir,
+                reach: free - BEHIND,
+                middle: c,
+                size,
+                along: Vec3::ZERO,
+            });
         }
     }
     None
@@ -237,24 +288,42 @@ fn find_head_on(scene: &Scene<'_>, all: &[(Vec3, Vec3, u32)], face: bool, fits: 
 fn find_rail(scene: &Scene<'_>, all: &[(Vec3, Vec3, u32)]) -> Option<Site> {
     let (mut low, mut thin, mut nearest) = (0, 0, 0.0f32);
     // A low rail first; where the spot has none, any straight upright face.
-    let found = find_rail_in(scene, all, 1.8, &mut low, &mut thin, &mut nearest).or_else(|| find_rail_in(scene, all, 60.0, &mut low, &mut thin, &mut nearest));
+    let found = find_rail_in(scene, all, 1.8, &mut low, &mut thin, &mut nearest)
+        .or_else(|| find_rail_in(scene, all, 60.0, &mut low, &mut thin, &mut nearest));
     if found.is_none() {
-        println!("  rails: {low} stretches of the right height, {thin} of them thin and straight, longest clear run toward one {nearest:.0} m");
+        println!(
+            "  rails: {low} stretches of the right height, {thin} of them thin and straight, longest clear run toward one {nearest:.0} m"
+        );
     }
     found
 }
 
-fn find_rail_in(scene: &Scene<'_>, all: &[(Vec3, Vec3, u32)], tallest: f32, low: &mut u32, thin: &mut u32, nearest: &mut f32) -> Option<Site> {
+fn find_rail_in(
+    scene: &Scene<'_>,
+    all: &[(Vec3, Vec3, u32)],
+    tallest: f32,
+    low: &mut u32,
+    thin: &mut u32,
+    nearest: &mut f32,
+) -> Option<Site> {
     for &(lo, hi, _) in all {
         if (hi - lo).x.max((hi - lo).z) < 4.0 {
             continue;
         }
         let mut pts: Vec<Vec3> = Vec::new();
-        scene.triangles(lo, hi, &mut |t| pts.extend(t.iter().filter(|p| inside(**p, lo, hi, 0.01))));
+        scene.triangles(lo, hi, &mut |t| {
+            pts.extend(t.iter().filter(|p| inside(**p, lo, hi, 0.01)))
+        });
         // A stretch of it: the points within 5 m of one of a few of its points.
         for seed in pts.iter().step_by((pts.len() / 12).max(1)) {
-            let near: Vec<Vec3> = pts.iter().copied().filter(|p| (p.x - seed.x).hypot(p.z - seed.z) < 5.0).collect();
-            let Some(g) = scene.height(seed.x, seed.z) else { continue };
+            let near: Vec<Vec3> = pts
+                .iter()
+                .copied()
+                .filter(|p| (p.x - seed.x).hypot(p.z - seed.z) < 5.0)
+                .collect();
+            let Some(g) = scene.height(seed.x, seed.z) else {
+                continue;
+            };
             let top = near.iter().map(|p| p.y).fold(f32::MIN, f32::max) - g;
             if near.len() < 6 || !(0.6..=tallest).contains(&top) {
                 continue;
@@ -271,16 +340,30 @@ fn find_rail_in(scene: &Scene<'_>, all: &[(Vec3, Vec3, u32)], tallest: f32, low:
             let a = 0.5 * (2.0 * xz).atan2(xx - zz);
             let along = Vec3::new(a.cos(), 0.0, a.sin());
             let across = Vec3::new(-along.z, 0.0, along.x);
-            let rms = (near.iter().map(|p| (*p - mean).dot(across).powi(2)).sum::<f32>() / near.len() as f32).sqrt();
-            let thick = near.iter().map(|p| (*p - mean).dot(across).abs()).fold(0.0, f32::max);
-            let long = near.iter().map(|p| (*p - mean).dot(along).abs()).fold(0.0, f32::max);
+            let rms = (near
+                .iter()
+                .map(|p| (*p - mean).dot(across).powi(2))
+                .sum::<f32>()
+                / near.len() as f32)
+                .sqrt();
+            let thick = near
+                .iter()
+                .map(|p| (*p - mean).dot(across).abs())
+                .fold(0.0, f32::max);
+            let long = near
+                .iter()
+                .map(|p| (*p - mean).dot(along).abs())
+                .fold(0.0, f32::max);
             *low += 1;
             if rms > 0.3 || thick > 1.2 || long < 3.5 {
                 continue;
             }
             // Not something the ground has too (a raised island the wheels would climb).
             let beside = |s: f32| scene.height((mean + across * s).x, (mean + across * s).z);
-            let (Some(on), Some(left), Some(right)) = (beside(0.0), beside(-2.5), beside(2.5)) else { continue };
+            let (Some(on), Some(left), Some(right)) = (beside(0.0), beside(-2.5), beside(2.5))
+            else {
+                continue;
+            };
             if (on - left).abs() > 0.2 || (on - right).abs() > 0.2 {
                 continue;
             }
@@ -288,7 +371,11 @@ fn find_rail_in(scene: &Scene<'_>, all: &[(Vec3, Vec3, u32)], tallest: f32, low:
             for (way, side) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
                 let turn = 15f32.to_radians() * side;
                 let f = along * way;
-                let dir = Vec3::new(f.x * turn.cos() - f.z * turn.sin(), 0.0, f.x * turn.sin() + f.z * turn.cos());
+                let dir = Vec3::new(
+                    f.x * turn.cos() - f.z * turn.sin(),
+                    0.0,
+                    f.x * turn.sin() + f.z * turn.cos(),
+                );
                 let back = Vec3::new(mean.x, 0.0, mean.z) - dir * (RUN + BEHIND);
                 let (free, hit) = scene.march(back, dir, RUN + BEHIND + 4.0, 0.12);
                 let met = hit.is_some_and(|h| (h.x - mean.x).hypot(h.z - mean.z) < 12.0);
@@ -298,7 +385,14 @@ fn find_rail_in(scene: &Scene<'_>, all: &[(Vec3, Vec3, u32)], tallest: f32, low:
                 if free >= RUN + BEHIND - 14.0 && met {
                     let start = back + dir * BEHIND;
                     let y = scene.height(start.x, start.z)?;
-                    return Some(Site { start: Vec3::new(start.x, y, start.z), dir, reach: free - BEHIND, middle: mean, size: Vec3::new(2.0 * long, top, 2.0 * thick), along });
+                    return Some(Site {
+                        start: Vec3::new(start.x, y, start.z),
+                        dir,
+                        reach: free - BEHIND,
+                        middle: mean,
+                        size: Vec3::new(2.0 * long, top, 2.0 * thick),
+                        along,
+                    });
                 }
             }
         }
@@ -310,8 +404,23 @@ fn find_rail_in(scene: &Scene<'_>, all: &[(Vec3, Vec3, u32)], tallest: f32, low:
 fn find_kerb(scene: &Scene<'_>, radius: f32) -> Option<Site> {
     const CELL: f32 = 0.5;
     let n = (2.0 * radius / CELL) as i32;
-    let h: Vec<f32> = (0..n * n).map(|i| scene.height((i % n) as f32 * CELL - radius, (i / n) as f32 * CELL - radius).unwrap_or(f32::NAN)).collect();
-    let at = |x: i32, z: i32| if x < 0 || z < 0 || x >= n || z >= n { f32::NAN } else { h[(z * n + x) as usize] };
+    let h: Vec<f32> = (0..n * n)
+        .map(|i| {
+            scene
+                .height(
+                    (i % n) as f32 * CELL - radius,
+                    (i / n) as f32 * CELL - radius,
+                )
+                .unwrap_or(f32::NAN)
+        })
+        .collect();
+    let at = |x: i32, z: i32| {
+        if x < 0 || z < 0 || x >= n || z >= n {
+            f32::NAN
+        } else {
+            h[(z * n + x) as usize]
+        }
+    };
     let mut best: Option<(f32, Site)> = None;
     for z in 0..n {
         for x in 0..n {
@@ -322,8 +431,12 @@ fn find_kerb(scene: &Scene<'_>, radius: f32) -> Option<Site> {
                     continue;
                 }
                 // Level for 4 m before and 3 m after, and the same step 1.5 m to each side.
-                let level = (1..=8).all(|k| (at(x - dx * k, z - dz * k) - low).abs() < 0.04) && (2..=7).all(|k| (at(x + dx * k, z + dz * k) - high).abs() < 0.05);
-                let wide = [-3, 3].iter().all(|s| (at(x + dz * s, z + dx * s) - low).abs() < 0.04 && (at(x + dx + dz * s, z + dz + dx * s) - high).abs() < 0.05);
+                let level = (1..=8).all(|k| (at(x - dx * k, z - dz * k) - low).abs() < 0.04)
+                    && (2..=7).all(|k| (at(x + dx * k, z + dz * k) - high).abs() < 0.05);
+                let wide = [-3, 3].iter().all(|s| {
+                    (at(x + dz * s, z + dx * s) - low).abs() < 0.04
+                        && (at(x + dx + dz * s, z + dz + dx * s) - high).abs() < 0.05
+                });
                 if !level || !wide {
                     continue;
                 }
@@ -338,7 +451,17 @@ fn find_kerb(scene: &Scene<'_>, radius: f32) -> Option<Site> {
                 if hit.is_none() && free >= 35.0 + BEHIND + 14.0 {
                     let start = back + dir * BEHIND;
                     if let Some(y) = scene.height(start.x, start.z) {
-                        best = Some((far, Site { start: Vec3::new(start.x, y, start.z), dir, reach: 35.0, middle: edge, size: Vec3::new(0.0, step, 0.0), along: Vec3::ZERO }));
+                        best = Some((
+                            far,
+                            Site {
+                                start: Vec3::new(start.x, y, start.z),
+                                dir,
+                                reach: 35.0,
+                                middle: edge,
+                                size: Vec3::new(0.0, step, 0.0),
+                                along: Vec3::ZERO,
+                            },
+                        ));
                     }
                 }
             }
@@ -357,28 +480,87 @@ type Runs = [(&'static str, Option<Site>, f32, bool, bool); 5];
 fn pad_sites(world: &mut World) -> Runs {
     let origin = [f64::from(PAD.x) * 4000.0, 0.0, f64::from(PAD.z) * 4000.0];
     world.o = [origin[0] + 2000.0, 0.0, origin[2] + 2000.0];
-    let flat = [[0.0, 0.0, 0.0], [4000.0, 0.0, 0.0], [4000.0, 0.0, 4000.0], [0.0, 0.0, 4000.0]];
-    world.ground.insert(SectorCollision::from_triangles(PAD, origin, &flat, &[[0, 2, 1], [0, 3, 2]]));
+    let flat = [
+        [0.0, 0.0, 0.0],
+        [4000.0, 0.0, 0.0],
+        [4000.0, 0.0, 4000.0],
+        [0.0, 0.0, 4000.0],
+    ];
+    world.ground.insert(SectorCollision::from_triangles(
+        PAD,
+        origin,
+        &flat,
+        &[[0, 2, 1], [0, 3, 2]],
+    ));
     let (mut v, mut t): (Vec<[f32; 3]>, Vec<[u32; 3]>) = (Vec::new(), Vec::new());
     let mut quad = |a: [f32; 3], b: [f32; 3], top: f32| {
         let n = v.len() as u32;
-        v.extend([[a[0] + 2000.0, a[1], a[2] + 2000.0], [b[0] + 2000.0, b[1], b[2] + 2000.0], [b[0] + 2000.0, top, b[2] + 2000.0], [a[0] + 2000.0, top, a[2] + 2000.0]]);
+        v.extend([
+            [a[0] + 2000.0, a[1], a[2] + 2000.0],
+            [b[0] + 2000.0, b[1], b[2] + 2000.0],
+            [b[0] + 2000.0, top, b[2] + 2000.0],
+            [a[0] + 2000.0, top, a[2] + 2000.0],
+        ]);
         t.extend([[n, n + 1, n + 2], [n, n + 2, n + 3]]);
     };
     quad([-10.0, 0.0, -100.0], [10.0, 0.0, -100.0], 4.0);
-    let c = [[99.85, -100.15], [100.15, -100.15], [100.15, -99.85], [99.85, -99.85]];
+    let c = [
+        [99.85, -100.15],
+        [100.15, -100.15],
+        [100.15, -99.85],
+        [99.85, -99.85],
+    ];
     for i in 0..4 {
-        quad([c[i][0], 0.0, c[i][1]], [c[(i + 1) % 4][0], 0.0, c[(i + 1) % 4][1]], 6.0);
+        quad(
+            [c[i][0], 0.0, c[i][1]],
+            [c[(i + 1) % 4][0], 0.0, c[(i + 1) % 4][1]],
+            6.0,
+        );
     }
     quad([200.0, 0.0, -60.0], [200.0, 0.0, -260.0], 0.8);
-    world.fixed = Some(ObstacleView::of(&[Arc::new(SectorCollide::from_triangles(PAD, origin, &v, &t))]));
+    world.fixed = Some(ObstacleView::of(&[Arc::new(
+        SectorCollide::from_triangles(PAD, origin, &v, &t),
+    )]));
     let turn = 15f32.to_radians();
     let ahead = Vec3::NEG_Z;
-    let site = |start: Vec3, dir: Vec3, middle: Vec3, size: Vec3, along: Vec3| Some(Site { start, dir, reach: 100.0, middle, size, along });
-    let wall = site(Vec3::ZERO, ahead, Vec3::new(0.0, 2.0, -100.0), Vec3::new(20.0, 4.0, 0.0), Vec3::ZERO);
-    let pole = site(Vec3::new(100.0, 0.0, 0.0), ahead, Vec3::new(100.0, 3.0, -100.0), Vec3::new(0.3, 6.0, 0.3), Vec3::ZERO);
-    let rail = site(Vec3::new(200.0 - 100.0 * turn.sin(), 0.0, 0.0), Vec3::new(turn.sin(), 0.0, -turn.cos()), Vec3::new(200.0, 0.4, -100.0 * turn.cos()), Vec3::new(0.0, 0.8, 200.0), Vec3::Z);
-    [("wall, head on", wall, 30.0, false, false), ("post, head on", pole, 30.0, false, false), ("rail at 15 degrees", rail, 30.0, false, false), ("rail at 15 degrees, with trailer", rail, 30.0, false, true), ("wall, with trailer", wall, 30.0, false, true)]
+    let site = |start: Vec3, dir: Vec3, middle: Vec3, size: Vec3, along: Vec3| {
+        Some(Site {
+            start,
+            dir,
+            reach: 100.0,
+            middle,
+            size,
+            along,
+        })
+    };
+    let wall = site(
+        Vec3::ZERO,
+        ahead,
+        Vec3::new(0.0, 2.0, -100.0),
+        Vec3::new(20.0, 4.0, 0.0),
+        Vec3::ZERO,
+    );
+    let pole = site(
+        Vec3::new(100.0, 0.0, 0.0),
+        ahead,
+        Vec3::new(100.0, 3.0, -100.0),
+        Vec3::new(0.3, 6.0, 0.3),
+        Vec3::ZERO,
+    );
+    let rail = site(
+        Vec3::new(200.0 - 100.0 * turn.sin(), 0.0, 0.0),
+        Vec3::new(turn.sin(), 0.0, -turn.cos()),
+        Vec3::new(200.0, 0.4, -100.0 * turn.cos()),
+        Vec3::new(0.0, 0.8, 200.0),
+        Vec3::Z,
+    );
+    [
+        ("wall, head on", wall, 30.0, false, false),
+        ("post, head on", pole, 30.0, false, false),
+        ("rail at 15 degrees", rail, 30.0, false, false),
+        ("rail at 15 degrees, with trailer", rail, 30.0, false, true),
+        ("wall, with trailer", wall, 30.0, false, true),
+    ]
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -410,29 +592,72 @@ struct Out {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run(world: &mut World, spec: &TruckSpec, trailer: Option<(&TrailerSpec, f32)>, site: &Site, speed: f32, kerb: bool, tick_ns: &mut Vec<u32>, touch_ns: &mut Vec<u32>) -> Out {
+fn run(
+    world: &mut World,
+    spec: &TruckSpec,
+    trailer: Option<(&TrailerSpec, f32)>,
+    site: &Site,
+    speed: f32,
+    kerb: bool,
+    tick_ns: &mut Vec<u32>,
+    touch_ns: &mut Vec<u32>,
+) -> Out {
     let tuning = ContactTuning::default();
     let trace = std::env::var("COLLIDE_TRACE").is_ok();
     if trace {
-        println!("  run: start {:.1?} dir {:.2?} reach {:.1} target {:.1?} size {:.1?}", site.start.to_array(), site.dir.to_array(), site.reach, site.middle.to_array(), site.size.to_array());
+        println!(
+            "  run: start {:.1?} dir {:.2?} reach {:.1} target {:.1?} size {:.1?}",
+            site.start.to_array(),
+            site.dir.to_array(),
+            site.reach,
+            site.middle.to_array(),
+            site.size.to_array()
+        );
     }
-    let mut truck = Truck::new(spec.clone(), Tuning::default(), world.at(site.start + Vec3::Y * 0.03), [f64::from(site.dir.x), f64::from(site.dir.z)]);
+    let mut truck = Truck::new(
+        spec.clone(),
+        Tuning::default(),
+        world.at(site.start + Vec3::Y * 0.03),
+        [f64::from(site.dir.x), f64::from(site.dir.z)],
+    );
     if let Some((t, cargo)) = trailer {
         truck.attach_trailer(t.clone(), cargo);
     }
-    let mut out = Out { upright: 1.0, trailer_upright: 1.0, slowest: f32::MAX, finite: true, ..Out::default() };
+    let mut out = Out {
+        upright: 1.0,
+        trailer_upright: 1.0,
+        slowest: f32::MAX,
+        finite: true,
+        ..Out::default()
+    };
     let mut report = ContactReport::default();
     let mut first: Option<(u64, f32)> = None;
     let (mut last_speed, mut travel, mut last_over) = (0.0f32, 0.0f32, 0.0f32);
     for tick in 0..90 * HZ {
         let pos = truck.position();
         let view = world.ground_view(pos);
-        let obstacles: ObstacleView = world.fixed.clone().unwrap_or_else(|| world.streamer.view_complete(pos));
-        let throttle = if first.is_some() { 1.0 } else { ((speed - last_speed) * 0.8).clamp(0.0, 1.0) };
+        let obstacles: ObstacleView = world
+            .fixed
+            .clone()
+            .unwrap_or_else(|| world.streamer.view_complete(pos));
+        let throttle = if first.is_some() {
+            1.0
+        } else {
+            ((speed - last_speed) * 0.8).clamp(0.0, 1.0)
+        };
         let before = ALLOCATIONS.with(Cell::get);
         let touching = report.ticks_touching;
         let started = Instant::now();
-        let s = truck.tick_with_obstacles(Controls { throttle, ..Controls::default() }, &view, &obstacles, &tuning, &mut report);
+        let s = truck.tick_with_obstacles(
+            Controls {
+                throttle,
+                ..Controls::default()
+            },
+            &view,
+            &obstacles,
+            &tuning,
+            &mut report,
+        );
         let ns = started.elapsed().as_nanos().min(u128::from(u32::MAX)) as u32;
         out.allocations += ALLOCATIONS.with(Cell::get) - before;
         tick_ns.push(ns);
@@ -444,7 +669,11 @@ fn run(world: &mut World, spec: &TruckSpec, trailer: Option<(&TrailerSpec, f32)>
         let p = world.rel(s.position);
         let rot = Quat::from_array(s.orientation);
         travel = (p - site.start).dot(site.dir);
-        out.finite &= s.position.iter().all(|v| v.is_finite()) && s.velocity.iter().chain(&s.angular_velocity).all(|v| v.is_finite());
+        out.finite &= s.position.iter().all(|v| v.is_finite())
+            && s.velocity
+                .iter()
+                .chain(&s.angular_velocity)
+                .all(|v| v.is_finite());
         if !out.finite {
             break;
         }
@@ -452,7 +681,11 @@ fn run(world: &mut World, spec: &TruckSpec, trailer: Option<(&TrailerSpec, f32)>
         // Height over the ground under the truck. A sample that jumps 2 m in one
         // tick is the ray finding another layer of ground (a gap, a bridge edge),
         // not the truck: it is left out.
-        if let Some(h) = view.cast([s.position[0], s.position[1] + 3.0, s.position[2]], [0.0, -1.0, 0.0], 50.0) {
+        if let Some(h) = view.cast(
+            [s.position[0], s.position[1] + 3.0, s.position[2]],
+            [0.0, -1.0, 0.0],
+            50.0,
+        ) {
             let over = h.distance - 3.0;
             if (over - last_over).abs() < 2.0 {
                 out.lift = out.lift.max(over);
@@ -460,11 +693,14 @@ fn run(world: &mut World, spec: &TruckSpec, trailer: Option<(&TrailerSpec, f32)>
             }
         }
         if let Some(t) = truck.trailer_state() {
-            out.trailer_upright = out.trailer_upright.min((Quat::from_array(t.orientation) * Vec3::Y).y);
+            out.trailer_upright = out
+                .trailer_upright
+                .min((Quat::from_array(t.orientation) * Vec3::Y).y);
             out.gap = out.gap.max(t.pivot_gap);
         }
         let forward = rot * Vec3::NEG_Z;
-        out.turned = forward.x.atan2(forward.z).to_degrees() - site.dir.x.atan2(site.dir.z).to_degrees();
+        out.turned =
+            forward.x.atan2(forward.z).to_degrees() - site.dir.x.atan2(site.dir.z).to_degrees();
         if kerb {
             // Speed before: 5 m short of the kerb. Done 12 m past it.
             if travel < site.reach - 5.0 - 3.0 {
@@ -494,7 +730,18 @@ fn run(world: &mut World, spec: &TruckSpec, trailer: Option<(&TrailerSpec, f32)>
             }
         }
         if trace && tick % 30 == 0 {
-            println!("    t {:5.1} s side {:+.2} m travel {:6.1} m speed {:5.1} mph y {:+.2} up {:.3} contacts {} depth {:.3} missing {}", tick as f32 / HZ as f32, (p - site.start).dot(Vec3::new(-site.dir.z, 0.0, site.dir.x)), travel, s.speed / MPH, p.y, (rot * Vec3::Y).y, report.last_contacts, report.last_depth, report.ticks_missing);
+            println!(
+                "    t {:5.1} s side {:+.2} m travel {:6.1} m speed {:5.1} mph y {:+.2} up {:.3} contacts {} depth {:.3} missing {}",
+                tick as f32 / HZ as f32,
+                (p - site.start).dot(Vec3::new(-site.dir.z, 0.0, site.dir.x)),
+                travel,
+                s.speed / MPH,
+                p.y,
+                (rot * Vec3::Y).y,
+                report.last_contacts,
+                report.last_depth,
+                report.ticks_missing
+            );
         }
         last_speed = s.speed;
     }
@@ -515,14 +762,33 @@ fn main() -> Result<()> {
     });
     wts_trace::init("main");
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let game = take(&mut args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
-    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()));
-    let cache = PathBuf::from(take(&mut args, "--cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
+    let game = take(&mut args, "--game")
+        .or_else(|| std::env::var("WTS_GAME").ok())
+        .unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let cook = PathBuf::from(
+        take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()),
+    );
+    let cache = PathBuf::from(
+        take(&mut args, "--cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()),
+    );
     let map = take(&mut args, "--map").unwrap_or_else(|| "usa".into());
     let truck_name = take(&mut args, "--truck").unwrap_or_else(|| "kenworth.w900".into());
-    let no_pad = args.iter().position(|a| a == "--no-pad").map(|i| args.remove(i)).is_some();
-    let radius: f32 = take(&mut args, "--radius").and_then(|a| a.parse().ok()).unwrap_or(250.0);
-    let mut spots: Vec<(String, f64, f64)> = args.iter().filter_map(|a| a.split_once(':')).filter_map(|(n, p)| p.split_once(',').and_then(|(x, z)| Some((n.to_string(), x.parse().ok()?, z.parse().ok()?)))).collect();
+    let no_pad = args
+        .iter()
+        .position(|a| a == "--no-pad")
+        .map(|i| args.remove(i))
+        .is_some();
+    let radius: f32 = take(&mut args, "--radius")
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(250.0);
+    let mut spots: Vec<(String, f64, f64)> = args
+        .iter()
+        .filter_map(|a| a.split_once(':'))
+        .filter_map(|(n, p)| {
+            p.split_once(',')
+                .and_then(|(x, z)| Some((n.to_string(), x.parse().ok()?, z.parse().ok()?)))
+        })
+        .collect();
     if spots.is_empty() {
         spots.push(("barstow".into(), -95851.8, 12555.4));
     }
@@ -531,9 +797,29 @@ fn main() -> Result<()> {
     }
 
     let vfs = Arc::new(Vfs::open(Path::new(&game)).with_context(|| game.clone())?);
-    let spec = TruckSpec::load(&vfs, &TruckChoice { truck: &truck_name, chassis: Some("6x4_mid"), engine: Some("isx15_550"), transmission: Some("18_speed_retarder") }).or_else(|_| TruckSpec::load(&vfs, &TruckChoice { truck: &truck_name, ..TruckChoice::default() }))?;
+    let spec = TruckSpec::load(
+        &vfs,
+        &TruckChoice {
+            truck: &truck_name,
+            chassis: Some("6x4_mid"),
+            engine: Some("isx15_550"),
+            transmission: Some("18_speed_retarder"),
+        },
+    )
+    .or_else(|_| {
+        TruckSpec::load(
+            &vfs,
+            &TruckChoice {
+                truck: &truck_name,
+                ..TruckChoice::default()
+            },
+        )
+    })?;
     let trailer_spec = TrailerSpec::load(&vfs, &TrailerChoice::ATS_DRY_VAN)?;
-    println!("truck {} / {}, {:.0} kg; trailer with 20,000 kg of cargo for the trailer run", spec.truck, spec.chassis, spec.mass_kg);
+    println!(
+        "truck {} / {}, {:.0} kg; trailer with 20,000 kg of cargo for the trailer run",
+        spec.truck, spec.chassis, spec.mass_kg
+    );
     let defs = Arc::new(WorldDefs::load(&vfs));
     let index = cook.join("index.wtsi");
     let jobs = Jobs::new(0);
@@ -543,47 +829,101 @@ fn main() -> Result<()> {
     let known: Vec<SectorId> = builder.sectors().collect();
     let mut ground = CollisionWorld::new();
     ground.set_known(known.iter().copied().chain([PAD]));
-    let mut world = World { jobs, builder, store, ground, streamer, o: [0.0; 3], fixed: None };
+    let mut world = World {
+        jobs,
+        builder,
+        store,
+        ground,
+        streamer,
+        o: [0.0; 3],
+        fixed: None,
+    };
 
     let (mut tick_ns, mut touch_ns): (Vec<u32>, Vec<u32>) = (Vec::new(), Vec::new());
     let (mut failed, mut allocations, mut ticks) = (0, 0u64, 0u64);
     let mut table = vec!["| spot | run | target | speed before | 0.5 s after | at the end | went on | deepest overlap | most contact points | upright (1 = level) | lift | same hash twice | verdict |".to_string(), "|---|---|---|---|---|---|---|---|---|---|---|---|---|".to_string()];
     for (name, x, z) in &spots {
-        let sites: Runs = if name == "pad" { pad_sites(&mut world) } else {
-        world.fixed = None;
-        let view = world.ground_view([*x, 0.0, *z]);
-        let y = view.cast([*x, 4000.0, *z], [0.0, -1.0, 0.0], 8000.0).map_or(0.0, |h| 4000.0 - f64::from(h.distance));
-        world.o = [*x, y, *z];
-        // The obstacle sectors around the spot.
-        let r = f64::from(radius) + 120.0;
-        let (lo, hi) = (sector_of(x - r, z - r), sector_of(x + r, z + r));
-        let ids: Vec<SectorId> = (lo.x..=hi.x).flat_map(|sx| (lo.z..=hi.z).map(move |sz| SectorId::new(sx, sz))).filter(|id| known.contains(id)).collect();
-        let waited = Instant::now();
-        world.streamer.view_complete(world.o);
-        let mut sectors = Vec::new();
-        for id in &ids {
-            while world.streamer.sector(*id).is_none() && waited.elapsed() < Duration::from_secs(60) {
-                // The loader follows the point it is asked about.
-                let c = [f64::from(id.x) * 4000.0 + 2000.0, 0.0, f64::from(id.z) * 4000.0 + 2000.0];
-                world.streamer.view([c[0].clamp(x - r, x + r), 0.0, c[2].clamp(z - r, z + r)]);
-                std::thread::sleep(Duration::from_millis(5));
+        let sites: Runs = if name == "pad" {
+            pad_sites(&mut world)
+        } else {
+            world.fixed = None;
+            let view = world.ground_view([*x, 0.0, *z]);
+            let y = view
+                .cast([*x, 4000.0, *z], [0.0, -1.0, 0.0], 8000.0)
+                .map_or(0.0, |h| 4000.0 - f64::from(h.distance));
+            world.o = [*x, y, *z];
+            // The obstacle sectors around the spot.
+            let r = f64::from(radius) + 120.0;
+            let (lo, hi) = (sector_of(x - r, z - r), sector_of(x + r, z + r));
+            let ids: Vec<SectorId> = (lo.x..=hi.x)
+                .flat_map(|sx| (lo.z..=hi.z).map(move |sz| SectorId::new(sx, sz)))
+                .filter(|id| known.contains(id))
+                .collect();
+            let waited = Instant::now();
+            world.streamer.view_complete(world.o);
+            let mut sectors = Vec::new();
+            for id in &ids {
+                while world.streamer.sector(*id).is_none()
+                    && waited.elapsed() < Duration::from_secs(60)
+                {
+                    // The loader follows the point it is asked about.
+                    let c = [
+                        f64::from(id.x) * 4000.0 + 2000.0,
+                        0.0,
+                        f64::from(id.z) * 4000.0 + 2000.0,
+                    ];
+                    world
+                        .streamer
+                        .view([c[0].clamp(x - r, x + r), 0.0, c[2].clamp(z - r, z + r)]);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                sectors.extend(world.streamer.sector(*id));
             }
-            sectors.extend(world.streamer.sector(*id));
-        }
-        world.streamer.view(world.o);
-        for l in world.streamer.loads().iter().filter(|l| ids.contains(&l.id)) {
-            println!("{name}: obstacles of sector {} {}: {:.1} ms ({}), {:.2} MiB, {} triangles", l.id.x, l.id.z, l.ms, if l.cached { "from the cache" } else { "built" }, l.bytes as f64 / 1048576.0, l.triangles);
-        }
-        {
-            let scene = Scene { w: &world, ground: view, sectors };
-            let all = boxes(&scene, radius);
-            let wall = find_head_on(&scene, &all, true, |size, base, kind| kind != 0 && size.y >= 3.5 && size.x.min(size.z) >= 5.0 && size.x.max(size.z) >= 9.0 && base < 0.5);
-            let pole = find_head_on(&scene, &all, false, |size, base, _| size.x.max(size.z) <= 0.7 && size.y >= 2.5 && base < 0.6);
-            let rail = find_rail(&scene, &all);
-            let kerb = find_kerb(&scene, radius.min(150.0));
-            println!("{name}: {} placed obstacles within {radius} m", all.len());
-            [("wall, head on", wall, 30.0, false, false), ("pole, head on", pole, 30.0, false, false), ("rail or wall face at 15 degrees", rail, 30.0, false, false), ("kerb", kerb, 10.0, true, false), ("wall, with trailer", wall, 30.0, false, true)]
-        }
+            world.streamer.view(world.o);
+            for l in world
+                .streamer
+                .loads()
+                .iter()
+                .filter(|l| ids.contains(&l.id))
+            {
+                println!(
+                    "{name}: obstacles of sector {} {}: {:.1} ms ({}), {:.2} MiB, {} triangles",
+                    l.id.x,
+                    l.id.z,
+                    l.ms,
+                    if l.cached { "from the cache" } else { "built" },
+                    l.bytes as f64 / 1048576.0,
+                    l.triangles
+                );
+            }
+            {
+                let scene = Scene {
+                    w: &world,
+                    ground: view,
+                    sectors,
+                };
+                let all = boxes(&scene, radius);
+                let wall = find_head_on(&scene, &all, true, |size, base, kind| {
+                    kind != 0
+                        && size.y >= 3.5
+                        && size.x.min(size.z) >= 5.0
+                        && size.x.max(size.z) >= 9.0
+                        && base < 0.5
+                });
+                let pole = find_head_on(&scene, &all, false, |size, base, _| {
+                    size.x.max(size.z) <= 0.7 && size.y >= 2.5 && base < 0.6
+                });
+                let rail = find_rail(&scene, &all);
+                let kerb = find_kerb(&scene, radius.min(150.0));
+                println!("{name}: {} placed obstacles within {radius} m", all.len());
+                [
+                    ("wall, head on", wall, 30.0, false, false),
+                    ("pole, head on", pole, 30.0, false, false),
+                    ("rail or wall face at 15 degrees", rail, 30.0, false, false),
+                    ("kerb", kerb, 10.0, true, false),
+                    ("wall, with trailer", wall, 30.0, false, true),
+                ]
+            }
         };
         for (label, site, mph, kerb, with_trailer) in sites {
             let Some(site) = site else {
@@ -592,12 +932,34 @@ fn main() -> Result<()> {
                 continue;
             };
             let trailer = with_trailer.then_some((&trailer_spec, 20_000.0));
-            let a = run(&mut world, &spec, trailer, &site, mph * MPH, kerb, &mut tick_ns, &mut touch_ns);
-            let b = run(&mut world, &spec, trailer, &site, mph * MPH, kerb, &mut Vec::new(), &mut Vec::new());
+            let a = run(
+                &mut world,
+                &spec,
+                trailer,
+                &site,
+                mph * MPH,
+                kerb,
+                &mut tick_ns,
+                &mut touch_ns,
+            );
+            let b = run(
+                &mut world,
+                &spec,
+                trailer,
+                &site,
+                mph * MPH,
+                kerb,
+                &mut Vec::new(),
+                &mut Vec::new(),
+            );
             let same = a.hash == b.hash && a.end_at == b.end_at;
             allocations += a.allocations + b.allocations;
             ticks += a.ticks + b.ticks;
-            let stood = a.finite && a.upright > 0.9 && a.trailer_upright > 0.9 && a.lift < 0.35 && a.gap < 0.05;
+            let stood = a.finite
+                && a.upright > 0.9
+                && a.trailer_upright > 0.9
+                && a.lift < 0.35
+                && a.gap < 0.05;
             let ok = same
                 && stood
                 && if kerb {
@@ -606,9 +968,14 @@ fn main() -> Result<()> {
                     // Deflected along the rail, not through it: still on its side.
                     let across = Vec3::new(-site.along.z, 0.0, site.along.x);
                     let side = |p: Vec3| (p - site.middle).dot(across);
-                    a.touched > 0 && side(world.rel(a.end_at)) * side(site.start) > 0.0 && a.report.deepest < 0.6
+                    a.touched > 0
+                        && side(world.rel(a.end_at)) * side(site.start) > 0.0
+                        && a.report.deepest < 0.6
                 } else {
-                    a.touched > 0 && a.went_on < 1.5 && a.after.abs() < 0.5 * a.before && a.report.deepest < 0.6
+                    a.touched > 0
+                        && a.went_on < 1.5
+                        && a.after.abs() < 0.5 * a.before
+                        && a.report.deepest < 0.6
                 };
             failed += usize::from(!ok);
             let m = world.at(site.middle);
@@ -638,16 +1005,45 @@ fn main() -> Result<()> {
     for line in &table {
         println!("{line}");
     }
-    println!("(kerb rows: the second speed column is the slowest speed while crossing; \"went on\" is not measured)");
+    println!(
+        "(kerb rows: the second speed column is the slowest speed while crossing; \"went on\" is not measured)"
+    );
     let stat = |v: &mut Vec<u32>| {
         v.sort_unstable();
-        if v.is_empty() { (0.0, 0.0, 0.0) } else { (v.iter().map(|n| f64::from(*n)).sum::<f64>() / v.len() as f64 / 1e6, f64::from(v[(v.len() - 1) * 99 / 100]) / 1e6, f64::from(v[v.len() - 1]) / 1e6) }
+        if v.is_empty() {
+            (0.0, 0.0, 0.0)
+        } else {
+            (
+                v.iter().map(|n| f64::from(*n)).sum::<f64>() / v.len() as f64 / 1e6,
+                f64::from(v[(v.len() - 1) * 99 / 100]) / 1e6,
+                f64::from(v[v.len() - 1]) / 1e6,
+            )
+        }
     };
     let (all, touch) = (stat(&mut tick_ns), stat(&mut touch_ns));
-    println!("tick with collisions on: mean {:.4} ms, p99 {:.4} ms, worst {:.3} ms over {} ticks", all.0, all.1, all.2, tick_ns.len());
-    println!("ticks that touched an obstacle: mean {:.4} ms, p99 {:.4} ms, worst {:.3} ms over {} ticks", touch.0, touch.1, touch.2, touch_ns.len());
+    println!(
+        "tick with collisions on: mean {:.4} ms, p99 {:.4} ms, worst {:.3} ms over {} ticks",
+        all.0,
+        all.1,
+        all.2,
+        tick_ns.len()
+    );
+    println!(
+        "ticks that touched an obstacle: mean {:.4} ms, p99 {:.4} ms, worst {:.3} ms over {} ticks",
+        touch.0,
+        touch.1,
+        touch.2,
+        touch_ns.len()
+    );
     println!("heap allocations inside the tick: {allocations} over {ticks} ticks");
     failed += usize::from(allocations != 0);
-    println!("{}", if failed == 0 { "COLLIDE PASS" } else { "COLLIDE FAIL" });
+    println!(
+        "{}",
+        if failed == 0 {
+            "COLLIDE PASS"
+        } else {
+            "COLLIDE FAIL"
+        }
+    );
     std::process::exit(i32::from(failed != 0));
 }

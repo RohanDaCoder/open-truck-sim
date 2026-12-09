@@ -14,7 +14,12 @@ use glam::DVec3;
 use wts_cook::CookedMesh;
 use wts_stream::SectorId;
 
-use crate::gpu_types::{DrawItem, FX_AMOD, FX_DIF, FX_GLASS, FX_GRASS, FX_LEAVES, FX_MULT, FX_MSDF, FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_SIGN, FX_UNLIT, FX_WEIGHT, FX_WEIGHT_TG, FX_GROUND2, Instance, MAT_BLEND, MAT_CUTOUT, MAT_DECAL, MAT_MULT, MAT_GLOW, MAT_LIGHT, MAT_VEG, MAT_WATER, Material, NO_TEXTURE, split};
+use crate::gpu_types::{
+    DrawItem, FX_AMOD, FX_DIF, FX_GLASS, FX_GRASS, FX_GROUND2, FX_LEAVES, FX_MSDF, FX_MULT,
+    FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_SIGN, FX_UNLIT, FX_WEIGHT, FX_WEIGHT_TG, Instance,
+    MAT_BLEND, MAT_CUTOUT, MAT_DECAL, MAT_GLOW, MAT_LIGHT, MAT_MULT, MAT_VEG, MAT_WATER, Material,
+    NO_TEXTURE, split,
+};
 
 /// Everything the GPU reads, flattened.
 #[derive(Default, Clone)]
@@ -132,7 +137,22 @@ pub struct MaterialInfo {
 impl MaterialInfo {
     /// What a material that will not load becomes.
     pub fn hidden() -> Self {
-        MaterialInfo { flags: 0, tint: [1.0; 3], texture: None, hidden: true, kind: FX_DIF, layers: [None, None], nmap: None, nmap_uv: 0, height: None, height_k: 0.0, add_ambient: 0.0, specular: [0.0; 3], shininess: 1.0, k: [0; 3] }
+        MaterialInfo {
+            flags: 0,
+            tint: [1.0; 3],
+            texture: None,
+            hidden: true,
+            kind: FX_DIF,
+            layers: [None, None],
+            nmap: None,
+            nmap_uv: 0,
+            height: None,
+            height_k: 0.0,
+            add_ambient: 0.0,
+            specular: [0.0; 3],
+            shininess: 1.0,
+            k: [0; 3],
+        }
     }
 
     /// The kind to draw with once the layers were loaded: a layered effect
@@ -145,7 +165,11 @@ impl MaterialInfo {
     /// [`MaterialInfo::settled_kind`] for a kind kept apart from its info.
     pub fn settled(kind: u32, second_layer_loaded: bool) -> u32 {
         let needs_layer = !effect_slots(kind)[0].is_empty();
-        if needs_layer && !second_layer_loaded && kind != FX_LEAVES { FX_DIF } else { kind }
+        if needs_layer && !second_layer_loaded && kind != FX_LEAVES {
+            FX_DIF
+        } else {
+            kind
+        }
     }
 }
 
@@ -183,7 +207,8 @@ pub const GROUND_PAIR: char = '+';
 /// The two `.mat` paths of a generated two-layer ground material key (`/a.mat+/b.mat`), or `None` for any other
 /// key. Each half may carry its own `#rrggbb` suffix.
 pub fn ground_pair(key: &str) -> Option<(&str, &str)> {
-    key.split_once(GROUND_PAIR).filter(|(a, b)| a.contains(".mat") && b.starts_with('/'))
+    key.split_once(GROUND_PAIR)
+        .filter(|(a, b)| a.contains(".mat") && b.starts_with('/'))
 }
 
 /// The generated two-layer ground material of a quad whose materials A and B differ (spec format-unknowns, answers
@@ -197,7 +222,14 @@ pub fn ground_pair_info(a: MaterialInfo, b: &MaterialInfo) -> MaterialInfo {
         return a;
     }
     let pack = crate::gpu_types::pack_paint;
-    MaterialInfo { kind: FX_GROUND2, layers: [b.texture.clone(), None], k: [pack(b.tint), pack(b.specular), b.shininess.to_bits()], height: None, height_k: 0.0, ..a }
+    MaterialInfo {
+        kind: FX_GROUND2,
+        layers: [b.texture.clone(), None],
+        k: [pack(b.tint), pack(b.specular), b.shininess.to_bits()],
+        height: None,
+        height_k: 0.0,
+        ..a
+    }
 }
 
 /// Reads a material file. `path` may carry a `#rrggbb` suffix (a terrain
@@ -207,7 +239,9 @@ pub fn material_info(vfs: &Vfs, path: &str) -> MaterialInfo {
     if let Some((a, b)) = ground_pair(path) {
         return ground_pair_info(material_info(vfs, a), &material_info(vfs, b));
     }
-    let (file, hex) = path.rsplit_once('#').map_or((path, None), |(p, h)| (p, Some(h)));
+    let (file, hex) = path
+        .rsplit_once('#')
+        .map_or((path, None), |(p, h)| (p, Some(h)));
     match Mat::load(vfs, file) {
         Ok(m) => material_info_of(&m, hex),
         Err(e) => {
@@ -223,7 +257,9 @@ pub fn material_info(vfs: &Vfs, path: &str) -> MaterialInfo {
 /// the name's suffix, if it has one (sRGB).
 pub fn material_info_of(m: &Mat, hex: Option<&str>) -> MaterialInfo {
     let lin = |v: u32| ((v & 0xff) as f32 / 255.0).powf(2.2);
-    let color = hex.and_then(|h| u32::from_str_radix(h, 16).ok()).map_or([1.0; 3], |c| [lin(c >> 16), lin(c >> 8), lin(c)]);
+    let color = hex
+        .and_then(|h| u32::from_str_radix(h, 16).ok())
+        .map_or([1.0; 3], |c| [lin(c >> 16), lin(c >> 8), lin(c)]);
     let d = m.diffuse();
     let class = match m.class() {
         MaterialClass::AlphaTest => MAT_CUTOUT,
@@ -232,11 +268,24 @@ pub fn material_info_of(m: &Mat, hex: Option<&str>) -> MaterialInfo {
         MaterialClass::Hidden | MaterialClass::Opaque => 0,
     };
     // `billboard` (with or without `asafew`) always rejects at alpha < 0.05 (specs/effects/asafew.md 2).
-    let class = if class == 0 && m.effect.contains(".billboard") { MAT_CUTOUT } else { class };
-    let veg = if is_vegetation(&m.effect, m.base_texture()) { MAT_VEG } else { 0 };
+    let class = if class == 0 && m.effect.contains(".billboard") {
+        MAT_CUTOUT
+    } else {
+        class
+    };
+    let veg = if is_vegetation(&m.effect, m.base_texture()) {
+        MAT_VEG
+    } else {
+        0
+    };
     // Effects without a `.shadow` token have no shadow-map program in stock (specs/terrain-edges.md 4); the sector loader
     // turns this into MAT_NOCAST for ground meshes only.
-    let veg = veg | if m.effect.split('.').any(|p| p == "shadow") { 0 } else { crate::gpu_types::MAT_NO_SHADOW_FX };
+    let veg = veg
+        | if m.effect.split('.').any(|p| p == "shadow") {
+            0
+        } else {
+            crate::gpu_types::MAT_NO_SHADOW_FX
+        };
     let (kind, slots) = effect_kind(&m.effect);
     let one = |k: &str, d: f32| m.attribute(k).and_then(|v| v.first().copied()).unwrap_or(d);
     // Only effects with a `spec` part, and leaves, have a highlight (docs/materials.md section 4).
@@ -248,9 +297,18 @@ pub fn material_info_of(m: &Mat, hex: Option<&str>) -> MaterialInfo {
     // Night light (docs/day-night.md): textures that shine by their alpha, and quads that
     // only add light. The second kind is hidden by day in the shader, not left out here.
     let e = m.effect.as_str();
-    let light = (e.contains("light.tex") || e.contains("lightmap.night")) && m.base_texture().is_some();
-    let glow = if e.contains(".lum") || e.starts_with("eut2.building") { MAT_GLOW } else { 0 };
-    let class = if light { MAT_BLEND | MAT_LIGHT } else { class | glow };
+    let light =
+        (e.contains("light.tex") || e.contains("lightmap.night")) && m.base_texture().is_some();
+    let glow = if e.contains(".lum") || e.starts_with("eut2.building") {
+        MAT_GLOW
+    } else {
+        0
+    };
+    let class = if light {
+        MAT_BLEND | MAT_LIGHT
+    } else {
+        class | glow
+    };
     // Sign text is blended (smooth glyph edges); images and frames are cut out so they hide
     // each other by depth. The distance field's range is twice the padding in `aux[0]`
     // (width, height, padding), carried where other effects keep their shininess.
@@ -259,23 +317,58 @@ pub fn material_info_of(m: &Mat, hex: Option<&str>) -> MaterialInfo {
         FX_SIGN => MAT_CUTOUT,
         _ => class,
     };
-    let range = m.attribute("aux").or_else(|| m.attribute("aux[0]")).and_then(|v| v.get(2).copied()).filter(|p| *p > 0.0).map_or(5.5, |p| 2.0 * p);
-    let specular = if kind == FX_MSDF || kind == FX_SIGN { [0.0; 3] } else { specular };
+    let range = m
+        .attribute("aux")
+        .or_else(|| m.attribute("aux[0]"))
+        .and_then(|v| v.get(2).copied())
+        .filter(|p| *p > 0.0)
+        .map_or(5.5, |p| 2.0 * p);
+    let specular = if kind == FX_MSDF || kind == FX_SIGN {
+        [0.0; 3]
+    } else {
+        specular
+    };
     // Glass: the tint and its opacity for the blend (as `truck_model.rs` packs vehicle glass; SCS Blender
     // Tools eut2/glass/__init__.py). Its reflection is left off: the material names its own reflection
     // cube (`texture_reflection`), which is not read yet, and the sky stood in too bright (a price
     // totem.s black boxes went gray; stock shows them black).
     // It has a highlight though its name carries no `spec` part.
-    let three = |k: &str, d: [f32; 3]| m.attribute(k).filter(|v| v.len() >= 3).map_or(d, |v| [v[0], v[1], v[2]]);
+    let three = |k: &str, d: [f32; 3]| {
+        m.attribute(k)
+            .filter(|v| v.len() >= 3)
+            .map_or(d, |v| [v[0], v[1], v[2]])
+    };
     let (k, specular) = if kind == FX_GLASS {
         let tint = three("glass_tint_color", three("tint", [1.0; 3]));
-        let opacity = m.attribute("glass_tint_opacity").or_else(|| m.attribute("tint_opacity")).and_then(|v| v.first().copied()).unwrap_or(0.0);
-        let fresnel = m.attribute("fresnel").filter(|v| v.len() >= 2).map_or([0.07, 0.9], |v| [v[0], v[1]]);
-        (crate::gpu_types::pack_env([0.0; 3], 0, fresnel, [tint[0], tint[1], tint[2], opacity]), three("specular", [0.0; 3]))
+        let opacity = m
+            .attribute("glass_tint_opacity")
+            .or_else(|| m.attribute("tint_opacity"))
+            .and_then(|v| v.first().copied())
+            .unwrap_or(0.0);
+        let fresnel = m
+            .attribute("fresnel")
+            .filter(|v| v.len() >= 2)
+            .map_or([0.07, 0.9], |v| [v[0], v[1]]);
+        (
+            crate::gpu_types::pack_env([0.0; 3], 0, fresnel, [tint[0], tint[1], tint[2], opacity]),
+            three("specular", [0.0; 3]),
+        )
     } else if kind == FX_WEIGHT_TG {
         // Tile sizes (m) of the two layers: `texgen_0_gen`, `texgen_1_gen` (the first number of each).
-        let tile = |k: &str| m.attribute(k).and_then(|v| v.first().copied()).filter(|t| *t > 0.0).unwrap_or(8.0);
-        ([0, tile("texgen_0_gen").to_bits(), tile("texgen_1_gen").to_bits()], specular)
+        let tile = |k: &str| {
+            m.attribute(k)
+                .and_then(|v| v.first().copied())
+                .filter(|t| *t > 0.0)
+                .unwrap_or(8.0)
+        };
+        (
+            [
+                0,
+                tile("texgen_0_gen").to_bits(),
+                tile("texgen_1_gen").to_bits(),
+            ],
+            specular,
+        )
     } else {
         ([0; 3], specular)
     };
@@ -283,36 +376,82 @@ pub fn material_info_of(m: &Mat, hex: Option<&str>) -> MaterialInfo {
     // that is not the start of a `mult.dif` layer. Only on blended materials; the shader has the rule.
     let mult = {
         let p: Vec<&str> = m.effect.split('.').collect();
-        let flavor = p.iter().enumerate().any(|(i, x)| *x == "mult" && p.get(i + 1) != Some(&"dif"));
-        if flavor && class & MAT_BLEND != 0 { MAT_MULT } else { 0 }
+        let flavor = p
+            .iter()
+            .enumerate()
+            .any(|(i, x)| *x == "mult" && p.get(i + 1) != Some(&"dif"));
+        if flavor && class & MAT_BLEND != 0 {
+            MAT_MULT
+        } else {
+            0
+        }
     };
     // Single-layer `heightmap` ground (effects/heightmap.md 6): the bump normal from the height texture. Height step
     // (range max - min) over the world-to-uv scale: `heightmap_world_to_uv_scale` when both are above 0, else
     // `texgen_0_gen` when both are above 0, else 3 m (heightmap.md 7). The two-layer effect uses its heights for the blend.
-    let height = (height_bump_on() && kind != FX_WEIGHT_TG && m.effect.split('.').any(|p| p == "heightmap"))
-        .then(|| m.texture("texture_heightmap"))
-        .flatten()
-        .and_then(|t| {
-            let pair = |k: &str| m.attribute(k).filter(|v| v.len() >= 2 && v[0] > 0.0 && v[1] > 0.0).map(|v| v[0]);
-            let s = pair("heightmap_world_to_uv_scale").or_else(|| pair("texgen_0_gen")).unwrap_or(3.0);
-            let range = m.attribute("heightmap_height_range").filter(|v| v.len() >= 2)?;
-            Some((t.to_string(), (range[1] - range[0]) / s))
-        });
+    let height =
+        (height_bump_on() && kind != FX_WEIGHT_TG && m.effect.split('.').any(|p| p == "heightmap"))
+            .then(|| m.texture("texture_heightmap"))
+            .flatten()
+            .and_then(|t| {
+                let pair = |k: &str| {
+                    m.attribute(k)
+                        .filter(|v| v.len() >= 2 && v[0] > 0.0 && v[1] > 0.0)
+                        .map(|v| v[0])
+                };
+                let s = pair("heightmap_world_to_uv_scale")
+                    .or_else(|| pair("texgen_0_gen"))
+                    .unwrap_or(3.0);
+                let range = m
+                    .attribute("heightmap_height_range")
+                    .filter(|v| v.len() >= 2)?;
+                Some((t.to_string(), (range[1] - range[0]) / s))
+            });
     MaterialInfo {
-        flags: class | veg | mult | if hex == Some("detail") { crate::gpu_types::MAT_DETAIL } else { 0 } | if m.effect.contains("decal") { MAT_DECAL } else { 0 },
+        flags: class
+            | veg
+            | mult
+            | if hex == Some("detail") {
+                crate::gpu_types::MAT_DETAIL
+            } else {
+                0
+            }
+            | if m.effect.contains("decal") {
+                MAT_DECAL
+            } else {
+                0
+            },
         tint: [d[0] * color[0], d[1] * color[1], d[2] * color[2]],
         texture: m.base_texture().map(str::to_string),
         hidden: matches!(m.class(), MaterialClass::Hidden) && !light,
         kind,
-        layers: slots.map(|s| if s.is_empty() { None } else { m.texture(s).map(str::to_string) }),
+        layers: slots.map(|s| {
+            if s.is_empty() {
+                None
+            } else {
+                m.texture(s).map(str::to_string)
+            }
+        }),
         // Normal maps (behaviour specs effects/tsnmap.md, tsnmapuv.md); `tsnmapuv` reads UV set 1.
-        nmap: if nmap_on() && ["tsnmap", "tsnmapuv", "tsnmapcalc"].iter().any(|f| m.effect.split('.').any(|p| p == *f)) { m.texture("texture_nmap").map(str::to_string) } else { None },
+        nmap: if nmap_on()
+            && ["tsnmap", "tsnmapuv", "tsnmapcalc"]
+                .iter()
+                .any(|f| m.effect.split('.').any(|p| p == *f))
+        {
+            m.texture("texture_nmap").map(str::to_string)
+        } else {
+            None
+        },
         nmap_uv: u32::from(m.effect.split('.').any(|p| p == "tsnmapuv")),
         height: height.as_ref().map(|h| h.0.clone()),
         height_k: height.map_or(0.0, |h| h.1),
         add_ambient: one("add_ambient", 0.0),
         specular,
-        shininess: if kind == FX_MSDF { range } else { one("shininess", 1.0) },
+        shininess: if kind == FX_MSDF {
+            range
+        } else {
+            one("shininess", 1.0)
+        },
         k,
     }
 }
@@ -323,7 +462,11 @@ fn resolve(vfs: &Vfs, jobs: &Jobs, cache: &Cache, paths: &[String]) -> Vec<Mater
     jobs.map(paths, 1, &|p| {
         let i = material_info(vfs, p);
         if i.hidden {
-            return MaterialDesc { hidden: true, tint: [1.0; 3], ..Default::default() };
+            return MaterialDesc {
+                hidden: true,
+                tint: [1.0; 3],
+                ..Default::default()
+            };
         }
         let texture = i.texture.as_deref().and_then(|t| cache.texture(vfs, t));
         let layers = [0, 1].map(|l| i.layers[l].as_deref().and_then(|t| cache.texture(vfs, t)));
@@ -331,11 +474,37 @@ fn resolve(vfs: &Vfs, jobs: &Jobs, cache: &Cache, paths: &[String]) -> Vec<Mater
         let nmap = i.nmap.as_deref().and_then(|t| cache.texture(vfs, t));
         let height = i.height.as_deref().and_then(|t| cache.texture(vfs, t));
         if std::env::var_os("WTS_MATDUMP").is_some() {
-            let t = texture.as_ref().map(|t| format!("{}x{} {:?} srgb {}", t.width, t.height, t.format, t.srgb)).unwrap_or_else(|| "NONE".into());
+            let t = texture
+                .as_ref()
+                .map(|t| format!("{}x{} {:?} srgb {}", t.width, t.height, t.format, t.srgb))
+                .unwrap_or_else(|| "NONE".into());
             eprintln!("mat {p} | tint {:?} | tex {:?} {t}", i.tint, i.texture);
-            eprintln!("    kind {kind} layers {:?} add_ambient {} specular {:?} shininess {}", layers.iter().map(Option::is_some).collect::<Vec<_>>(), i.add_ambient, i.specular, i.shininess);
+            eprintln!(
+                "    kind {kind} layers {:?} add_ambient {} specular {:?} shininess {}",
+                layers.iter().map(Option::is_some).collect::<Vec<_>>(),
+                i.add_ambient,
+                i.specular,
+                i.shininess
+            );
         }
-        MaterialDesc { flags: i.flags, tint: i.tint, texture, hidden: false, shading: Shading { kind, layers, nmap, nmap_uv: i.nmap_uv, height_k: if height.is_some() { i.height_k } else { 0.0 }, height, add_ambient: i.add_ambient, specular: i.specular, shininess: i.shininess, k: i.k } }
+        MaterialDesc {
+            flags: i.flags,
+            tint: i.tint,
+            texture,
+            hidden: false,
+            shading: Shading {
+                kind,
+                layers,
+                nmap,
+                nmap_uv: i.nmap_uv,
+                height_k: if height.is_some() { i.height_k } else { 0.0 },
+                height,
+                add_ambient: i.add_ambient,
+                specular: i.specular,
+                shininess: i.shininess,
+                k: i.k,
+            },
+        }
     })
 }
 
@@ -355,7 +524,9 @@ pub struct MaterialDesc {
 /// Trees, bushes and grass: the `leaves` and `billboard` effects (named on the
 /// SCS modding wiki), or a base texture kept under a `vegetation` folder (trunks).
 fn is_vegetation(effect: &str, texture: Option<&str>) -> bool {
-    effect.contains(".leaves") || effect.contains(".billboard") || texture.is_some_and(|t| t.contains("/vegetation/") && !t.contains("/decal/"))
+    effect.contains(".leaves")
+        || effect.contains(".billboard")
+        || texture.is_some_and(|t| t.contains("/vegetation/") && !t.contains("/decal/"))
 }
 
 /// The whole scene with 64-bit world positions split into two floats per
@@ -370,15 +541,27 @@ pub fn flatten(scene: &Scene, vfs: &Vfs, jobs: &Jobs, cache: &Cache) -> Flat {
 /// Terrain, road and sidewalk ground casts no sun shadow (spec terrain-edges.md 4): a draw of such a generated mesh whose
 /// effect has no `.shadow` token takes a copy of its material with `MAT_NOCAST`, as the sector loader does for `ots play`
 /// (`wts-app` fly.rs). Returns the draws with their materials moved; the copies are pushed onto `materials`.
-pub fn ground_casts_none(scene: &Scene, materials: &mut Vec<MaterialDesc>, draws: &[wts_world::Draw]) -> Vec<wts_world::Draw> {
+pub fn ground_casts_none(
+    scene: &Scene,
+    materials: &mut Vec<MaterialDesc>,
+    draws: &[wts_world::Draw],
+) -> Vec<wts_world::Draw> {
     use wts_world::MeshClass;
     let mut copies: HashMap<u32, u32> = HashMap::new();
     draws
         .iter()
         .map(|d| {
-            let class = d.mesh.checked_sub(scene.first_generated_mesh).and_then(|g| scene.generated_classes.get(g as usize));
-            let ground = matches!(class, Some(MeshClass::Terrain | MeshClass::Road | MeshClass::Sidewalk | MeshClass::Patch));
-            if !ground || materials[d.material as usize].flags & crate::gpu_types::MAT_NO_SHADOW_FX == 0 {
+            let class = d
+                .mesh
+                .checked_sub(scene.first_generated_mesh)
+                .and_then(|g| scene.generated_classes.get(g as usize));
+            let ground = matches!(
+                class,
+                Some(MeshClass::Terrain | MeshClass::Road | MeshClass::Sidewalk | MeshClass::Patch)
+            );
+            if !ground
+                || materials[d.material as usize].flags & crate::gpu_types::MAT_NO_SHADOW_FX == 0
+            {
                 return *d;
             }
             let material = *copies.entry(d.material).or_insert_with(|| {
@@ -395,7 +578,12 @@ pub fn ground_casts_none(scene: &Scene, materials: &mut Vec<MaterialDesc>, draws
 /// The scene for the ID view of `ots parity --ids`: every distinct (mesh, submesh, material) of the
 /// draws gets a material slot of its own (a copy of the material), so the material index a pixel
 /// shows names the draw. Returns the flat scene and, per slot, `(mesh, submesh, scene material)`.
-pub fn flatten_ids(scene: &Scene, vfs: &Vfs, jobs: &Jobs, cache: &Cache) -> (Flat, Vec<(u32, u32, u32)>) {
+pub fn flatten_ids(
+    scene: &Scene,
+    vfs: &Vfs,
+    jobs: &Jobs,
+    cache: &Cache,
+) -> (Flat, Vec<(u32, u32, u32)>) {
     let mut base = resolve(vfs, jobs, cache, &scene.materials);
     let ground = ground_casts_none(scene, &mut base, &scene.draws);
     let mut slots: HashMap<(u32, u32, u32), u32> = HashMap::new();
@@ -405,30 +593,56 @@ pub fn flatten_ids(scene: &Scene, vfs: &Vfs, jobs: &Jobs, cache: &Cache) -> (Fla
         .iter()
         .zip(&ground)
         .map(|(d, g)| {
-            let slot = *slots.entry((d.mesh, d.submesh, d.material)).or_insert_with(|| {
-                keys.push((d.mesh, d.submesh, d.material));
-                materials.push(base[g.material as usize].clone());
-                keys.len() as u32 - 1
-            });
-            wts_world::Draw { material: slot, ..*d }
+            let slot = *slots
+                .entry((d.mesh, d.submesh, d.material))
+                .or_insert_with(|| {
+                    keys.push((d.mesh, d.submesh, d.material));
+                    materials.push(base[g.material as usize].clone());
+                    keys.len() as u32 - 1
+                });
+            wts_world::Draw {
+                material: slot,
+                ..*d
+            }
         })
         .collect();
-    (assemble(&scene.meshes, &scene.instances, &draws, &materials, None), keys)
+    (
+        assemble(&scene.meshes, &scene.instances, &draws, &materials, None),
+        keys,
+    )
 }
 
 /// One sector's scene for `Renderer::add_chunk`: instance positions are stored
 /// relative to the sector origin (subtracted in 64-bit), so no absolute
 /// 32-bit world position reaches the GPU.
-pub fn flatten_chunk(scene: &Scene, sector: SectorId, vfs: &Vfs, jobs: &Jobs, cache: &Cache) -> Flat {
+pub fn flatten_chunk(
+    scene: &Scene,
+    sector: SectorId,
+    vfs: &Vfs,
+    jobs: &Jobs,
+    cache: &Cache,
+) -> Flat {
     let materials = resolve(vfs, jobs, cache, &scene.materials);
     wts_trace::zone!("flatten chunk");
-    assemble(&scene.meshes, &scene.instances, &scene.draws, &materials, Some(sector.origin()))
+    assemble(
+        &scene.meshes,
+        &scene.instances,
+        &scene.draws,
+        &materials,
+        Some(sector.origin()),
+    )
 }
 
 /// Flattens meshes, instances, draws and materials into GPU arrays. With an
 /// `origin`, instance positions are stored as `position - origin` in 32-bit
 /// (chunk content); without, as two 32-bit halves of the 64-bit position.
-pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], draws: &[wts_world::Draw], materials: &[MaterialDesc], origin: Option<DVec3>) -> Flat {
+pub fn assemble(
+    meshes: &[Arc<CookedMesh>],
+    instances: &[wts_world::Instance],
+    draws: &[wts_world::Draw],
+    materials: &[MaterialDesc],
+    origin: Option<DVec3>,
+) -> Flat {
     let mut f = Flat::default();
     let mut tex_ids: HashMap<*const CookedTexture, u32> = HashMap::new();
     for m in materials {
@@ -439,7 +653,12 @@ pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], d
             })
         };
         let tex = m.texture.as_ref().map(&mut id);
-        let layers = [0, 1].map(|l| m.shading.layers[l].as_ref().map(&mut id).unwrap_or(NO_TEXTURE));
+        let layers = [0, 1].map(|l| {
+            m.shading.layers[l]
+                .as_ref()
+                .map(&mut id)
+                .unwrap_or(NO_TEXTURE)
+        });
         if tex.is_none() {
             f.missing_textures += 1;
         }
@@ -450,8 +669,22 @@ pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], d
             m: [tex.unwrap_or(NO_TEXTURE), m.flags, layers[0], layers[1]],
             tint: [m.tint[0], m.tint[1], m.tint[2], s.add_ambient],
             k: [s.kind, s.k[0], s.k[1], s.k[2]],
-            spec: [s.specular[0], s.specular[1], s.specular[2], s.shininess.max(1.0)],
-            n: [nmap, if nmap == NO_TEXTURE { 0 } else { s.nmap_uv }, height, if height != NO_TEXTURE { s.height_k.to_bits() } else { 0 }],
+            spec: [
+                s.specular[0],
+                s.specular[1],
+                s.specular[2],
+                s.shininess.max(1.0),
+            ],
+            n: [
+                nmap,
+                if nmap == NO_TEXTURE { 0 } else { s.nmap_uv },
+                height,
+                if height != NO_TEXTURE {
+                    s.height_k.to_bits()
+                } else {
+                    0
+                },
+            ],
         });
     }
     // Meshes, one after another.
@@ -471,14 +704,17 @@ pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], d
             mv: f.meshlet_vertices.len() as u32,
             mt: f.meshlet_triangles.len() as u32,
         });
-        f.vertices.extend_from_slice(bytemuck::cast_slice(&m.vertices));
+        f.vertices
+            .extend_from_slice(bytemuck::cast_slice(&m.vertices));
         // The extras (colour, UV sets 1 and 2) follow the vertices: one row per vertex, or packed
         // per submesh (`shared::extras_bits` gives each draw its place).
         if crate::shared::extras_rows(m) != 0 {
-            f.vertices.extend_from_slice(bytemuck::cast_slice(&m.extras));
+            f.vertices
+                .extend_from_slice(bytemuck::cast_slice(&m.extras));
         }
         f.indices.extend_from_slice(&m.indices);
-        f.meshlets.extend_from_slice(bytemuck::cast_slice(&m.meshlets));
+        f.meshlets
+            .extend_from_slice(bytemuck::cast_slice(&m.meshlets));
         f.meshlet_vertices.extend_from_slice(&m.meshlet_vertices);
         f.meshlet_triangles.extend_from_slice(&m.meshlet_triangles);
     }
@@ -498,7 +734,13 @@ pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], d
                 ([hx, hy, hz, scale], [lx, ly, lz, 0.0])
             }
         };
-        f.instances.push(Instance { hi, lo, c0: [b[0][0], b[0][1], b[0][2], 0.0], c1: [b[1][0], b[1][1], b[1][2], 0.0], c2: [b[2][0], b[2][1], b[2][2], 0.0] });
+        f.instances.push(Instance {
+            hi,
+            lo,
+            c0: [b[0][0], b[0][1], b[0][2], 0.0],
+            c1: [b[1][0], b[1][1], b[1][2], 0.0],
+            c2: [b[2][0], b[2][1], b[2][2], 0.0],
+        });
     }
     for d in draws {
         let mat = &materials[d.material as usize];
@@ -512,13 +754,29 @@ pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], d
         let base = &bases[d.mesh as usize];
         let s = &meshes[d.mesh as usize].submeshes[d.submesh as usize];
         let mut item = DrawItem {
-            a: [d.instance, d.material, base.vertex + s.vertex_base, base.index],
-            b: [base.meshlet, base.mv, base.mt, s.lod_count.max(1) | crate::shared::extras_bits(&meshes[d.mesh as usize], d.submesh as usize)],
+            a: [
+                d.instance,
+                d.material,
+                base.vertex + s.vertex_base,
+                base.index,
+            ],
+            b: [
+                base.meshlet,
+                base.mv,
+                base.mt,
+                s.lod_count.max(1)
+                    | crate::shared::extras_bits(&meshes[d.mesh as usize], d.submesh as usize),
+            ],
             sphere: [s.center[0], s.center[1], s.center[2], s.radius],
             ..Default::default()
         };
         for (l, lod) in s.lods.iter().enumerate().take(4) {
-            item.lods[l] = [lod.first_index, lod.index_count, lod.first_meshlet, lod.meshlet_count];
+            item.lods[l] = [
+                lod.first_index,
+                lod.index_count,
+                lod.first_meshlet,
+                lod.meshlet_count,
+            ];
             item.lod_error[l] = lod.error;
         }
         f.draws.push(item);
@@ -526,24 +784,46 @@ pub fn assemble(meshes: &[Arc<CookedMesh>], instances: &[wts_world::Instance], d
     f
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn info(tex: &str) -> MaterialInfo {
-        MaterialInfo { hidden: false, texture: Some(tex.to_string()), tint: [0.25; 3], specular: [0.5; 3], shininess: 30.0, ..MaterialInfo::hidden() }
+        MaterialInfo {
+            hidden: false,
+            texture: Some(tex.to_string()),
+            tint: [0.25; 3],
+            specular: [0.5; 3],
+            shininess: 30.0,
+            ..MaterialInfo::hidden()
+        }
     }
 
     #[test]
     fn a_ground_pair_takes_b_as_its_over_layer() {
-        assert_eq!(ground_pair("/umatlib/a.mat+/umatlib/b.mat"), Some(("/umatlib/a.mat", "/umatlib/b.mat")));
+        assert_eq!(
+            ground_pair("/umatlib/a.mat+/umatlib/b.mat"),
+            Some(("/umatlib/a.mat", "/umatlib/b.mat"))
+        );
         assert_eq!(ground_pair("/umatlib/a.mat#eccaca"), None);
         let p = ground_pair_info(info("/a.tobj"), &info("/b.tobj"));
-        assert_eq!((p.kind, p.texture.as_deref(), p.layers[0].as_deref()), (FX_GROUND2, Some("/a.tobj"), Some("/b.tobj")));
-        assert_eq!(p.k, [crate::gpu_types::pack_paint([0.25; 3]), crate::gpu_types::pack_paint([0.5; 3]), 30.0f32.to_bits()]);
+        assert_eq!(
+            (p.kind, p.texture.as_deref(), p.layers[0].as_deref()),
+            (FX_GROUND2, Some("/a.tobj"), Some("/b.tobj"))
+        );
+        assert_eq!(
+            p.k,
+            [
+                crate::gpu_types::pack_paint([0.25; 3]),
+                crate::gpu_types::pack_paint([0.5; 3]),
+                30.0f32.to_bits()
+            ]
+        );
         assert_eq!(MaterialInfo::settled(FX_GROUND2, false), FX_DIF);
         // B that will not load: A alone.
-        assert_eq!(ground_pair_info(info("/a.tobj"), &MaterialInfo::hidden()).kind, FX_DIF);
+        assert_eq!(
+            ground_pair_info(info("/a.tobj"), &MaterialInfo::hidden()).kind,
+            FX_DIF
+        );
     }
 }

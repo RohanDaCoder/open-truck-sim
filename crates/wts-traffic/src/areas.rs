@@ -21,12 +21,27 @@ pub struct Area {
 
 impl Area {
     pub fn new(rule: String, poly: Vec<[f64; 2]>, range: f64) -> Area {
-        let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        let mut b = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
         for p in &poly {
-            b = [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])];
+            b = [
+                b[0].min(p[0]),
+                b[1].min(p[1]),
+                b[2].max(p[0]),
+                b[3].max(p[1]),
+            ];
         }
         let r = range.max(0.0);
-        Area { rule, poly, range, bounds: [b[0] - r, b[1] - r, b[2] + r, b[3] + r] }
+        Area {
+            rule,
+            poly,
+            range,
+            bounds: [b[0] - r, b[1] - r, b[2] + r, b[3] + r],
+        }
     }
 
     pub fn covers(&self, p: [f64; 2]) -> bool {
@@ -43,7 +58,9 @@ impl Area {
         let mut j = self.poly.len() - 1;
         for i in 0..self.poly.len() {
             let (a, c) = (self.poly[i], self.poly[j]);
-            if (a[1] > p[1]) != (c[1] > p[1]) && p[0] < (c[0] - a[0]) * (p[1] - a[1]) / (c[1] - a[1]) + a[0] {
+            if (a[1] > p[1]) != (c[1] > p[1])
+                && p[0] < (c[0] - a[0]) * (p[1] - a[1]) / (c[1] - a[1]) + a[0]
+            {
                 inside = !inside;
             }
             j = i;
@@ -56,11 +73,18 @@ impl Area {
 pub fn from_items(loaded: &wts_world::map::Loaded) -> Vec<Area> {
     let mut out = Vec::new();
     for item in &loaded.items {
-        let ItemData::TrafficArea(t) = &item.data else { continue };
-        let poly: Vec<[f64; 2]> = t.node_uids.iter().filter_map(|u| loaded.node(*u)).map(|n| {
-            let p = node_position(n);
-            [p[0], p[2]]
-        }).collect();
+        let ItemData::TrafficArea(t) = &item.data else {
+            continue;
+        };
+        let poly: Vec<[f64; 2]> = t
+            .node_uids
+            .iter()
+            .filter_map(|u| loaded.node(*u))
+            .map(|n| {
+                let p = node_position(n);
+                [p[0], p[2]]
+            })
+            .collect();
         if !poly.is_empty() {
             out.push(Area::new(t.rule.to_string(), poly, f64::from(t.range)));
         }
@@ -74,7 +98,11 @@ mod tests {
 
     #[test]
     fn polygon_and_range_cover() {
-        let a = Area::new("city_area".into(), vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]], 0.0);
+        let a = Area::new(
+            "city_area".into(),
+            vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]],
+            0.0,
+        );
         assert!(a.covers([50.0, 50.0]));
         assert!(!a.covers([150.0, 50.0]));
         let r = Area::new("x".into(), vec![[10.0, 10.0]], 30.0);

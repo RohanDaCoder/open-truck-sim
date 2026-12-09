@@ -36,7 +36,13 @@ pub struct Loan {
 
 impl Loan {
     pub fn new(offer: &LoanOffer, now_min: u32) -> Self {
-        Loan { principal: offer.amount, interest_rate: offer.interest_rate, weeks: offer.duration_weeks, remaining: offer.amount, time_stamp: now_min }
+        Loan {
+            principal: offer.amount,
+            interest_rate: offer.interest_rate,
+            weeks: offer.duration_weeks,
+            remaining: offer.amount,
+            time_stamp: now_min,
+        }
     }
 
     /// A loan read from a save (spec 7.6).
@@ -105,12 +111,21 @@ pub struct Bank {
 /// The next minute 720 of a day (12:00, `G` = 0 with stock data) after `now_min` (spec 7.5).
 pub fn next_noon(now_min: u32) -> u32 {
     let day = now_min - now_min % DAY_MIN;
-    if now_min % DAY_MIN < 720 { day + 720 } else { day + DAY_MIN + 720 }
+    if now_min % DAY_MIN < 720 {
+        day + 720
+    } else {
+        day + DAY_MIN + 720
+    }
 }
 
 impl Bank {
     pub fn new(balance: i64) -> Self {
-        Bank { balance, loans: Vec::new(), history: Vec::with_capacity(256), next_run_min: None }
+        Bank {
+            balance,
+            loans: Vec::new(),
+            history: Vec::with_capacity(256),
+            next_run_min: None,
+        }
     }
 
     pub fn book(&mut self, game_min: u32, amount: i64, reason: Reason) {
@@ -118,7 +133,11 @@ impl Bank {
             return;
         }
         self.balance += amount;
-        self.history.push(Entry { game_min, amount, reason });
+        self.history.push(Entry {
+            game_min,
+            amount,
+            reason,
+        });
     }
 
     /// Books the money a rules event takes; other events are not money.
@@ -140,7 +159,9 @@ impl Bank {
     /// Runs every noon payment run up to `now_min` (spec 7.5): in each, every loan at least
     /// 1440 minutes old pays one day (section 5); the run's total is one history line.
     pub fn advance(&mut self, now_min: u32) {
-        let Some(mut t) = self.next_run_min else { return };
+        let Some(mut t) = self.next_run_min else {
+            return;
+        };
         while t <= now_min {
             let mut paid = 0;
             for l in &mut self.loans {
@@ -168,7 +189,10 @@ mod tests {
         let d = defs();
         let mut b = Bank::new(0);
         let l = *b.take_loan(&d, 0, 600).unwrap();
-        assert_eq!((l.weekly(), l.daily(), l.daily_principal()), (2528, 362, 358));
+        assert_eq!(
+            (l.weekly(), l.daily(), l.daily_principal()),
+            (2528, 362, 358)
+        );
         assert_eq!(b.balance, 10000);
         b.advance(720 + 27 * DAY_MIN);
         assert_eq!(b.balance, 10000 - 27 * 362);
@@ -176,7 +200,13 @@ mod tests {
         b.advance(720 + 28 * DAY_MIN);
         assert_eq!(b.balance, 10000 - 27 * 362 - 337);
         assert!(b.loans.is_empty());
-        assert_eq!(b.history.iter().filter(|e| e.reason == Reason::LoanPayment).count(), 28);
+        assert_eq!(
+            b.history
+                .iter()
+                .filter(|e| e.reason == Reason::LoanPayment)
+                .count(),
+            28
+        );
     }
 
     /// Spec 7.5: taken at 10:03 pays first at noon the next day; taken at 12:30 skips the next
@@ -202,7 +232,13 @@ mod tests {
     #[test]
     fn rules_money_goes_out() {
         let mut b = Bank::new(1000);
-        b.book_rules(5, &RulesEvent::Money { reason: MoneyReason::Fuel, amount: 250 });
+        b.book_rules(
+            5,
+            &RulesEvent::Money {
+                reason: MoneyReason::Fuel,
+                amount: 250,
+            },
+        );
         b.book_rules(5, &RulesEvent::OutOfFuel);
         assert_eq!(b.balance, 750);
         assert_eq!(b.history.len(), 1);

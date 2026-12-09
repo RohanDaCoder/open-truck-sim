@@ -22,7 +22,13 @@ pub struct Lead {
 /// `safe_distance`, `2 (1 - |cos joint|) x length` for an articulated chain,
 /// and `ai_safe_distance_crash` when crashed.
 pub fn rear_clearance(safe_distance: f32, joint_cos: f32, chain_length: f32, crashed: bool) -> f32 {
-    safe_distance + 2.0 * (1.0 - joint_cos.abs()) * chain_length + if crashed { k::AI_SAFE_DISTANCE_CRASH } else { 0.0 }
+    safe_distance
+        + 2.0 * (1.0 - joint_cos.abs()) * chain_length
+        + if crashed {
+            k::AI_SAFE_DISTANCE_CRASH
+        } else {
+            0.0
+        }
 }
 
 /// What following found, for the overtaking and horn logic.
@@ -38,7 +44,11 @@ pub struct Outcome {
 fn contact_time(g: f32, dv: f32, da: f32) -> Option<f32> {
     if da >= 0.0 {
         let closing = -dv;
-        if closing > 0.0 { Some(g / closing) } else { None }
+        if closing > 0.0 {
+            Some(g / closing)
+        } else {
+            None
+        }
     } else {
         let disc = dv * dv - 2.0 * da * g;
         if disc < 0.0 {
@@ -52,10 +62,20 @@ fn contact_time(g: f32, dv: f32, da: f32) -> Option<f32> {
 /// Lowers the plan for one lead. `a` is the follower's current acceleration,
 /// `w_curve` = 5 x |own lateral offset x own curvature|, `e` the extra margin
 /// (0 unless the lead is changing into the own lane).
-pub fn follow(plan: &mut Plan, c: &Character, a: f32, lead: &Lead, w_curve: f32, e: f32) -> Outcome {
+pub fn follow(
+    plan: &mut Plan,
+    c: &Character,
+    a: f32,
+    lead: &Lead,
+    w_curve: f32,
+    e: f32,
+) -> Outcome {
     let v = plan.speed();
     let gap = lead.gap - c.stop_distance() - w_curve;
-    let mut out = Outcome { stopped_obstacle: lead.v < k::STOPPED_LEADER, ..Outcome::default() };
+    let mut out = Outcome {
+        stopped_obstacle: lead.v < k::STOPPED_LEADER,
+        ..Outcome::default()
+    };
     if gap - e <= 0.0 {
         plan.req(if gap >= 0.0 { 0.9 * lead.v } else { 0.0 }, 0.0);
         out.held_up = true;
@@ -63,7 +83,11 @@ pub fn follow(plan: &mut Plan, c: &Character, a: f32, lead: &Lead, w_curve: f32,
     }
     let dg = (c.spacing_time() * lead.v).max(e);
     if gap < 1.3 * dg {
-        let vt = if gap <= 0.8 * dg { 0.9 * lead.v } else { lead.v };
+        let vt = if gap <= 0.8 * dg {
+            0.9 * lead.v
+        } else {
+            lead.v
+        };
         if vt < plan.ts {
             plan.ts = vt;
             plan.acc = plan.acc.min(if v <= vt { vt - v } else { -1.0 });
@@ -71,7 +95,11 @@ pub fn follow(plan: &mut Plan, c: &Character, a: f32, lead: &Lead, w_curve: f32,
     }
     let (dv, da) = (lead.v - v, lead.a - a);
     let hit = contact_time(gap, dv, da);
-    let t = if hit.is_some() || gap - e <= 6.0 { contact_time(gap - e, dv, da) } else { None };
+    let t = if hit.is_some() || gap - e <= 6.0 {
+        contact_time(gap - e, dv, da)
+    } else {
+        None
+    };
     if let Some(t) = t {
         let s_lead = (0.5 * lead.a * t * t + lead.v * t).max(0.0);
         let kk = if lead.a < 0.0 { 1.0 } else { 0.6 };
@@ -92,7 +120,18 @@ mod tests {
     fn far_faster_lead_changes_nothing() {
         let mut p = Plan::new(25.0, 25.0, &C, 6.0);
         let before = (p.ts, p.acc);
-        let o = follow(&mut p, &C, 0.0, &Lead { gap: 300.0, v: 30.0, a: 0.0 }, 0.0, 0.0);
+        let o = follow(
+            &mut p,
+            &C,
+            0.0,
+            &Lead {
+                gap: 300.0,
+                v: 30.0,
+                a: 0.0,
+            },
+            0.0,
+            0.0,
+        );
         assert_eq!((p.ts, p.acc), before);
         assert!(!o.held_up && !o.stopped_obstacle);
     }
@@ -102,14 +141,47 @@ mod tests {
         // T = lerp(0.6, 2.0, 0.5) = 1.3 s; lead 20 m/s: Dg = 26 m.
         let stop = C.stop_distance();
         let mut p = Plan::new(25.0, 20.0, &C, 6.0);
-        follow(&mut p, &C, 0.0, &Lead { gap: 30.0 + stop, v: 20.0, a: 0.0 }, 0.0, 0.0);
+        follow(
+            &mut p,
+            &C,
+            0.0,
+            &Lead {
+                gap: 30.0 + stop,
+                v: 20.0,
+                a: 0.0,
+            },
+            0.0,
+            0.0,
+        );
         assert_eq!(p.ts, 20.0);
         let mut p = Plan::new(25.0, 20.0, &C, 6.0);
-        follow(&mut p, &C, 0.0, &Lead { gap: 20.0 + stop, v: 20.0, a: 0.0 }, 0.0, 0.0);
+        follow(
+            &mut p,
+            &C,
+            0.0,
+            &Lead {
+                gap: 20.0 + stop,
+                v: 20.0,
+                a: 0.0,
+            },
+            0.0,
+            0.0,
+        );
         assert!((p.ts - 18.0).abs() < 1e-5);
         assert_eq!(p.acc, -1.0);
         let mut p = Plan::new(25.0, 20.0, &C, 6.0);
-        follow(&mut p, &C, 0.0, &Lead { gap: 40.0 + stop, v: 20.0, a: 0.0 }, 0.0, 0.0);
+        follow(
+            &mut p,
+            &C,
+            0.0,
+            &Lead {
+                gap: 40.0 + stop,
+                v: 20.0,
+                a: 0.0,
+            },
+            0.0,
+            0.0,
+        );
         assert_eq!(p.ts, 25.0, "beyond 1.3 Dg the lane speed stands");
     }
 
@@ -117,7 +189,18 @@ mod tests {
     fn closing_on_a_standing_lead_brakes_to_stop_at_its_rear() {
         let stop = C.stop_distance();
         let mut p = Plan::new(20.0, 20.0, &C, 6.0);
-        let o = follow(&mut p, &C, 0.0, &Lead { gap: 50.0 + stop, v: 0.0, a: 0.0 }, 0.0, 0.0);
+        let o = follow(
+            &mut p,
+            &C,
+            0.0,
+            &Lead {
+                gap: 50.0 + stop,
+                v: 0.0,
+                a: 0.0,
+            },
+            0.0,
+            0.0,
+        );
         assert_eq!(p.ts, 0.0);
         assert!((p.acc + 400.0 / 100.0).abs() < 1e-4, "v2 / 2 gap");
         assert!(o.stopped_obstacle && o.held_up);
@@ -126,10 +209,32 @@ mod tests {
     #[test]
     fn overlap_stops_now() {
         let mut p = Plan::new(20.0, 5.0, &C, 6.0);
-        follow(&mut p, &C, 0.0, &Lead { gap: 0.0, v: 4.0, a: 0.0 }, 0.0, 0.0);
+        follow(
+            &mut p,
+            &C,
+            0.0,
+            &Lead {
+                gap: 0.0,
+                v: 4.0,
+                a: 0.0,
+            },
+            0.0,
+            0.0,
+        );
         assert_eq!(p.ts, 0.0);
         let mut p = Plan::new(20.0, 5.0, &C, 6.0);
-        follow(&mut p, &C, 0.0, &Lead { gap: C.stop_distance() + 0.2, v: 4.0, a: 0.0 }, 0.0, 0.5);
+        follow(
+            &mut p,
+            &C,
+            0.0,
+            &Lead {
+                gap: C.stop_distance() + 0.2,
+                v: 4.0,
+                a: 0.0,
+            },
+            0.0,
+            0.5,
+        );
         assert!((p.ts - 3.6).abs() < 1e-5);
     }
 

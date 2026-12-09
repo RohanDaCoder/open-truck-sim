@@ -75,9 +75,30 @@ pub struct Placed {
 
 #[derive(Clone, Debug)]
 enum Kind {
-    Text { text: String, font: String, size: f32, halign: u8, valign: u8, color: Option<u32>, opacity: f32, line_spacing: f32, letter_spacing: f32 },
-    Image { atlas: String, index: u32, color: Option<u32>, opacity: f32, hflip: bool, vflip: bool },
-    Frame { path: String, color: Option<u32>, opacity: f32 },
+    Text {
+        text: String,
+        font: String,
+        size: f32,
+        halign: u8,
+        valign: u8,
+        color: Option<u32>,
+        opacity: f32,
+        line_spacing: f32,
+        letter_spacing: f32,
+    },
+    Image {
+        atlas: String,
+        index: u32,
+        color: Option<u32>,
+        opacity: f32,
+        hflip: bool,
+        vflip: bool,
+    },
+    Frame {
+        path: String,
+        color: Option<u32>,
+        opacity: f32,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -171,7 +192,12 @@ fn db(vfs: &Vfs) -> &'static Db {
     DB.get_or_init(|| {
         let area_sizes = wts_formats::defs::units(vfs, "unit/hookup/sign_area.sii")
             .iter()
-            .filter_map(|u| Some((u.name.clone(), [num(u.get("width")?)?, num(u.get("height")?)?])))
+            .filter_map(|u| {
+                Some((
+                    u.name.clone(),
+                    [num(u.get("width")?)?, num(u.get("height")?)?],
+                ))
+            })
             .collect();
         Db {
             templates: wts_formats::defs::definitions(vfs, "def/sign", "templates"),
@@ -180,7 +206,12 @@ fn db(vfs: &Vfs) -> &'static Db {
             board_models: wts_formats::defs::definitions(vfs, "def/world", "sign_board_model"),
             fuel: wts_formats::defs::units(vfs, "def/country.sii")
                 .iter()
-                .filter_map(|u| Some((u.get("country_code")?.to_ascii_lowercase(), (num(u.get("petrol_price")?)?, num(u.get("fuel_price")?)?))))
+                .filter_map(|u| {
+                    Some((
+                        u.get("country_code")?.to_ascii_lowercase(),
+                        (num(u.get("petrol_price")?)?, num(u.get("fuel_price")?)?),
+                    ))
+                })
                 .collect(),
             area_sizes,
             template: Mutex::default(),
@@ -198,7 +229,11 @@ fn memo<T>(m: &Memo<T>, key: &str, make: impl FnOnce() -> Option<T>) -> Option<A
         return hit.clone();
     }
     let made = make().map(Arc::new);
-    m.lock().unwrap().entry(key.to_string()).or_insert(made).clone()
+    m.lock()
+        .unwrap()
+        .entry(key.to_string())
+        .or_insert(made)
+        .clone()
 }
 
 /// A number of a definition file: decimal, or `&` and the eight hex digits of the float's bits.
@@ -241,20 +276,34 @@ fn items_of(units: &[Unit]) -> Vec<Item> {
                 },
                 "sign_template_image" => Kind::Image {
                     atlas: u.get("atlas_path").unwrap_or("").to_string(),
-                    index: u.get("image_idx").and_then(|v| v.trim().parse().ok()).unwrap_or(0),
+                    index: u
+                        .get("image_idx")
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0),
                     color: color(u.get("color")),
                     opacity: f("opacity", 1.0),
                     hflip: u.get("hflip") == Some("true"),
                     vflip: u.get("vflip") == Some("true"),
                 },
-                "sign_template_frame" => Kind::Frame { path: u.get("frame_path").unwrap_or("").to_string(), color: color(u.get("color")), opacity: f("opacity", 1.0) },
+                "sign_template_frame" => Kind::Frame {
+                    path: u.get("frame_path").unwrap_or("").to_string(),
+                    color: color(u.get("color")),
+                    opacity: f("opacity", 1.0),
+                },
                 _ => return None,
             };
             Some(Item {
                 id: u.get("id").and_then(|v| v.trim().parse().ok()).unwrap_or(0),
                 area: u.get("area_name").unwrap_or("").to_string(),
-                rect: [f("coords_l", 0.0), f("coords_r", 0.0), f("coords_t", 0.0), f("coords_b", 0.0)],
-                z: u.get("z_order").and_then(|v| v.trim().parse().ok()).unwrap_or(0),
+                rect: [
+                    f("coords_l", 0.0),
+                    f("coords_r", 0.0),
+                    f("coords_t", 0.0),
+                    f("coords_b", 0.0),
+                ],
+                z: u.get("z_order")
+                    .and_then(|v| v.trim().parse().ok())
+                    .unwrap_or(0),
                 kind,
             })
         })
@@ -273,10 +322,22 @@ fn template(vfs: &Vfs, d: &Db, name: &str) -> Option<Arc<Template>> {
         let boards = units
             .iter()
             .filter(|u| u.kind == "sign_template_board_binding")
-            .filter_map(|u| Some((u.get("area_name")?.to_string(), short(u.get("linked_board")?).to_string())))
+            .filter_map(|u| {
+                Some((
+                    u.get("area_name")?.to_string(),
+                    short(u.get("linked_board")?).to_string(),
+                ))
+            })
             .collect();
-        let stand = head.get("stand_model_name").filter(|s| !s.is_empty() && *s != "null").map(str::to_string);
-        Some(Template { boards, items: items_of(&units), stand })
+        let stand = head
+            .get("stand_model_name")
+            .filter(|s| !s.is_empty() && *s != "null")
+            .map(str::to_string);
+        Some(Template {
+            boards,
+            items: items_of(&units),
+            stand,
+        })
     })
 }
 
@@ -284,8 +345,16 @@ fn board(vfs: &Vfs, d: &Db, token: &str) -> Option<Arc<Board>> {
     memo(&d.board, token, || {
         let units = wts_formats::defs::units(vfs, d.boards.get(token)?.get("path")?);
         let head = units.iter().find(|u| u.kind == "sign_board_template")?;
-        let model = head.get("model_name").filter(|s| !s.is_empty() && *s != "null").map(str::to_string);
-        Some(Board { width: num(head.get("width")?)?, height: num(head.get("height")?)?, model, items: items_of(&units) })
+        let model = head
+            .get("model_name")
+            .filter(|s| !s.is_empty() && *s != "null")
+            .map(str::to_string);
+        Some(Board {
+            width: num(head.get("width")?)?,
+            height: num(head.get("height")?)?,
+            model,
+            items: items_of(&units),
+        })
     })
 }
 
@@ -298,7 +367,12 @@ fn texture_size(vfs: &Vfs, mat: &str) -> Option<[f32; 2]> {
 
 /// `(a, b, c, d)` of a definition file.
 fn tuple4(text: &str) -> Option<[f32; 4]> {
-    let v: Vec<f32> = text.trim().trim_matches(|c| c == '(' || c == ')').split(',').filter_map(num).collect();
+    let v: Vec<f32> = text
+        .trim()
+        .trim_matches(|c| c == '(' || c == ')')
+        .split(',')
+        .filter_map(num)
+        .collect();
     v.try_into().ok()
 }
 
@@ -310,7 +384,11 @@ fn atlas(vfs: &Vfs, d: &Db, path: &str) -> Option<Arc<Atlas>> {
         // The first value under an array key is its count.
         let coords = u.all("images_coords").filter_map(tuple4).collect();
         let size = texture_size(vfs, &material)?;
-        Some(Atlas { material, coords, size })
+        Some(Atlas {
+            material,
+            coords,
+            size,
+        })
     })
 }
 
@@ -320,9 +398,26 @@ fn frame(vfs: &Vfs, d: &Db, path: &str) -> Option<Arc<Frame>> {
         let u = units.iter().find(|u| u.kind == "sign_frame_template")?;
         let material = u.get("material")?.to_string();
         let f = |k: String| u.get(&k).and_then(num).unwrap_or(0.0);
-        let tile = |n: &str| [f(format!("{n}_coords_l")), f(format!("{n}_coords_r")), f(format!("{n}_coords_b")), f(format!("{n}_coords_t"))];
+        let tile = |n: &str| {
+            [
+                f(format!("{n}_coords_l")),
+                f(format!("{n}_coords_r")),
+                f(format!("{n}_coords_b")),
+                f(format!("{n}_coords_t")),
+            ]
+        };
         let size = texture_size(vfs, &material)?;
-        Some(Frame { border: [f("border_width".into()), f("border_height".into())], tiles: [tile("corner"), tile("horizontal"), tile("vertical"), tile("center")], material, size })
+        Some(Frame {
+            border: [f("border_width".into()), f("border_height".into())],
+            tiles: [
+                tile("corner"),
+                tile("horizontal"),
+                tile("vertical"),
+                tile("center"),
+            ],
+            material,
+            size,
+        })
     })
 }
 
@@ -334,7 +429,11 @@ fn frame(vfs: &Vfs, d: &Db, path: &str) -> Option<Arc<Frame>> {
 fn font(vfs: &Vfs, d: &Db, path: &str) -> Option<Arc<Font>> {
     memo(&d.font, path, || {
         let text = String::from_utf8_lossy(&vfs.read(path).ok()?).into_owned();
-        let mut out = Font { pages: Vec::new(), span: 0.0, glyphs: HashMap::new() };
+        let mut out = Font {
+            pages: Vec::new(),
+            span: 0.0,
+            glyphs: HashMap::new(),
+        };
         let (mut span, mut scale) = (0.0f32, 1.0f32);
         for line in text.lines() {
             let line = line.split('#').next().unwrap_or("").trim();
@@ -347,10 +446,20 @@ fn font(vfs: &Vfs, d: &Db, path: &str) -> Option<Arc<Font>> {
                 scale = n(4).filter(|s| *s > 0.0).unwrap_or(1.0);
             } else if let Some(v) = line.strip_prefix('x') {
                 let p: Vec<&str> = v.split(',').map(str::trim).collect();
-                let Some(code) = p.first().and_then(|c| u32::from_str_radix(c, 16).ok()) else { continue };
+                let Some(code) = p.first().and_then(|c| u32::from_str_radix(c, 16).ok()) else {
+                    continue;
+                };
                 let n: Vec<f32> = p.iter().skip(1).filter_map(|x| x.parse().ok()).collect();
                 if n.len() >= 8 {
-                    out.glyphs.insert(code, Glyph { atlas: [n[0], n[1], n[2], n[3]], plane: [n[4], n[5]], advance: n[6], page: n[7] as usize });
+                    out.glyphs.insert(
+                        code,
+                        Glyph {
+                            atlas: [n[0], n[1], n[2], n[3]],
+                            plane: [n[4], n[5]],
+                            advance: n[6],
+                            page: n[7] as usize,
+                        },
+                    );
                 }
             }
         }
@@ -361,7 +470,10 @@ fn font(vfs: &Vfs, d: &Db, path: &str) -> Option<Arc<Font>> {
 
 fn areas(vfs: &Vfs, d: &Db, pmd: &str) -> Option<Arc<HashMap<String, Area>>> {
     memo(&d.areas, pmd, || {
-        let pmg = format!("{}.pmg", pmd.trim_start_matches('/').trim_end_matches(".pmd"));
+        let pmg = format!(
+            "{}.pmg",
+            pmd.trim_start_matches('/').trim_end_matches(".pmd")
+        );
         let bytes = vfs.read(&pmg).ok()?;
         let locators = wts_formats::locator::parse(&bytes).ok()?;
         let hookups = wts_formats::locator::hookups(&bytes).unwrap_or_default();
@@ -371,8 +483,21 @@ fn areas(vfs: &Vfs, d: &Db, pmd: &str) -> Option<Arc<HashMap<String, Area>>> {
                 .enumerate()
                 .map(|(i, l)| {
                     let hookup = hookups.get(i).cloned().flatten();
-                    let size = hookup.as_deref().and_then(|h| d.area_sizes.get(h.split('#').next().unwrap_or(h)).copied().or_else(|| size_in_name(h)));
-                    (l.name.clone(), Area { position: Vec3::from_array(l.position), rotation: Quat::from_array(l.rotation).normalize(), scale: l.scale, size })
+                    let size = hookup.as_deref().and_then(|h| {
+                        d.area_sizes
+                            .get(h.split('#').next().unwrap_or(h))
+                            .copied()
+                            .or_else(|| size_in_name(h))
+                    });
+                    (
+                        l.name.clone(),
+                        Area {
+                            position: Vec3::from_array(l.position),
+                            rotation: Quat::from_array(l.rotation).normalize(),
+                            scale: l.scale,
+                            size,
+                        },
+                    )
                 })
                 .collect(),
         )
@@ -383,14 +508,22 @@ fn areas(vfs: &Vfs, d: &Db, pmd: &str) -> Option<Arc<HashMap<String, Area>>> {
 fn size_in_name(hookup: &str) -> Option<[f32; 2]> {
     hookup.split('.').find_map(|p| {
         let (w, h) = p.split_once('x')?;
-        Some([w.parse::<f32>().ok()? / 100.0, h.parse::<f32>().ok()? / 100.0])
+        Some([
+            w.parse::<f32>().ok()? / 100.0,
+            h.parse::<f32>().ok()? / 100.0,
+        ])
     })
 }
 
 /// A material name with the colour (stored blue high, red low) as its `#rrggbb` suffix.
 fn tinted(material: &str, color: Option<u32>) -> String {
     match color {
-        Some(c) if c & 0xff_ffff != 0xff_ffff => format!("{material}#{:02x}{:02x}{:02x}", c & 0xff, (c >> 8) & 0xff, (c >> 16) & 0xff),
+        Some(c) if c & 0xff_ffff != 0xff_ffff => format!(
+            "{material}#{:02x}{:02x}{:02x}",
+            c & 0xff,
+            (c >> 8) & 0xff,
+            (c >> 16) & 0xff
+        ),
         _ => material.to_string(),
     }
 }
@@ -400,31 +533,55 @@ fn tinted(material: &str, color: Option<u32>) -> String {
 /// 7 line spacing, 8 letter spacing; image 0 atlas, 1 image number, 2 colour, 3 opacity,
 /// 4 mirrored, 5 upside down; frame 0 frame, 1 colour, 2 opacity.
 fn apply(item: &mut Item, sign: &Sign, area: &str, problems: &mut Vec<String>) {
-    for o in sign.overrides.iter().filter(|o| o.id == item.id && o.area_name.to_string() == area) {
+    for o in sign
+        .overrides
+        .iter()
+        .filter(|o| o.id == item.id && o.area_name.to_string() == area)
+    {
         for a in &o.attributes {
             let ok = match (&mut item.kind, a.index, &a.value) {
-                (Kind::Text { text, .. }, 0, SignValue::Text(v)) => set(text, v.to_string_lossy().into_owned()),
-                (Kind::Text { font, .. }, 1, SignValue::Text(v)) => set(font, v.to_string_lossy().into_owned()),
+                (Kind::Text { text, .. }, 0, SignValue::Text(v)) => {
+                    set(text, v.to_string_lossy().into_owned())
+                }
+                (Kind::Text { font, .. }, 1, SignValue::Text(v)) => {
+                    set(font, v.to_string_lossy().into_owned())
+                }
                 (Kind::Text { size, .. }, 2, SignValue::Float(v)) => set(size, *v),
                 (Kind::Text { color, .. }, 3, SignValue::Uint(v)) => set(color, Some(*v)),
                 (Kind::Text { opacity, .. }, 4, SignValue::Float(v)) => set(opacity, *v),
-                (Kind::Text { halign, .. }, 5, SignValue::Int(v)) => set(halign, (*v).clamp(1, 3) as u8),
-                (Kind::Text { valign, .. }, 6, SignValue::Int(v)) => set(valign, (*v).clamp(1, 3) as u8),
+                (Kind::Text { halign, .. }, 5, SignValue::Int(v)) => {
+                    set(halign, (*v).clamp(1, 3) as u8)
+                }
+                (Kind::Text { valign, .. }, 6, SignValue::Int(v)) => {
+                    set(valign, (*v).clamp(1, 3) as u8)
+                }
                 (Kind::Text { line_spacing, .. }, 7, SignValue::Float(v)) => set(line_spacing, *v),
-                (Kind::Text { letter_spacing, .. }, 8, SignValue::Float(v)) => set(letter_spacing, *v),
-                (Kind::Image { atlas, .. }, 0, SignValue::Text(v)) => set(atlas, v.to_string_lossy().into_owned()),
+                (Kind::Text { letter_spacing, .. }, 8, SignValue::Float(v)) => {
+                    set(letter_spacing, *v)
+                }
+                (Kind::Image { atlas, .. }, 0, SignValue::Text(v)) => {
+                    set(atlas, v.to_string_lossy().into_owned())
+                }
                 (Kind::Image { index, .. }, 1, SignValue::Uint(v)) => set(index, *v),
                 (Kind::Image { color, .. }, 2, SignValue::Uint(v)) => set(color, Some(*v)),
                 (Kind::Image { opacity, .. }, 3, SignValue::Float(v)) => set(opacity, *v),
                 (Kind::Image { hflip, .. }, 4, SignValue::Byte(v)) => set(hflip, *v != 0),
                 (Kind::Image { vflip, .. }, 5, SignValue::Byte(v)) => set(vflip, *v != 0),
-                (Kind::Frame { path, .. }, 0, SignValue::Text(v)) => set(path, v.to_string_lossy().into_owned()),
+                (Kind::Frame { path, .. }, 0, SignValue::Text(v)) => {
+                    set(path, v.to_string_lossy().into_owned())
+                }
                 (Kind::Frame { color, .. }, 1, SignValue::Uint(v)) => set(color, Some(*v)),
                 (Kind::Frame { opacity, .. }, 1 | 2, SignValue::Float(v)) => set(opacity, *v),
                 _ => false,
             };
             if !ok {
-                problems.push(format!("override {} of item {} ({}) not understood: {:?}", a.index, item.id, kind_name(&item.kind), a.value));
+                problems.push(format!(
+                    "override {} of item {} ({}) not understood: {:?}",
+                    a.index,
+                    item.id,
+                    kind_name(&item.kind),
+                    a.value
+                ));
             }
         }
     }
@@ -457,14 +614,33 @@ impl Sheet {
     /// locator's +Z, so the sheet's right is the locator's -X (seen on the stock models: the
     /// locator sits on the printed side of the panel, turned half around the vertical).
     fn new(a: &Area, w: f32, h: f32) -> Self {
-        let (right, up, out) = (a.rotation * Vec3::NEG_X, a.rotation * Vec3::Y, a.rotation * Vec3::NEG_Z);
-        Sheet { origin: a.position - right * (0.5 * w * a.scale) - up * (0.5 * h * a.scale), right, up, out, scale: a.scale }
+        let (right, up, out) = (
+            a.rotation * Vec3::NEG_X,
+            a.rotation * Vec3::Y,
+            a.rotation * Vec3::NEG_Z,
+        );
+        Sheet {
+            origin: a.position - right * (0.5 * w * a.scale) - up * (0.5 * h * a.scale),
+            right,
+            up,
+            out,
+            scale: a.scale,
+        }
     }
 
     fn quad(&self, material: String, l: f32, r: f32, b: f32, t: f32, z: i32, uv: [f32; 4]) -> Quad {
-        let p = |x: f32, y: f32| self.origin + (self.right * x + self.up * y) * self.scale + self.out * (z.max(0) as f32 * LAYER);
+        let p = |x: f32, y: f32| {
+            self.origin
+                + (self.right * x + self.up * y) * self.scale
+                + self.out * (z.max(0) as f32 * LAYER)
+        };
         let [ul, ur, vb, vt] = uv;
-        Quad { material, corners: [p(l, b), p(r, b), p(r, t), p(l, t)], uvs: [[ul, vb], [ur, vb], [ur, vt], [ul, vt]], normal: self.out }
+        Quad {
+            material,
+            corners: [p(l, b), p(r, b), p(r, t), p(l, t)],
+            uvs: [[ul, vb], [ur, vb], [ur, vt], [ul, vt]],
+            normal: self.out,
+        }
     }
 }
 
@@ -472,7 +648,14 @@ fn emit(vfs: &Vfs, d: &Db, item: &Item, sheet: &Sheet, out: &mut Resolved) {
     let [l, r, t, b] = item.rect;
     let before = out.quads.len();
     match &item.kind {
-        Kind::Image { atlas: path, index, color, opacity, hflip, vflip } => {
+        Kind::Image {
+            atlas: path,
+            index,
+            color,
+            opacity,
+            hflip,
+            vflip,
+        } => {
             if *opacity < 0.5 {
                 return;
             }
@@ -482,19 +665,37 @@ fn emit(vfs: &Vfs, d: &Db, item: &Item, sheet: &Sheet, out: &mut Resolved) {
                 return;
             };
             let Some(c) = a.coords.get(*index as usize) else {
-                out.problems.push(format!("atlas {path} has no image {index}"));
+                out.problems
+                    .push(format!("atlas {path} has no image {index}"));
                 return;
             };
-            let (mut u0, mut u1, mut v0, mut v1) = (c[0] / a.size[0], c[1] / a.size[0], c[2] / a.size[1], c[3] / a.size[1]);
+            let (mut u0, mut u1, mut v0, mut v1) = (
+                c[0] / a.size[0],
+                c[1] / a.size[0],
+                c[2] / a.size[1],
+                c[3] / a.size[1],
+            );
             if *hflip {
                 std::mem::swap(&mut u0, &mut u1);
             }
             if *vflip {
                 std::mem::swap(&mut v0, &mut v1);
             }
-            out.quads.push(sheet.quad(tinted(&a.material, *color), l, r, b, t, item.z, [u0, u1, v0, v1]));
+            out.quads.push(sheet.quad(
+                tinted(&a.material, *color),
+                l,
+                r,
+                b,
+                t,
+                item.z,
+                [u0, u1, v0, v1],
+            ));
         }
-        Kind::Frame { path, color, opacity } => {
+        Kind::Frame {
+            path,
+            color,
+            opacity,
+        } => {
             if *opacity < 0.5 {
                 return;
             }
@@ -504,9 +705,17 @@ fn emit(vfs: &Vfs, d: &Db, item: &Item, sheet: &Sheet, out: &mut Resolved) {
                 return;
             };
             let mat = tinted(&f.material, *color);
-            let (bw, bh) = (f.border[0].min((r - l) * 0.5), f.border[1].min((t - b) * 0.5));
+            let (bw, bh) = (
+                f.border[0].min((r - l) * 0.5),
+                f.border[1].min((t - b) * 0.5),
+            );
             let uv = |tile: [f32; 4], fu: bool, fv: bool| {
-                let (mut u0, mut u1, mut v0, mut v1) = (tile[0] / f.size[0], tile[1] / f.size[0], tile[2] / f.size[1], tile[3] / f.size[1]);
+                let (mut u0, mut u1, mut v0, mut v1) = (
+                    tile[0] / f.size[0],
+                    tile[1] / f.size[0],
+                    tile[2] / f.size[1],
+                    tile[3] / f.size[1],
+                );
                 if fu {
                     std::mem::swap(&mut u0, &mut u1);
                 }
@@ -520,21 +729,79 @@ fn emit(vfs: &Vfs, d: &Db, item: &Item, sheet: &Sheet, out: &mut Resolved) {
             let ys = [b, b + bh, t - bh, t];
             // The corner tile is the top left one; the others are its mirror images.
             for (ix, iy) in [(0, 2), (2, 2), (0, 0), (2, 0)] {
-                out.quads.push(sheet.quad(mat.clone(), xs[ix], xs[ix + 1], ys[iy], ys[iy + 1], item.z, uv(corner, ix == 2, iy == 0)));
+                out.quads.push(sheet.quad(
+                    mat.clone(),
+                    xs[ix],
+                    xs[ix + 1],
+                    ys[iy],
+                    ys[iy + 1],
+                    item.z,
+                    uv(corner, ix == 2, iy == 0),
+                ));
             }
             if xs[2] > xs[1] {
-                out.quads.push(sheet.quad(mat.clone(), xs[1], xs[2], ys[2], ys[3], item.z, uv(horizontal, false, false)));
-                out.quads.push(sheet.quad(mat.clone(), xs[1], xs[2], ys[0], ys[1], item.z, uv(horizontal, false, true)));
+                out.quads.push(sheet.quad(
+                    mat.clone(),
+                    xs[1],
+                    xs[2],
+                    ys[2],
+                    ys[3],
+                    item.z,
+                    uv(horizontal, false, false),
+                ));
+                out.quads.push(sheet.quad(
+                    mat.clone(),
+                    xs[1],
+                    xs[2],
+                    ys[0],
+                    ys[1],
+                    item.z,
+                    uv(horizontal, false, true),
+                ));
             }
             if ys[2] > ys[1] {
-                out.quads.push(sheet.quad(mat.clone(), xs[0], xs[1], ys[1], ys[2], item.z, uv(vertical, false, false)));
-                out.quads.push(sheet.quad(mat.clone(), xs[2], xs[3], ys[1], ys[2], item.z, uv(vertical, true, false)));
+                out.quads.push(sheet.quad(
+                    mat.clone(),
+                    xs[0],
+                    xs[1],
+                    ys[1],
+                    ys[2],
+                    item.z,
+                    uv(vertical, false, false),
+                ));
+                out.quads.push(sheet.quad(
+                    mat.clone(),
+                    xs[2],
+                    xs[3],
+                    ys[1],
+                    ys[2],
+                    item.z,
+                    uv(vertical, true, false),
+                ));
             }
             if xs[2] > xs[1] && ys[2] > ys[1] {
-                out.quads.push(sheet.quad(mat, xs[1], xs[2], ys[1], ys[2], item.z, uv(centre, false, false)));
+                out.quads.push(sheet.quad(
+                    mat,
+                    xs[1],
+                    xs[2],
+                    ys[1],
+                    ys[2],
+                    item.z,
+                    uv(centre, false, false),
+                ));
             }
         }
-        Kind::Text { text, font: path, size, halign, valign, color, opacity, line_spacing, letter_spacing } => {
+        Kind::Text {
+            text,
+            font: path,
+            size,
+            halign,
+            valign,
+            color,
+            opacity,
+            line_spacing,
+            letter_spacing,
+        } => {
             if *opacity < 0.5 || text.trim().is_empty() {
                 return;
             }
@@ -554,7 +821,9 @@ fn emit(vfs: &Vfs, d: &Db, item: &Item, sheet: &Sheet, out: &mut Resolved) {
                         &filled
                     }
                     None => {
-                        out.problems.push(format!("text {text:?} is filled in by the game at run time"));
+                        out.problems.push(format!(
+                            "text {text:?} is filled in by the game at run time"
+                        ));
                         return;
                     }
                 }
@@ -570,7 +839,10 @@ fn emit(vfs: &Vfs, d: &Db, item: &Item, sheet: &Sheet, out: &mut Resolved) {
                 _ => 0.5 * (t + b) + 0.5 * block,
             };
             for (n, line) in lines.iter().enumerate() {
-                let width: f32 = line.iter().map(|(g, _, k)| (g.advance * m + letter_spacing) * k).sum();
+                let width: f32 = line
+                    .iter()
+                    .map(|(g, _, k)| (g.advance * m + letter_spacing) * k)
+                    .sum();
                 let mut pen = match halign {
                     1 => l,
                     3 => r - width,
@@ -580,11 +852,21 @@ fn emit(vfs: &Vfs, d: &Db, item: &Item, sheet: &Sheet, out: &mut Resolved) {
                 for (g, shift, k) in line {
                     let [ax, ay, aw, ah] = g.atlas;
                     if aw > 0.0 && ah > 0.0 {
-                        let Some((mat, pw, ph)) = f.pages.get(g.page) else { continue };
+                        let Some((mat, pw, ph)) = f.pages.get(g.page) else {
+                            continue;
+                        };
                         let e = GLYPH_MARGIN;
-                        let (x0, y1) = (pen + (g.plane[0] - e) * m * k, line_top - (shift + (g.plane[1] - e) * k) * m);
+                        let (x0, y1) = (
+                            pen + (g.plane[0] - e) * m * k,
+                            line_top - (shift + (g.plane[1] - e) * k) * m,
+                        );
                         let (x1, y0) = (x0 + (aw + 2.0 * e) * m * k, y1 - (ah + 2.0 * e) * m * k);
-                        let uv = [(ax - e) / pw, (ax + aw + e) / pw, (ay + ah + e) / ph, (ay - e) / ph];
+                        let uv = [
+                            (ax - e) / pw,
+                            (ax + aw + e) / pw,
+                            (ay + ah + e) / ph,
+                            (ay - e) / ph,
+                        ];
                         // Text lies half a layer over an image or frame of its own layer.
                         let mut q = sheet.quad(tinted(mat, *color), x0, x1, y0, y1, item.z, uv);
                         for c in &mut q.corners {
@@ -596,7 +878,9 @@ fn emit(vfs: &Vfs, d: &Db, item: &Item, sheet: &Sheet, out: &mut Resolved) {
                 }
             }
             if missing > 0 {
-                out.problems.push(format!("font {path} lacks {missing} characters of {text:?}"));
+                out.problems.push(format!(
+                    "font {path} lacks {missing} characters of {text:?}"
+                ));
             }
         }
     }
@@ -621,7 +905,11 @@ const PREMIUM: f64 = 1.214;
 /// California, Colorado and Arizona prices. No definition holds the two middle grades:
 /// they follow regular by the fitted factors above.
 fn fuel_price(d: &Db, text: &str) -> Option<String> {
-    let mut p = text.trim().strip_prefix("@@fp_")?.strip_suffix("@@")?.split('_');
+    let mut p = text
+        .trim()
+        .strip_prefix("@@fp_")?
+        .strip_suffix("@@")?
+        .split('_');
     let (petrol, diesel) = *d.fuel.get(p.next()?)?;
     let litre = match p.next()? {
         "regular" => f64::from(petrol),
@@ -646,7 +934,12 @@ fn shown_price(gallon: f64) -> String {
 /// Tags nest. Other tags are dropped. Also returns how many characters the font lacks.
 fn marked_up<'f>(text: &str, f: &'f Font) -> (Vec<Vec<(&'f Glyph, f32, f32)>>, usize) {
     // Capital top and baseline, from a flat capital.
-    let (cap_top, baseline) = ['H', 'E', 'M', '0'].iter().find_map(|c| f.glyphs.get(&(*c as u32))).map_or((0.0, f.span * 0.72), |g| (g.plane[1], g.plane[1] + g.atlas[3]));
+    let (cap_top, baseline) = ['H', 'E', 'M', '0']
+        .iter()
+        .find_map(|c| f.glyphs.get(&(*c as u32)))
+        .map_or((0.0, f.span * 0.72), |g| {
+            (g.plane[1], g.plane[1] + g.atlas[3])
+        });
     let mut lines = vec![Vec::new()];
     // (shift, scale) of each open tag; a glyph row at y draws at shift + scale * y.
     let mut stack = vec![(0.0f32, 1.0f32)];
@@ -659,7 +952,10 @@ fn marked_up<'f>(text: &str, f: &'f Font) -> (Vec<Vec<(&'f Glyph, f32, f32)>>, u
             let tag = rest[1..end].trim().to_ascii_lowercase();
             rest = &rest[end + 1..];
             let (shift, scale) = *stack.last().unwrap();
-            let s = tag.split_once("scale=").and_then(|(_, v)| v.trim().parse::<f32>().ok()).unwrap_or(0.7);
+            let s = tag
+                .split_once("scale=")
+                .and_then(|(_, v)| v.trim().parse::<f32>().ok())
+                .unwrap_or(0.7);
             if tag == "br" || tag == "br/" {
                 lines.push(Vec::new());
             } else if tag.starts_with("sub") {
@@ -715,11 +1011,25 @@ pub fn resolve(vfs: &Vfs, sign: &Sign, pmd: &str) -> Resolved {
         })
         .unwrap_or_else(|| t.stand.clone());
     let placed = |u: &Unit, position: Vec3, rotation: Quat| {
-        let mass = u.get("mass").and_then(|m| m.trim().parse::<f32>().ok()).unwrap_or(0.0);
-        Some(Placed { pmd: u.get("model_desc")?.to_string(), look: u.get("look_name").unwrap_or("").to_string(), variant: u.get("variant_name").unwrap_or("").to_string(), position, rotation, mass })
+        let mass = u
+            .get("mass")
+            .and_then(|m| m.trim().parse::<f32>().ok())
+            .unwrap_or(0.0);
+        Some(Placed {
+            pmd: u.get("model_desc")?.to_string(),
+            look: u.get("look_name").unwrap_or("").to_string(),
+            variant: u.get("variant_name").unwrap_or("").to_string(),
+            position,
+            rotation,
+            mass,
+        })
     };
     if let Some(s) = stand {
-        match d.stands.get(&s).and_then(|u| placed(u, Vec3::ZERO, Quat::IDENTITY)) {
+        match d
+            .stands
+            .get(&s)
+            .and_then(|u| placed(u, Vec3::ZERO, Quat::IDENTITY))
+        {
             Some(p) => out.models.push(p),
             None => out.problems.push(format!("stand {s} is not defined")),
         }
@@ -730,31 +1040,59 @@ pub fn resolve(vfs: &Vfs, sign: &Sign, pmd: &str) -> Resolved {
     };
     // Boards bound to areas; the map item may put another board on an area.
     for (area_name, token) in &t.boards {
-        let swapped = sign.board_overrides.0.iter().flatten().find(|o| o.area_name.to_string() == *area_name).and_then(|o| o.board).map(|b| b.to_string());
+        let swapped = sign
+            .board_overrides
+            .0
+            .iter()
+            .flatten()
+            .find(|o| o.area_name.to_string() == *area_name)
+            .and_then(|o| o.board)
+            .map(|b| b.to_string());
         let token = swapped.as_deref().unwrap_or(token);
         let Some(b) = board(vfs, d, token) else {
             out.problems.push(format!("board {token} does not load"));
             continue;
         };
         let Some(a) = model_areas.get(area_name) else {
-            out.problems.push(format!("model {pmd} has no area {area_name}"));
+            out.problems
+                .push(format!("model {pmd} has no area {area_name}"));
             continue;
         };
         // A board with its own panel: the panel model stands on the area, and the sheet lies on
         // the panel's own area (the one of the board's size, else `board1`).
         let mut on = a.clone();
         if let Some(token) = &b.model {
-            match d.board_models.get(token).and_then(|u| placed(u, a.position, a.rotation)) {
+            match d
+                .board_models
+                .get(token)
+                .and_then(|u| placed(u, a.position, a.rotation))
+            {
                 Some(p) => {
                     if let Some(inner) = areas(vfs, d, &p.pmd) {
-                        let fits = |x: &&Area| x.size.is_some_and(|s| (s[0] - b.width).abs() < 0.02 && (s[1] - b.height).abs() < 0.02);
-                        if let Some(i) = inner.values().find(fits).or_else(|| inner.get("board1")).or_else(|| inner.values().next()) {
-                            on = Area { position: a.position + a.rotation * (i.position * a.scale), rotation: a.rotation * i.rotation, scale: a.scale * i.scale, size: i.size };
+                        let fits = |x: &&Area| {
+                            x.size.is_some_and(|s| {
+                                (s[0] - b.width).abs() < 0.02 && (s[1] - b.height).abs() < 0.02
+                            })
+                        };
+                        if let Some(i) = inner
+                            .values()
+                            .find(fits)
+                            .or_else(|| inner.get("board1"))
+                            .or_else(|| inner.values().next())
+                        {
+                            on = Area {
+                                position: a.position + a.rotation * (i.position * a.scale),
+                                rotation: a.rotation * i.rotation,
+                                scale: a.scale * i.scale,
+                                size: i.size,
+                            };
                         }
                     }
                     out.models.push(p);
                 }
-                None => out.problems.push(format!("board model {token} is not defined")),
+                None => out
+                    .problems
+                    .push(format!("board model {token} is not defined")),
             }
         }
         let a = &on;
@@ -768,11 +1106,13 @@ pub fn resolve(vfs: &Vfs, sign: &Sign, pmd: &str) -> Resolved {
     // Items put straight on an area of the model.
     for item in &t.items {
         let Some(a) = model_areas.get(&item.area) else {
-            out.problems.push(format!("model {pmd} has no area {}", item.area));
+            out.problems
+                .push(format!("model {pmd} has no area {}", item.area));
             continue;
         };
         let Some([w, h]) = a.size else {
-            out.problems.push(format!("area {} of {pmd} has no size", item.area));
+            out.problems
+                .push(format!("area {} of {pmd} has no size", item.area));
             continue;
         };
         let sheet = Sheet::new(a, w, h);
@@ -791,9 +1131,21 @@ mod tests {
     fn test_font() -> Font {
         let mut glyphs = HashMap::new();
         for c in ['H', 'N', 'O', 'x'] {
-            glyphs.insert(c as u32, Glyph { atlas: [0.0, 0.0, 20.0, 30.0], plane: [1.0, 5.0], advance: 24.0, page: 0 });
+            glyphs.insert(
+                c as u32,
+                Glyph {
+                    atlas: [0.0, 0.0, 20.0, 30.0],
+                    plane: [1.0, 5.0],
+                    advance: 24.0,
+                    page: 0,
+                },
+            );
         }
-        Font { pages: vec![("/f_0.mat".into(), 256.0, 256.0)], span: 50.0, glyphs }
+        Font {
+            pages: vec![("/f_0.mat".into(), 256.0, 256.0)],
+            span: 50.0,
+            glyphs,
+        }
     }
 
     #[test]
@@ -802,7 +1154,10 @@ mod tests {
         assert_eq!(num("&3f800000"), Some(1.0));
         assert_eq!(num("&40500000"), Some(3.25));
         assert_eq!(num("nil"), None);
-        assert_eq!(tuple4("(0, 128, 512, 384)"), Some([0.0, 128.0, 512.0, 384.0]));
+        assert_eq!(
+            tuple4("(0, 128, 512, 384)"),
+            Some([0.0, 128.0, 512.0, 384.0])
+        );
         assert_eq!(tuple4("32"), None);
     }
 
@@ -817,8 +1172,18 @@ mod tests {
     /// plus, premium from `petrol_price`, diesel from `fuel_price`.
     #[test]
     fn fuel_prices_match_the_stock_boards() {
-        for (petrol, diesel, want) in [(1.58979f32, 2.16938f32, ["6.01", "6.57", "7.30", "8.20"]), (1.13726, 1.55043, ["4.30", "4.70", "5.22", "5.86"]), (1.20964, 1.64685, ["4.57", "5.00", "5.55", "6.23"])] {
-            let got = [f64::from(petrol), f64::from(petrol) * PLUS, f64::from(petrol) * PREMIUM, f64::from(diesel)].map(|l| shown_price(l * GALLON));
+        for (petrol, diesel, want) in [
+            (1.58979f32, 2.16938f32, ["6.01", "6.57", "7.30", "8.20"]),
+            (1.13726, 1.55043, ["4.30", "4.70", "5.22", "5.86"]),
+            (1.20964, 1.64685, ["4.57", "5.00", "5.55", "6.23"]),
+        ] {
+            let got = [
+                f64::from(petrol),
+                f64::from(petrol) * PLUS,
+                f64::from(petrol) * PREMIUM,
+                f64::from(diesel),
+            ]
+            .map(|l| shown_price(l * GALLON));
             assert_eq!(got, want);
         }
     }
@@ -832,7 +1197,8 @@ mod tests {
     #[test]
     fn small_capitals_stay_on_the_baseline_and_sup_keeps_the_tops() {
         let f = test_font();
-        let (lines, missing) = marked_up("N<sub scale=0.5>O</sub><sup scale=0.5>x</sup>?<br>H\r", &f);
+        let (lines, missing) =
+            marked_up("N<sub scale=0.5>O</sub><sup scale=0.5>x</sup>?<br>H\r", &f);
         assert_eq!(missing, 1);
         assert_eq!(lines.len(), 2);
         let row = &lines[0];

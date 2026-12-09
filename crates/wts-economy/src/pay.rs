@@ -70,7 +70,13 @@ pub struct PayParts {
 
 impl PayParts {
     pub fn total(&self) -> i64 {
-        self.fixed + self.base + self.level + self.long_distance + self.valuable + self.fragile + self.urgent
+        self.fixed
+            + self.base
+            + self.level
+            + self.long_distance
+            + self.valuable
+            + self.fragile
+            + self.urgent
     }
 }
 
@@ -84,7 +90,11 @@ pub(crate) fn by_rank(table: &[f32], rank: u32) -> f32 {
 
 /// Long-distance step: entries of `max_distance_per_rank[]` below `km`, capped by the rank.
 pub(crate) fn long_distance_step(d: &EconomyDefs, km: u32, rank: u32) -> u32 {
-    let k = d.long_distance_km.iter().filter(|&&m| m < km as f32).count() as u32;
+    let k = d
+        .long_distance_km
+        .iter()
+        .filter(|&&m| m < km as f32)
+        .count() as u32;
     k.min(rank)
 }
 
@@ -97,9 +107,18 @@ pub fn pay(d: &EconomyDefs, job: &JobInputs, level: u32, skills: &Skills) -> Pay
     let (c, fixed) = match job.kind {
         JobKind::Quick => (d.driver_revenue_coef_per_km, d.minimal_driver_salary * f),
         JobKind::HiredFreight => (d.driver_revenue_coef_per_km, d.minimal_driver_salary * f),
-        JobKind::HiredCargo => (d.driver_cargo_market_revenue_coef_per_km, d.minimal_driver_salary * f),
-        JobKind::FreightMarket => (d.revenue_coef_per_km, d.fixed_revenue * f + job.ferry_price as f32),
-        JobKind::CargoMarket => (d.cargo_market_revenue_coef_per_km, d.fixed_revenue * f + job.ferry_price as f32),
+        JobKind::HiredCargo => (
+            d.driver_cargo_market_revenue_coef_per_km,
+            d.minimal_driver_salary * f,
+        ),
+        JobKind::FreightMarket => (
+            d.revenue_coef_per_km,
+            d.fixed_revenue * f + job.ferry_price as f32,
+        ),
+        JobKind::CargoMarket => (
+            d.cargo_market_revenue_coef_per_km,
+            d.fixed_revenue * f + job.ferry_price as f32,
+        ),
     };
     let km = job.distance_km as f32;
     let base = trunc(job.units as f32 * f * job.cargo.unit_reward_per_km * km * c);
@@ -108,16 +127,36 @@ pub fn pay(d: &EconomyDefs, job: &JobInputs, level: u32, skills: &Skills) -> Pay
     let _ = level;
     let level_part = 0;
     let j = long_distance_step(d, job.distance_km, skills.long_distance);
-    let long_distance = if j > 0 { trunc(p1 * by_rank(&d.long_distance.revenue, j)) } else { 0 };
-    let valuable = if job.cargo.valuable && skills.valuable > 0 { trunc(p1 * by_rank(&d.valuable.revenue, skills.valuable)) } else { 0 };
-    let fragile = if job.cargo.fragility > FRAGILE_ABOVE && skills.fragile > 0 { trunc(p1 * by_rank(&d.fragile.revenue, skills.fragile)) } else { 0 };
+    let long_distance = if j > 0 {
+        trunc(p1 * by_rank(&d.long_distance.revenue, j))
+    } else {
+        0
+    };
+    let valuable = if job.cargo.valuable && skills.valuable > 0 {
+        trunc(p1 * by_rank(&d.valuable.revenue, skills.valuable))
+    } else {
+        0
+    };
+    let fragile = if job.cargo.fragility > FRAGILE_ABOVE && skills.fragile > 0 {
+        trunc(p1 * by_rank(&d.fragile.revenue, skills.fragile))
+    } else {
+        0
+    };
     let b = by_rank(&d.urgent.revenue, skills.urgent);
     let urgent = match job.urgency {
         1 => trunc(b * (p1 * d.important_job_revenue_bonus_coef)),
         2 => trunc(b * p1),
         _ => 0,
     };
-    PayParts { fixed: trunc(fixed), base, level: level_part, long_distance, valuable, fragile, urgent }
+    PayParts {
+        fixed: trunc(fixed),
+        base,
+        level: level_part,
+        long_distance,
+        valuable,
+        fragile,
+        urgent,
+    }
 }
 
 #[cfg(test)]
@@ -126,7 +165,17 @@ mod tests {
     use crate::defs::fixture::defs;
 
     fn cement(units: u32, km: u32) -> JobInputs {
-        JobInputs { kind: JobKind::Quick, units, distance_km: km, urgency: 0, ferry_price: 0, cargo: CargoPay { unit_reward_per_km: 0.7, ..Default::default() } }
+        JobInputs {
+            kind: JobKind::Quick,
+            units,
+            distance_km: km,
+            urgency: 0,
+            ferry_price: 0,
+            cargo: CargoPay {
+                unit_reward_per_km: 0.7,
+                ..Default::default()
+            },
+        }
     }
 
     /// Spec 1.4 worked example.
@@ -150,12 +199,18 @@ mod tests {
     #[test]
     fn long_distance_needs_both_distance_and_rank() {
         let d = defs();
-        let s = Skills { long_distance: 6, ..Default::default() };
+        let s = Skills {
+            long_distance: 6,
+            ..Default::default()
+        };
         assert_eq!(pay(&d, &cement(10, 403), 0, &s).long_distance, 0);
         let p = pay(&d, &cement(10, 650), 0, &s);
         // 650 km passes 403 and 644: step 2, 10 %.
         assert_eq!(p.long_distance, (p.base as f32 * 0.10).trunc() as i64);
-        let one = Skills { long_distance: 1, ..Default::default() };
+        let one = Skills {
+            long_distance: 1,
+            ..Default::default()
+        };
         let p = pay(&d, &cement(10, 5000), 0, &one);
         assert_eq!(p.long_distance, (p.base as f32 * 0.05).trunc() as i64);
     }
@@ -164,13 +219,21 @@ mod tests {
     fn the_level_adds_no_money() {
         let p = pay(&defs(), &cement(10, 100), 150, &Skills::default());
         assert_eq!(p.level, 0);
-        assert_eq!(p.total(), pay(&defs(), &cement(10, 100), 0, &Skills::default()).total());
+        assert_eq!(
+            p.total(),
+            pay(&defs(), &cement(10, 100), 0, &Skills::default()).total()
+        );
     }
 
     #[test]
     fn urgent_and_cargo_skills() {
         let d = defs();
-        let s = Skills { valuable: 2, fragile: 1, urgent: 3, ..Default::default() };
+        let s = Skills {
+            valuable: 2,
+            fragile: 1,
+            urgent: 3,
+            ..Default::default()
+        };
         let mut j = cement(10, 100);
         j.cargo.valuable = true;
         j.cargo.fragility = 0.8;

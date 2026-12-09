@@ -38,7 +38,10 @@ fn take(args: &mut Vec<String>, name: &str) -> Option<String> {
 }
 
 fn flag(args: &mut Vec<String>, name: &str) -> bool {
-    args.iter().position(|a| a == name).map(|i| args.remove(i)).is_some()
+    args.iter()
+        .position(|a| a == name)
+        .map(|i| args.remove(i))
+        .is_some()
 }
 
 fn git(args: &[&str]) -> Result<String> {
@@ -64,7 +67,9 @@ fn stored(dir: &Path) -> Result<Vec<String>> {
 
 /// `label -> score` of the last run recorded in the document.
 fn last_run(doc: &str) -> BTreeMap<String, f64> {
-    let Some(at) = doc.rfind("\n## ") else { return BTreeMap::new() };
+    let Some(at) = doc.rfind("\n## ") else {
+        return BTreeMap::new();
+    };
     doc[at..]
         .lines()
         .filter_map(|l| {
@@ -88,14 +93,32 @@ fn main() -> Result<()> {
     if !flag(&mut args, "--inner") {
         // Outside the queue: run this same command as one GPU job.
         let me = std::env::current_exe()?;
-        let status = Command::new("spira-tool").args(["heavy", "--gpu", "-n", "parity-score-run", "-t", "580", "--"]).arg(me).arg("--inner").args(&args).status().context("spira-tool")?;
+        let status = Command::new("spira-tool")
+            .args([
+                "heavy",
+                "--gpu",
+                "-n",
+                "parity-score-run",
+                "-t",
+                "580",
+                "--",
+            ])
+            .arg(me)
+            .arg("--inner")
+            .args(&args)
+            .status()
+            .context("spira-tool")?;
         std::process::exit(status.code().unwrap_or(1));
     }
     let ots = PathBuf::from(take(&mut args, "--ots").context("--ots PATH (the release ots)")?);
     let stamp = take(&mut args, "--stamp").context("--stamp \"DATE TIME\"")?;
-    let stock = PathBuf::from(take(&mut args, "--stock").unwrap_or_else(|| "A:/dev/wts-parity".into()));
-    let work = PathBuf::from(take(&mut args, "--work").unwrap_or_else(|| "A:/dev/wts-parity/score".into()));
-    let doc_path = PathBuf::from(take(&mut args, "--doc").unwrap_or_else(|| "docs/parity-scores.md".into()));
+    let stock =
+        PathBuf::from(take(&mut args, "--stock").unwrap_or_else(|| "A:/dev/wts-parity".into()));
+    let work = PathBuf::from(
+        take(&mut args, "--work").unwrap_or_else(|| "A:/dev/wts-parity/score".into()),
+    );
+    let doc_path =
+        PathBuf::from(take(&mut args, "--doc").unwrap_or_else(|| "docs/parity-scores.md".into()));
     let note = take(&mut args, "--note");
     let record = !flag(&mut args, "--no-record");
     if !args.is_empty() {
@@ -115,14 +138,27 @@ fn main() -> Result<()> {
         std::fs::create_dir_all(&to)?;
         for id in &ids {
             for ext in ["game.png", "game.json"] {
-                let (a, b) = (from.join(format!("{id}.{ext}")), to.join(format!("{id}.{ext}")));
+                let (a, b) = (
+                    from.join(format!("{id}.{ext}")),
+                    to.join(format!("{id}.{ext}")),
+                );
                 if !b.exists() || std::fs::read(&a)? != std::fs::read(&b)? {
                     std::fs::copy(&a, &b).with_context(|| format!("copy {}", a.display()))?;
                 }
             }
         }
         let log = std::fs::File::create(to.join("ots.txt"))?;
-        let child = Command::new(&ots).arg("parity").arg("--spots").arg(from.join("spots.json")).arg("--out").arg(&to).args(["--ours-only", "--only", &ids.join(",")]).stdout(log.try_clone()?).stderr(log).spawn().with_context(|| format!("run {}", ots.display()))?;
+        let child = Command::new(&ots)
+            .arg("parity")
+            .arg("--spots")
+            .arg(from.join("spots.json"))
+            .arg("--out")
+            .arg(&to)
+            .args(["--ours-only", "--only", &ids.join(",")])
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()
+            .with_context(|| format!("run {}", ots.display()))?;
         running.push((set, ids, to, child));
     }
     for (set, ids, to, mut child) in running {
@@ -133,7 +169,14 @@ fn main() -> Result<()> {
         // The score table `ots parity` prints: "| `id` | kind | dE all | ...".
         for line in text.lines() {
             let c: Vec<&str> = line.split('|').map(str::trim).collect();
-            let (Some(id), Some(Ok(de))) = (c.get(1).and_then(|s| s.strip_prefix('`')).and_then(|s| s.strip_suffix('`')), c.get(3).map(|v| v.parse::<f64>())) else { continue };
+            let (Some(id), Some(Ok(de))) = (
+                c.get(1)
+                    .and_then(|s| s.strip_prefix('`'))
+                    .and_then(|s| s.strip_suffix('`')),
+                c.get(3).map(|v| v.parse::<f64>()),
+            ) else {
+                continue;
+            };
             if !ids.iter().any(|i| i == id) {
                 continue;
             }
@@ -142,19 +185,41 @@ fn main() -> Result<()> {
             n += 1;
         }
         if n != ids.len() {
-            bail!("`{set}`: {n} of {} spots scored ({status}); see {}", ids.len(), to.join("ots.txt").display());
+            bail!(
+                "`{set}`: {n} of {} spots scored ({status}); see {}",
+                ids.len(),
+                to.join("ots.txt").display()
+            );
         }
         means.push((format!("mean {set}"), sum / n as f64));
     }
-    means.push(("mean all".into(), rows.iter().map(|r| r.1).sum::<f64>() / rows.len() as f64));
+    means.push((
+        "mean all".into(),
+        rows.iter().map(|r| r.1).sum::<f64>() / rows.len() as f64,
+    ));
 
     let doc = std::fs::read_to_string(&doc_path).unwrap_or_default();
     let before = last_run(&doc);
-    let (main, head, branch) = (git(&["rev-parse", "--short", "main"])?, git(&["rev-parse", "--short", "HEAD"])?, git(&["branch", "--show-current"])?);
+    let (main, head, branch) = (
+        git(&["rev-parse", "--short", "main"])?,
+        git(&["rev-parse", "--short", "HEAD"])?,
+        git(&["branch", "--show-current"])?,
+    );
     let mut title = format!("## {stamp}, main {main}");
     if head != main {
-        let holds = Command::new("git").args(["merge-base", "--is-ancestor", "main", "HEAD"]).status().is_ok_and(|s| s.success());
-        write!(title, ", branch {branch} at {head} ({})", if holds { "holds that main" } else { "BEHIND that main" })?;
+        let holds = Command::new("git")
+            .args(["merge-base", "--is-ancestor", "main", "HEAD"])
+            .status()
+            .is_ok_and(|s| s.success());
+        write!(
+            title,
+            ", branch {branch} at {head} ({})",
+            if holds {
+                "holds that main"
+            } else {
+                "BEHIND that main"
+            }
+        )?;
     }
     if let Some(n) = &note {
         write!(title, ": {n}")?;

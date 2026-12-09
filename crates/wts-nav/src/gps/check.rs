@@ -61,7 +61,11 @@ fn pos(s: &str) -> Option<[f64; 3]> {
 fn end<'a>(w: &'a [&'a str]) -> Option<((u64, u16), [f64; 3], &'a [&'a str])> {
     match w.first()? {
         &"node" => Some(((hex(w.get(1)?)?, u16::MAX), pos(w.get(3)?)?, &w[4..])),
-        &"kdop" => Some(((hex(w.get(1)?)?, w.get(3)?.parse().ok()?), pos(w.get(5)?)?, &w[6..])),
+        &"kdop" => Some((
+            (hex(w.get(1)?)?, w.get(3)?.parse().ok()?),
+            pos(w.get(5)?)?,
+            &w[6..],
+        )),
         _ => None,
     }
 }
@@ -78,7 +82,16 @@ pub fn parse_connection(rest: &str) -> Option<DumpEdge> {
     if r.len() < 7 || r[0] != "shared" || r[2] != "flags" {
         return None;
     }
-    Some(DumpEdge { from, from_pos, to, to_pos, shared: hex(r[1])?, log_flags: r[3].parse().ok()?, l: r[6].parse().ok()?, ..Default::default() })
+    Some(DumpEdge {
+        from,
+        from_pos,
+        to,
+        to_pos,
+        shared: hex(r[1])?,
+        log_flags: r[3].parse().ok()?,
+        l: r[6].parse().ok()?,
+        ..Default::default()
+    })
 }
 
 /// Reads the trace; disabled connections are kept with [`dflag::DISABLED`].
@@ -96,7 +109,9 @@ pub fn parse_navgen(path: &Path) -> std::io::Result<Vec<DumpEdge>> {
         }
         line_no += 1;
         let line = String::from_utf8_lossy(&buf);
-        let Some(i) = line.find("[nav] ") else { continue };
+        let Some(i) = line.find("[nav] ") else {
+            continue;
+        };
         let msg = line[i + 6..].trim_end();
         if let Some(rest) = msg.strip_prefix("mode 0 connection ") {
             if let Some(e) = cur.take() {
@@ -141,7 +156,11 @@ pub fn parse_navgen(path: &Path) -> std::io::Result<Vec<DumpEdge>> {
             e.t = v.first().and_then(|x| x.parse().ok()).unwrap_or(0.0);
             e.tf = v.last().and_then(|x| x.parse().ok()).unwrap_or(0.0);
         } else if let Some(c) = msg.strip_prefix("result ") {
-            e.cost = c.split_whitespace().next().and_then(|x| x.parse().ok()).unwrap_or(0.0);
+            e.cost = c
+                .split_whitespace()
+                .next()
+                .and_then(|x| x.parse().ok())
+                .unwrap_or(0.0);
         }
     }
     if let Some(e) = cur.take() {
@@ -236,13 +255,28 @@ pub fn compare(g: &GpsGraph, dump: &[DumpEdge], examples: usize) -> Report {
             continue;
         }
         r.dump_edges += 1;
-        let (Some(a), Some(b)) = (g.find_node(d.from.0, d.from.1), g.find_node(d.to.0, d.to.1)) else {
+        let (Some(a), Some(b)) = (g.find_node(d.from.0, d.from.1), g.find_node(d.to.0, d.to.1))
+        else {
             if g.find_node(d.from.0, d.from.1).is_none() {
                 r.missing_from_node += 1;
-                show(&mut r, "missing from node", format!("line {} {:#x}/{} {:?} → {:#x}/{} item {:#x}", d.line, d.from.0, d.from.1, d.from_pos, d.to.0, d.to.1, d.shared));
+                show(
+                    &mut r,
+                    "missing from node",
+                    format!(
+                        "line {} {:#x}/{} {:?} → {:#x}/{} item {:#x}",
+                        d.line, d.from.0, d.from.1, d.from_pos, d.to.0, d.to.1, d.shared
+                    ),
+                );
             } else {
                 r.missing_to_node += 1;
-                show(&mut r, "missing to node", format!("line {} {:#x}/{} → {:#x}/{} {:?} item {:#x}", d.line, d.from.0, d.from.1, d.to.0, d.to.1, d.to_pos, d.shared));
+                show(
+                    &mut r,
+                    "missing to node",
+                    format!(
+                        "line {} {:#x}/{} → {:#x}/{} {:?} item {:#x}",
+                        d.line, d.from.0, d.from.1, d.to.0, d.to.1, d.to_pos, d.shared
+                    ),
+                );
             }
             *r.missing_by_kind.entry(kind_name(d)).or_insert(0) += 1;
             continue;
@@ -251,7 +285,14 @@ pub fn compare(g: &GpsGraph, dump: &[DumpEdge], examples: usize) -> Report {
             let q = g.node_pos(n);
             if (0..3).any(|k| (q[k] - p[k]).abs() > 0.002) {
                 r.pos_mismatch += 1;
-                show(&mut r, "position", format!("line {} node {:#x}/{} dump {:?} ours {:?}", d.line, g.nodes[n as usize].uid, g.nodes[n as usize].vnode, p, q));
+                show(
+                    &mut r,
+                    "position",
+                    format!(
+                        "line {} node {:#x}/{} dump {:?} ours {:?}",
+                        d.line, g.nodes[n as usize].uid, g.nodes[n as usize].vnode, p, q
+                    ),
+                );
             }
         }
         let mut best: Option<(f64, u32)> = None;
@@ -261,7 +302,11 @@ pub fn compare(g: &GpsGraph, dump: &[DumpEdge], examples: usize) -> Report {
                 if GpsGraph::node_of(e.to) != b || e.kind == ekind::UTURN {
                     continue;
                 }
-                let uid = if e.kind == ekind::FERRY || e.kind == ekind::LAND_FERRY { 0 } else { g.item_uid(e.item) };
+                let uid = if e.kind == ekind::FERRY || e.kind == ekind::LAND_FERRY {
+                    0
+                } else {
+                    g.item_uid(e.item)
+                };
                 if uid != d.shared {
                     continue;
                 }
@@ -278,55 +323,128 @@ pub fn compare(g: &GpsGraph, dump: &[DumpEdge], examples: usize) -> Report {
         let Some((err, idx)) = best else {
             r.missing_edge += 1;
             *r.missing_by_kind.entry(kind_name(d)).or_insert(0) += 1;
-            show(&mut r, "missing edge", format!("line {} {:#x}/{} → {:#x}/{} item {:#x} L {} cost {}", d.line, d.from.0, d.from.1, d.to.0, d.to.1, d.shared, d.l, d.cost));
+            show(
+                &mut r,
+                "missing edge",
+                format!(
+                    "line {} {:#x}/{} → {:#x}/{} item {:#x} L {} cost {}",
+                    d.line, d.from.0, d.from.1, d.to.0, d.to.1, d.shared, d.l, d.cost
+                ),
+            );
             continue;
         };
         used[idx as usize] = true;
         r.matched += 1;
         let e = &g.edges[idx as usize];
         {
-            let dc = (0..3).map(|k| (d.to_pos[k] - d.from_pos[k]).powi(2)).sum::<f64>().sqrt();
+            let dc = (0..3)
+                .map(|k| (d.to_pos[k] - d.from_pos[k]).powi(2))
+                .sum::<f64>()
+                .sqrt();
             let k = usize::from(e.kind.min(2));
             if (dc - f64::from(d.l)).abs() < 2e-4 {
                 diag[k][0] += 1;
-                if (f64::from(e.l) - f64::from(d.l)).abs() < 2e-4 { diag[k][1] += 1; }
+                if (f64::from(e.l) - f64::from(d.l)).abs() < 2e-4 {
+                    diag[k][1] += 1;
+                }
             } else if f64::from(d.l) > dc {
                 diag[k][2] += 1;
-                if (f64::from(e.s) - f64::from(d.l)).abs() < 2e-4 { diag[k][3] += 1; }
-                else if (f64::from(e.s) - f64::from(d.l)).abs() < 1e-2 { diag[k][4] += 1; }
+                if (f64::from(e.s) - f64::from(d.l)).abs() < 2e-4 {
+                    diag[k][3] += 1;
+                } else if (f64::from(e.s) - f64::from(d.l)).abs() < 1e-2 {
+                    diag[k][4] += 1;
+                }
             } else {
                 diag[k][5] += 1;
             }
         }
         if err > r.max_cost_error {
-            r.worst = format!("line {} kind {} item {:#x} dump L {} t {} cost {} flags {:#x} | ours L {} t {} cost {} flags {:#x} tc {}", d.line, e.kind, d.shared, d.l, d.t, d.cost, d.flags, e.l, e.t, e.cost, e.flags, e.tc);
+            r.worst = format!(
+                "line {} kind {} item {:#x} dump L {} t {} cost {} flags {:#x} | ours L {} t {} cost {} flags {:#x} tc {}",
+                d.line,
+                e.kind,
+                d.shared,
+                d.l,
+                d.t,
+                d.cost,
+                d.flags,
+                e.l,
+                e.t,
+                e.cost,
+                e.flags,
+                e.tc
+            );
         }
         r.max_cost_error = r.max_cost_error.max(err);
         if (f64::from(e.l) - f64::from(d.l)).abs() > 1e-3 {
             r.l_mismatch += 1;
-            show(&mut r, "L", format!("line {} kind {} item {:#x} dump L {} ours L {} S {} (from {:#x}/{} to {:#x}/{})", d.line, e.kind, d.shared, d.l, e.l, e.s, d.from.0, d.from.1, d.to.0, d.to.1));
+            show(
+                &mut r,
+                "L",
+                format!(
+                    "line {} kind {} item {:#x} dump L {} ours L {} S {} (from {:#x}/{} to {:#x}/{})",
+                    d.line, e.kind, d.shared, d.l, e.l, e.s, d.from.0, d.from.1, d.to.0, d.to.1
+                ),
+            );
         }
         let ours = our_dflags(e);
         let theirs = d.flags & !(dflag::NOT_IN_UI | dflag::SECRET);
         if ours != theirs {
             r.flag_mismatch += 1;
-            show(&mut r, "flags", format!("line {} kind {} item {:#x} dump {:#x} ours {:#x}", d.line, e.kind, d.shared, theirs, ours));
+            show(
+                &mut r,
+                "flags",
+                format!(
+                    "line {} kind {} item {:#x} dump {:#x} ours {:#x}",
+                    d.line, e.kind, d.shared, theirs, ours
+                ),
+            );
         }
         if err <= TOLERANCE {
             r.within += 1;
         } else {
             r.cost_mismatch += 1;
-            let key = format!("kind {} dclass {} ours class {} dflags {:#x} tc {}", e.kind, d.class, e.class, d.flags, e.tc);
+            let key = format!(
+                "kind {} dclass {} ours class {} dflags {:#x} tc {}",
+                e.kind, d.class, e.class, d.flags, e.tc
+            );
             let ent = groups.entry(key).or_insert((0, String::new()));
             ent.0 += 1;
             if ent.1.is_empty() {
-                ent.1 = format!("line {} item {:#x} dump L {} t {} tf {} cost {} | ours L {} t {} cost {} country {}", d.line, d.shared, d.l, d.t, d.tf, d.cost, e.l, e.t, e.cost, e.country);
+                ent.1 = format!(
+                    "line {} item {:#x} dump L {} t {} tf {} cost {} | ours L {} t {} cost {} country {}",
+                    d.line, d.shared, d.l, d.t, d.tf, d.cost, e.l, e.t, e.cost, e.country
+                );
             }
-            show(&mut r, "cost", format!("line {} kind {} item {:#x} class {} dump L {} t {} tf {} cost {} | ours L {} t {} cost {} flags {:#x} dflags {:#x} country {} tc {}", d.line, e.kind, d.shared, d.class, d.l, d.t, d.tf, d.cost, e.l, e.t, e.cost, e.flags, d.flags, e.country, e.tc));
+            show(
+                &mut r,
+                "cost",
+                format!(
+                    "line {} kind {} item {:#x} class {} dump L {} t {} tf {} cost {} | ours L {} t {} cost {} flags {:#x} dflags {:#x} country {} tc {}",
+                    d.line,
+                    e.kind,
+                    d.shared,
+                    d.class,
+                    d.l,
+                    d.t,
+                    d.tf,
+                    d.cost,
+                    e.l,
+                    e.t,
+                    e.cost,
+                    e.flags,
+                    d.flags,
+                    e.country,
+                    e.tc
+                ),
+            );
         }
     }
     let _ = writeln!(r.text, "worst cost edge: {}", r.worst);
-    let _ = writeln!(r.text, "L diagnostics per kind (road, prefab, ferry): [L = dump chord, ours also, L > dump chord, our S within 2e-4, our S within 1e-2, L < dump chord]: {diag:?}");
+    let _ = writeln!(
+        r.text,
+        "L diagnostics per kind (road, prefab, ferry): [L = dump chord, ours also, L > dump chord, our S within 2e-4, our S within 1e-2, L < dump chord]: {diag:?}"
+    );
     let mut gl: Vec<_> = groups.into_iter().collect();
     gl.sort_by(|a, b| b.1.0.cmp(&a.1.0));
     for (k, (n, ex)) in gl.iter().take(40) {
@@ -336,14 +454,45 @@ pub fn compare(g: &GpsGraph, dump: &[DumpEdge], examples: usize) -> Report {
         if !used[i] && e.kind != ekind::UTURN {
             r.extra += 1;
             r.extra_by_kind[usize::from(e.kind)] += 1;
-            let (fu, tu) = (g.node_uid(GpsGraph::node_of(e.from)), g.node_uid(GpsGraph::node_of(e.to)));
-            show(&mut r, "extra", format!("kind {} {:#x}/{} → {:#x}/{} item {:#x} L {} cost {}", e.kind, fu.0, fu.1, tu.0, tu.1, g.item_uid(e.item), e.l, e.cost));
+            let (fu, tu) = (
+                g.node_uid(GpsGraph::node_of(e.from)),
+                g.node_uid(GpsGraph::node_of(e.to)),
+            );
+            show(
+                &mut r,
+                "extra",
+                format!(
+                    "kind {} {:#x}/{} → {:#x}/{} item {:#x} L {} cost {}",
+                    e.kind,
+                    fu.0,
+                    fu.1,
+                    tu.0,
+                    tu.1,
+                    g.item_uid(e.item),
+                    e.l,
+                    e.cost
+                ),
+            );
         }
     }
     let _ = writeln!(
         r.text,
         "dump edges {} (disabled {}), matched {}, within {TOLERANCE}: {}, cost off {}, max error {:.4}; missing: from node {}, to node {}, edge {} {:?}; extra {} by kind {:?}; L off {}, flags off {}, positions off {}",
-        r.dump_edges, r.disabled, r.matched, r.within, r.cost_mismatch, r.max_cost_error, r.missing_from_node, r.missing_to_node, r.missing_edge, r.missing_by_kind, r.extra, r.extra_by_kind, r.l_mismatch, r.flag_mismatch, r.pos_mismatch
+        r.dump_edges,
+        r.disabled,
+        r.matched,
+        r.within,
+        r.cost_mismatch,
+        r.max_cost_error,
+        r.missing_from_node,
+        r.missing_to_node,
+        r.missing_edge,
+        r.missing_by_kind,
+        r.extra,
+        r.extra_by_kind,
+        r.l_mismatch,
+        r.flag_mismatch,
+        r.pos_mismatch
     );
     r
 }

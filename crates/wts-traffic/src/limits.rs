@@ -23,7 +23,11 @@ pub struct Limit {
 }
 
 impl Limit {
-    pub const NONE: Limit = Limit { rural: f32::INFINITY, urban: f32::INFINITY, max: f32::INFINITY };
+    pub const NONE: Limit = Limit {
+        rural: f32::INFINITY,
+        urban: f32::INFINITY,
+        max: f32::INFINITY,
+    };
 
     /// The posted value P: `urban_limit` on urban lanes, else `limit`.
     pub fn posted(&self, urban: bool) -> f32 {
@@ -51,9 +55,20 @@ impl Limits {
         let to_ms = if miles { 0.447_04 } else { 1.0 / 3.6 };
         let mut out = Limits::default();
         let (files, _) = vfs.list("def/country");
-        for f in files.iter().filter(|f| f.ends_with(".sii") || f.ends_with(".sui")) {
+        for f in files
+            .iter()
+            .filter(|f| f.ends_with(".sii") || f.ends_with(".sui"))
+        {
             let stem = f.rsplit_once('.').map_or(f.as_str(), |x| x.0);
-            let Some(id) = units(vfs, &format!("def/country/{f}")).iter().find_map(|u| u.get("country_id").and_then(|v| v.trim().parse::<u32>().ok())) else { continue };
+            let Some(id) = units(vfs, &format!("def/country/{f}"))
+                .iter()
+                .find_map(|u| {
+                    u.get("country_id")
+                        .and_then(|v| v.trim().parse::<u32>().ok())
+                })
+            else {
+                continue;
+            };
             for u in units(vfs, &format!("def/country/{stem}/speed_limits.sii")) {
                 let truck = u.name.ends_with(".truck");
                 if !truck && !u.name.ends_with(".car") {
@@ -63,8 +78,15 @@ impl Limits {
                 let urban: Vec<&str> = u.all("urban_limit").collect();
                 let max: Vec<&str> = u.all("max_limit").collect();
                 for (i, class) in u.all("lane_speed_class").enumerate() {
-                    let l = Limit { rural: value(rural.get(i).copied(), to_ms), urban: value(urban.get(i).copied(), to_ms), max: value(max.get(i).copied(), to_ms) };
-                    let slot = out.by.entry((id as u8, class.trim().to_string())).or_insert((Limit::NONE, Limit::NONE));
+                    let l = Limit {
+                        rural: value(rural.get(i).copied(), to_ms),
+                        urban: value(urban.get(i).copied(), to_ms),
+                        max: value(max.get(i).copied(), to_ms),
+                    };
+                    let slot = out
+                        .by
+                        .entry((id as u8, class.trim().to_string()))
+                        .or_insert((Limit::NONE, Limit::NONE));
                     if truck {
                         slot.1 = l;
                     } else {
@@ -77,12 +99,16 @@ impl Limits {
     }
 
     pub fn insert(&mut self, country: u8, lane_class: &str, car: Limit, truck: Limit) {
-        self.by.insert((country, lane_class.to_string()), (car, truck));
+        self.by
+            .insert((country, lane_class.to_string()), (car, truck));
     }
 
     /// (car, truck) for a country and lane speed class; none when the table has no entry.
     pub fn get(&self, country: u8, lane_class: &str) -> (Limit, Limit) {
-        self.by.get(&(country, lane_class.to_string())).copied().unwrap_or((Limit::NONE, Limit::NONE))
+        self.by
+            .get(&(country, lane_class.to_string()))
+            .copied()
+            .unwrap_or((Limit::NONE, Limit::NONE))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -103,7 +129,11 @@ mod tests {
 
     #[test]
     fn posted_picks_urban_on_urban_lanes() {
-        let l = Limit { rural: 30.0, urban: 13.0, max: f32::INFINITY };
+        let l = Limit {
+            rural: 30.0,
+            urban: 13.0,
+            max: f32::INFINITY,
+        };
         assert_eq!((l.posted(false), l.posted(true)), (30.0, 13.0));
         let mut t = Limits::default();
         t.insert(3, "freeway", l, Limit::NONE);

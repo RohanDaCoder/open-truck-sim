@@ -64,11 +64,17 @@ fn quantile_us(buckets: &[u32], total: u64, q: f64, us_per_cycle: f64) -> f64 {
 impl Cost {
     pub fn from_report(r: &Report) -> Cost {
         let frames = r.frames.max(1) as f64;
-        let us_per_cycle = if r.cycles_per_s > 0.0 { 1e6 / r.cycles_per_s } else { 0.0 };
+        let us_per_cycle = if r.cycles_per_s > 0.0 {
+            1e6 / r.cycles_per_s
+        } else {
+            0.0
+        };
         let main_cpu = r.main().map_or(0.0, |m| m.cpu_s) * 1e6 / frames;
         let mut groups: BTreeMap<(bool, &str), (u64, u64, Vec<u32>)> = BTreeMap::new();
         for h in &r.hists {
-            let e = groups.entry((h.thread_id == r.main_thread, h.name)).or_insert_with(|| (0, 0, vec![0; h.buckets.len()]));
+            let e = groups
+                .entry((h.thread_id == r.main_thread, h.name))
+                .or_insert_with(|| (0, 0, vec![0; h.buckets.len()]));
             e.0 += h.calls;
             e.1 += h.cycles;
             for (a, b) in e.2.iter_mut().zip(&h.buckets) {
@@ -87,23 +93,69 @@ impl Cost {
                     p50_us: quantile_us(&b, calls, 0.50, us_per_cycle),
                     p99_us: quantile_us(&b, calls, 0.99, us_per_cycle),
                     cpu_us_per_frame: per_frame,
-                    share: if main_cpu > 0.0 { per_frame / main_cpu } else { 0.0 },
+                    share: if main_cpu > 0.0 {
+                        per_frame / main_cpu
+                    } else {
+                        0.0
+                    },
                 }
             })
             .collect();
-        rows.sort_by(|a, b| a.scope.cmp(&b.scope).then(b.cpu_us_per_frame.total_cmp(&a.cpu_us_per_frame)).then(a.system.cmp(&b.system)));
-        rows.insert(0, Row { scope: "main".into(), system: "(main thread)".into(), calls_per_frame: 1.0, mean_us: main_cpu, p50_us: main_cpu, p99_us: main_cpu, cpu_us_per_frame: main_cpu, share: 1.0 });
-        Cost { frames: r.frames, wall_s: r.wall_s, main_cpu_us_per_frame: main_cpu, main_ghz: r.main_ghz, tsc_ghz: r.cycles_per_s * 1e-9, rows }
+        rows.sort_by(|a, b| {
+            a.scope
+                .cmp(&b.scope)
+                .then(b.cpu_us_per_frame.total_cmp(&a.cpu_us_per_frame))
+                .then(a.system.cmp(&b.system))
+        });
+        rows.insert(
+            0,
+            Row {
+                scope: "main".into(),
+                system: "(main thread)".into(),
+                calls_per_frame: 1.0,
+                mean_us: main_cpu,
+                p50_us: main_cpu,
+                p99_us: main_cpu,
+                cpu_us_per_frame: main_cpu,
+                share: 1.0,
+            },
+        );
+        Cost {
+            frames: r.frames,
+            wall_s: r.wall_s,
+            main_cpu_us_per_frame: main_cpu,
+            main_ghz: r.main_ghz,
+            tsc_ghz: r.cycles_per_s * 1e-9,
+            rows,
+        }
     }
 
     /// The machine-readable form: two `#` lines, a header, one tab-separated row per system.
     pub fn tsv(&self) -> String {
         let mut s = String::new();
         let _ = writeln!(s, "# ots-cost v1");
-        let _ = writeln!(s, "# frames={} wall_s={:.3} main_cpu_us_per_frame={:.3} main_ghz={:.3} tsc_ghz={:.3}", self.frames, self.wall_s, self.main_cpu_us_per_frame, self.main_ghz, self.tsc_ghz);
-        let _ = writeln!(s, "scope\tsystem\tcalls_per_frame\tmean_us\tp50_us\tp99_us\tcpu_us_per_frame\tshare");
+        let _ = writeln!(
+            s,
+            "# frames={} wall_s={:.3} main_cpu_us_per_frame={:.3} main_ghz={:.3} tsc_ghz={:.3}",
+            self.frames, self.wall_s, self.main_cpu_us_per_frame, self.main_ghz, self.tsc_ghz
+        );
+        let _ = writeln!(
+            s,
+            "scope\tsystem\tcalls_per_frame\tmean_us\tp50_us\tp99_us\tcpu_us_per_frame\tshare"
+        );
         for r in &self.rows {
-            let _ = writeln!(s, "{}\t{}\t{:.4}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.5}", r.scope, r.system, r.calls_per_frame, r.mean_us, r.p50_us, r.p99_us, r.cpu_us_per_frame, r.share);
+            let _ = writeln!(
+                s,
+                "{}\t{}\t{:.4}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.5}",
+                r.scope,
+                r.system,
+                r.calls_per_frame,
+                r.mean_us,
+                r.p50_us,
+                r.p99_us,
+                r.cpu_us_per_frame,
+                r.share
+            );
         }
         s
     }
@@ -134,7 +186,16 @@ impl Cost {
                 return Err(format!("bad row (want 8 tab-separated fields): {line}"));
             }
             let n = |i: usize| f[i].parse::<f64>().map_err(|e| format!("{}: {e}", f[i]));
-            c.rows.push(Row { scope: f[0].into(), system: f[1].into(), calls_per_frame: n(2)?, mean_us: n(3)?, p50_us: n(4)?, p99_us: n(5)?, cpu_us_per_frame: n(6)?, share: n(7)? });
+            c.rows.push(Row {
+                scope: f[0].into(),
+                system: f[1].into(),
+                calls_per_frame: n(2)?,
+                mean_us: n(3)?,
+                p50_us: n(4)?,
+                p99_us: n(5)?,
+                cpu_us_per_frame: n(6)?,
+                share: n(7)?,
+            });
         }
         if c.rows.is_empty() {
             return Err("no rows: not an ots-cost file".into());
@@ -166,18 +227,59 @@ pub fn diff(a: &Cost, b: &Cost, pct: f64, floor_pp: f64) -> String {
             continue;
         }
         let rel = |x: f64, y: f64| if x > 0.0 { 100.0 * (y - x) / x } else { 0.0 };
-        let (dus, dsh, dp99) = (rel(ra.cpu_us_per_frame, rb.cpu_us_per_frame), rel(ra.share, rb.share), rel(ra.p99_us, rb.p99_us));
+        let (dus, dsh, dp99) = (
+            rel(ra.cpu_us_per_frame, rb.cpu_us_per_frame),
+            rel(ra.share, rb.share),
+            rel(ra.p99_us, rb.p99_us),
+        );
         let counted = ra.scope == "main" && ra.system != "(main thread)";
         if counted && ra.share.min(rb.share) >= 0.02 {
             big.entry(ra.scope.clone()).or_default().push(dsh.abs());
         }
         let flag = counted && dsh.abs() > pct && (rb.share - ra.share).abs() * 100.0 > floor_pp;
         flagged += flag as usize;
-        lines.push((if counted { (rb.share - ra.share).abs() } else { 0.0 }, format!("{:<5} {:<38} {:>9.1} {:>9.1} {:>+8.1}% {:>7.2}% {:>7.2}% {:>+8.1}% {:>+8.1}%  {}", ra.scope, ra.system, ra.cpu_us_per_frame, rb.cpu_us_per_frame, dus, ra.share * 100.0, rb.share * 100.0, dsh, dp99, if flag { "CHANGED" } else { "" })));
+        lines.push((
+            if counted {
+                (rb.share - ra.share).abs()
+            } else {
+                0.0
+            },
+            format!(
+                "{:<5} {:<38} {:>9.1} {:>9.1} {:>+8.1}% {:>7.2}% {:>7.2}% {:>+8.1}% {:>+8.1}%  {}",
+                ra.scope,
+                ra.system,
+                ra.cpu_us_per_frame,
+                rb.cpu_us_per_frame,
+                dus,
+                ra.share * 100.0,
+                rb.share * 100.0,
+                dsh,
+                dp99,
+                if flag { "CHANGED" } else { "" }
+            ),
+        ));
     }
-    let _ = writeln!(s, "cost diff: A {} frames {:.1} s main {:.0} us/frame {:.2} GHz; B {} frames {:.1} s main {:.0} us/frame {:.2} GHz", a.frames, a.wall_s, a.main_cpu_us_per_frame, a.main_ghz, b.frames, b.wall_s, b.main_cpu_us_per_frame, b.main_ghz);
-    let _ = writeln!(s, "flag = a main system's share of the frame moved over {pct}% (relative) and over {floor_pp} points");
-    let _ = writeln!(s, "{:<5} {:<38} {:>9} {:>9} {:>9} {:>8} {:>8} {:>9} {:>9}", "scope", "system", "A us/fr", "B us/fr", "us %", "A share", "B share", "share %", "p99 %");
+    let _ = writeln!(
+        s,
+        "cost diff: A {} frames {:.1} s main {:.0} us/frame {:.2} GHz; B {} frames {:.1} s main {:.0} us/frame {:.2} GHz",
+        a.frames,
+        a.wall_s,
+        a.main_cpu_us_per_frame,
+        a.main_ghz,
+        b.frames,
+        b.wall_s,
+        b.main_cpu_us_per_frame,
+        b.main_ghz
+    );
+    let _ = writeln!(
+        s,
+        "flag = a main system's share of the frame moved over {pct}% (relative) and over {floor_pp} points"
+    );
+    let _ = writeln!(
+        s,
+        "{:<5} {:<38} {:>9} {:>9} {:>9} {:>8} {:>8} {:>9} {:>9}",
+        "scope", "system", "A us/fr", "B us/fr", "us %", "A share", "B share", "share %", "p99 %"
+    );
     lines.sort_by(|x, y| y.0.total_cmp(&x.0));
     for (_, l) in &lines {
         let _ = writeln!(s, "{l}");
@@ -185,7 +287,13 @@ pub fn diff(a: &Cost, b: &Cost, pct: f64, floor_pp: f64) -> String {
     let _ = writeln!(s, "flagged {flagged} of {} systems", lines.len());
     for (scope, mut v) in big {
         v.sort_by(f64::total_cmp);
-        let _ = writeln!(s, "{scope} systems over 2% of the frame: {}, median share move {:.1}%, largest {:.1}%", v.len(), v[v.len() / 2], v[v.len() - 1]);
+        let _ = writeln!(
+            s,
+            "{scope} systems over 2% of the frame: {}, median share move {:.1}%, largest {:.1}%",
+            v.len(),
+            v[v.len() / 2],
+            v[v.len() - 1]
+        );
     }
     s
 }
@@ -201,9 +309,15 @@ mod tests {
             let i = threads::bucket(c);
             assert!(i >= last, "{c}");
             last = i;
-            assert!(threads::bucket_low(i) <= c && c < threads::bucket_low(i + 1), "{c} {i}");
+            assert!(
+                threads::bucket_low(i) <= c && c < threads::bucket_low(i + 1),
+                "{c} {i}"
+            );
             if c > 64 {
-                assert!((threads::bucket_low(i + 1) - threads::bucket_low(i)) as f64 / c as f64 <= 0.032);
+                assert!(
+                    (threads::bucket_low(i + 1) - threads::bucket_low(i)) as f64 / c as f64
+                        <= 0.032
+                );
             }
         }
         assert!(threads::bucket(u64::MAX) < crate::threads::HIST_BUCKETS);
@@ -211,20 +325,48 @@ mod tests {
 
     #[test]
     fn tsv_round_trips_and_diff_flags_a_change() {
-        let row = |sys: &str, us: f64| Row { scope: "main".into(), system: sys.into(), calls_per_frame: 1.0, mean_us: us, p50_us: us, p99_us: us * 2.0, cpu_us_per_frame: us, share: us / 500.0 };
-        let a = Cost { frames: 10, wall_s: 1.0, main_cpu_us_per_frame: 500.0, main_ghz: 4.0, tsc_ghz: 3.0, rows: vec![row("stream", 100.0), row("draw", 200.0)] };
-        let b = Cost { rows: vec![row("stream", 101.0), row("draw", 260.0)], main_cpu_us_per_frame: 500.0, ..a.clone() };
+        let row = |sys: &str, us: f64| Row {
+            scope: "main".into(),
+            system: sys.into(),
+            calls_per_frame: 1.0,
+            mean_us: us,
+            p50_us: us,
+            p99_us: us * 2.0,
+            cpu_us_per_frame: us,
+            share: us / 500.0,
+        };
+        let a = Cost {
+            frames: 10,
+            wall_s: 1.0,
+            main_cpu_us_per_frame: 500.0,
+            main_ghz: 4.0,
+            tsc_ghz: 3.0,
+            rows: vec![row("stream", 100.0), row("draw", 200.0)],
+        };
+        let b = Cost {
+            rows: vec![row("stream", 101.0), row("draw", 260.0)],
+            main_cpu_us_per_frame: 500.0,
+            ..a.clone()
+        };
         let back = Cost::parse(&a.tsv()).unwrap();
         assert_eq!(back.frames, 10);
         assert_eq!(back.rows.len(), 2);
         let d = diff(&a, &b, 10.0, 0.3);
-        assert!(d.lines().any(|l| l.contains("draw") && l.contains("CHANGED")));
-        assert!(!d.lines().any(|l| l.contains("stream") && l.contains("CHANGED")));
+        assert!(
+            d.lines()
+                .any(|l| l.contains("draw") && l.contains("CHANGED"))
+        );
+        assert!(
+            !d.lines()
+                .any(|l| l.contains("stream") && l.contains("CHANGED"))
+        );
     }
 
     #[test]
     fn zones_get_a_histogram_row() {
-        let _l = threads::tests::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _l = threads::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         enable();
         threads::begin();
         for _ in 0..50 {
@@ -235,7 +377,11 @@ mod tests {
         let r = threads::report();
         threads::set_cost(false);
         let c = Cost::from_report(&r);
-        let row = c.rows.iter().find(|x| x.system == "cost-test-zone").expect("row");
+        let row = c
+            .rows
+            .iter()
+            .find(|x| x.system == "cost-test-zone")
+            .expect("row");
         assert!((row.calls_per_frame - 1.0).abs() < 0.05, "{row:?}");
         assert!(row.p50_us <= row.p99_us && row.p50_us > 0.0, "{row:?}");
     }

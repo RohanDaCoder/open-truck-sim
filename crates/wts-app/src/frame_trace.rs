@@ -50,24 +50,43 @@ pub fn open() -> Option<FrameTrace> {
     let mut out = BufWriter::with_capacity(1 << 16, file);
     let _ = writeln!(out, "# wts drive curve v1");
     let _ = writeln!(out, "# side: ours");
-    let _ = writeln!(out, "# source: ots play, OTS_TRACE_FRAME, one line per drawn frame");
+    let _ = writeln!(
+        out,
+        "# source: ots play, OTS_TRACE_FRAME, one line per drawn frame"
+    );
     let _ = writeln!(
         out,
         "sim_us,frame,frame_ms,cam_x,cam_y,cam_z,cam_fov_v_deg,cam_fov_h_deg,cam_near,exposure_adapted,ots_exposure_used,truck_world_placement_x,truck_world_placement_y,truck_world_placement_z,t_us,phase,speed_mm_s,along_mm,side_mm,gear,rpm_x10,throttle_pm,brake_pm,steer_right_pm,accel_mm_s2,yaw_urad,pitch_urad"
     );
     println!("frame trace: {}", path.to_string_lossy());
-    Some(FrameTrace { out, frame: 0, origin: None, phase: 0, last: None, accel: 0.0 })
+    Some(FrameTrace {
+        out,
+        frame: 0,
+        origin: None,
+        phase: 0,
+        last: None,
+        accel: 0.0,
+    })
 }
 
 fn flat_forward(q: [f32; 4]) -> (DVec3, f64) {
     let f = (Quat::from_array(q) * Vec3::NEG_Z).as_dvec3();
-    let flat = DVec3::new(f.x, 0.0, f.z).try_normalize().unwrap_or(DVec3::NEG_Z);
+    let flat = DVec3::new(f.x, 0.0, f.z)
+        .try_normalize()
+        .unwrap_or(DVec3::NEG_Z);
     (flat, f.y.clamp(-1.0, 1.0).asin())
 }
 
 impl FrameTrace {
     /// One line for this frame. `aspect` is the picture's width over height, `exposure` the multiplier the frame used.
-    pub fn frame(&mut self, s: &TruckState, cam: &Camera, aspect: f32, exposure: f32, frame_ms: f32) {
+    pub fn frame(
+        &mut self,
+        s: &TruckState,
+        cam: &Camera,
+        aspect: f32,
+        exposure: f32,
+        frame_ms: f32,
+    ) {
         let sim_us = (s.tick as f64 * 1e6 / f64::from(TICK_HZ)).round() as i64;
         let pos = DVec3::from(s.position);
         let (fwd, pitch) = flat_forward(s.orientation);
@@ -93,7 +112,10 @@ impl FrameTrace {
         if self.last.is_none_or(|(t, _)| s.tick > t) {
             self.last = Some((s.tick, s.speed));
         }
-        let h = 2.0 * ((cam.fov_y.to_radians() * 0.5).tan() * aspect).atan().to_degrees();
+        let h = 2.0
+            * ((cam.fov_y.to_radians() * 0.5).tan() * aspect)
+                .atan()
+                .to_degrees();
         let r = |v: f64| v.round() as i64;
         let _ = writeln!(
             self.out,

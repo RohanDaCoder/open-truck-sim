@@ -18,7 +18,9 @@ impl Mt {
         state[0] = seed;
         for k in 1..N {
             let p = state[k - 1];
-            state[k] = 1_812_433_253u32.wrapping_mul(p ^ (p >> 30)).wrapping_add(k as u32);
+            state[k] = 1_812_433_253u32
+                .wrapping_mul(p ^ (p >> 30))
+                .wrapping_add(k as u32);
         }
         Mt { state, i: N }
     }

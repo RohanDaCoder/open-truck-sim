@@ -10,8 +10,8 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 use wts_drive::{Truck, TruckSpec, TruckState};
-use wts_nav::{Graph, eflag};
 use wts_formats::vfs::Vfs;
+use wts_nav::{Graph, eflag};
 use wts_rules::{Rules, RulesDefs, RulesEvent, RulesInput, fuel};
 
 pub const HELP: &str = "  --rules             rules hook: fuel, damage, fines and fatigue (crates/wts-rules); prints their events\n";
@@ -50,7 +50,10 @@ struct Under {
 impl Default for Under {
     /// Starts due, so the first frame looks up at once.
     fn default() -> Under {
-        Under { acc: Self::PERIOD, item: (false, false) }
+        Under {
+            acc: Self::PERIOD,
+            item: (false, false),
+        }
     }
 }
 
@@ -63,12 +66,22 @@ impl Under {
         if self.acc >= Self::PERIOD {
             self.acc = (self.acc - Self::PERIOD).max(0.0);
             let item = match graph.nearest(p, 1.0) {
-                Some(h) if h.distance <= Self::REACH_M => (true, graph.edges[h.edge as usize].flags & eflag::SLOW_TIME != 0),
+                Some(h) if h.distance <= Self::REACH_M => (
+                    true,
+                    graph.edges[h.edge as usize].flags & eflag::SLOW_TIME != 0,
+                ),
                 _ => (false, false),
             };
             if item != self.item {
-                let what = match item { (false, _) => "no road or prefab under the truck", (true, true) => "city item (node 0 bit 25)", (true, false) => "open-road item" };
-                println!("rules: time scale item at x {:.1} z {:.1}: {what}", p[0], p[2]);
+                let what = match item {
+                    (false, _) => "no road or prefab under the truck",
+                    (true, true) => "city item (node 0 bit 25)",
+                    (true, false) => "open-road item",
+                };
+                println!(
+                    "rules: time scale item at x {:.1} z {:.1}: {what}",
+                    p[0], p[2]
+                );
             }
             self.item = item;
         }
@@ -90,7 +103,13 @@ impl Hook {
         println!("rules: {tank:?}");
         let rules = Rules::new(defs, tank, 1.0);
         let start_liters = rules.fuel.liters();
-        Hook { rules, events: Vec::with_capacity(8), start_liters, told: 0, under: Under::default() }
+        Hook {
+            rules,
+            events: Vec::with_capacity(8),
+            start_liters,
+            told: 0,
+            under: Under::default(),
+        }
     }
 
     /// A stock save's truck and trailer wear, cargo damage, integrity odometer and fuel.
@@ -102,7 +121,13 @@ impl Hook {
                     self.start_liters = self.rules.fuel.liters();
                 }
                 let v = self.rules.view();
-                println!("rules: save damage truck {:.1} %, trailer {:.1} %, cargo {:.1} %, fuel {:.1} l", v.truck_damage * 100.0, v.trailer_damage * 100.0, v.cargo_damage * 100.0, v.fuel_liters);
+                println!(
+                    "rules: save damage truck {:.1} %, trailer {:.1} %, cargo {:.1} %, fuel {:.1} l",
+                    v.truck_damage * 100.0,
+                    v.trailer_damage * 100.0,
+                    v.cargo_damage * 100.0,
+                    v.fuel_liters
+                );
                 self.feed();
             }
             Err(e) => println!("rules: the save's damage was not read: {e}"),
@@ -114,17 +139,31 @@ impl Hook {
         let v = self.rules.view();
         if v.tank_liters > 0.0 {
             let x = v.fuel_liters / v.tank_liters;
-            crate::hud_stock::feed::fuel(x, crate::hud_stock::fuel_warning(x, v.tank_liters, 0.0, 0.0));
+            crate::hud_stock::feed::fuel(
+                x,
+                crate::hud_stock::fuel_warning(x, v.tank_liters, 0.0, 0.0),
+            );
         }
         crate::hud_stock::feed::damage(v.truck_damage, v.trailer_damage, v.cargo_damage);
         let max = self.rules.defs.economy.maximum_driving_time;
         if max > 0.0 {
-            crate::hud_stock::feed::fatigue(v.fatigue_minutes as f32 / max, v.minutes_until_break as i32);
+            crate::hud_stock::feed::fatigue(
+                v.fatigue_minutes as f32 / max,
+                v.minutes_until_break as i32,
+            );
         }
     }
 
     /// Once a frame while the truck is simulated.
-    pub fn frame(&mut self, graph: &Graph, s: &TruckState, dt: f32, lights: bool, night: bool, engine_on: bool) {
+    pub fn frame(
+        &mut self,
+        graph: &Graph,
+        s: &TruckState,
+        dt: f32,
+        lights: bool,
+        night: bool,
+        engine_on: bool,
+    ) {
         let (on_item, in_city) = self.under.step(graph, s.position, dt);
         let input = RulesInput {
             dt,
@@ -155,7 +194,8 @@ impl Hook {
             v.fuel_liters,
             v.tank_liters,
             self.start_liters - v.fuel_liters,
-            f.average_l_per_100km().map_or("-".into(), |a| format!("{a:.1}")),
+            f.average_l_per_100km()
+                .map_or("-".into(), |a| format!("{a:.1}")),
             v.truck_damage,
             v.minutes_until_break,
             self.told
@@ -164,16 +204,30 @@ impl Hook {
 }
 
 /// The wear of the save's driven truck and its trailer into `d`; returns the truck's `fuel_relative`.
-fn saved_wear(profile: &std::path::Path, slot: &str, d: &mut wts_rules::damage::DamageState) -> anyhow::Result<Option<f32>> {
+fn saved_wear(
+    profile: &std::path::Path,
+    slot: &str,
+    d: &mut wts_rules::damage::DamageState,
+) -> anyhow::Result<Option<f32>> {
     use wts_save::bsii::Value;
     let profile = wts_save::profile::Profile::open(profile).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let g = profile.load_game(slot).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let g = profile
+        .load_game(slot)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     let player = g.first("player").map_err(|e| anyhow::anyhow!("{e}"))?;
     // Newer saves keep the driven pair in `player_vehicles`, older ones on the player.
-    let linked = |block: usize, field: &'static str| g.id(block, field).ok().flatten().and_then(|id| g.block_of(&id).ok());
+    let linked = |block: usize, field: &'static str| {
+        g.id(block, field)
+            .ok()
+            .flatten()
+            .and_then(|id| g.block_of(&id).ok())
+    };
     let (truck, trailer) = match linked(player, "assigned_vehicles") {
         Some(v) => (linked(v, "vehicle"), linked(v, "trailer")),
-        None => (linked(player, "assigned_truck"), linked(player, "assigned_trailer")),
+        None => (
+            linked(player, "assigned_truck"),
+            linked(player, "assigned_trailer"),
+        ),
     };
     // Text saves spell an integral float as an integer.
     let one = |v: &Value| match v {
@@ -184,19 +238,31 @@ fn saved_wear(profile: &std::path::Path, slot: &str, d: &mut wts_rules::damage::
     };
     let num = |b: usize, field: &'static str| g.get(b, field).map_or(0.0, one);
     let mean = |b: usize, field: &'static str| match g.get(b, field) {
-        Ok(Value::F32Arr(a)) if !a.is_empty() => a.iter().map(|x| f32::from_bits(*x)).sum::<f32>() / a.len() as f32,
+        Ok(Value::F32Arr(a)) if !a.is_empty() => {
+            a.iter().map(|x| f32::from_bits(*x)).sum::<f32>() / a.len() as f32
+        }
         _ => 0.0,
     };
     let mut fuel = None;
     if let Some(t) = truck {
         use wts_rules::damage::{CABIN, CHASSIS, ENGINE, TRANSMISSION, WHEELS};
-        for (n, wear, unfixable) in [(CABIN, "cabin_wear", "cabin_wear_unfixable"), (CHASSIS, "chassis_wear", "chassis_wear_unfixable"), (ENGINE, "engine_wear", "engine_wear_unfixable"), (TRANSMISSION, "transmission_wear", "transmission_wear_unfixable")] {
+        for (n, wear, unfixable) in [
+            (CABIN, "cabin_wear", "cabin_wear_unfixable"),
+            (CHASSIS, "chassis_wear", "chassis_wear_unfixable"),
+            (ENGINE, "engine_wear", "engine_wear_unfixable"),
+            (
+                TRANSMISSION,
+                "transmission_wear",
+                "transmission_wear_unfixable",
+            ),
+        ] {
             d.truck[n] = num(t, wear);
             d.truck_unfixable[n] = num(t, unfixable);
         }
         d.truck[WHEELS] = mean(t, "wheels_wear");
         d.truck_unfixable[WHEELS] = mean(t, "wheels_wear_unfixable");
-        d.odometer_km = f64::from(num(t, "integrity_odometer")) + f64::from(num(t, "integrity_odometer_float_part"));
+        d.odometer_km = f64::from(num(t, "integrity_odometer"))
+            + f64::from(num(t, "integrity_odometer_float_part"));
         fuel = g.get(t, "fuel_relative").ok().map(one);
     }
     if let Some(t) = trailer {
@@ -224,28 +290,55 @@ mod stock_fuel {
     use wts_drive::collision::{CollisionView, SectorCollision};
     use wts_drive::{TICK_HZ, TrailerChoice, TrailerSpec, Truck, TruckChoice, TruckSpec, Tuning};
     use wts_formats::vfs::Vfs;
-    use wts_rules::fuel::{Fuel, FuelDefs, time_scale};
     use wts_rules::RulesInput;
+    use wts_rules::fuel::{Fuel, FuelDefs, time_scale};
 
     #[test]
     #[ignore = "reads the player's install"]
     fn stock_fuel_run() -> anyhow::Result<()> {
-        let game = std::env::var("WTS_GAME").unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
+        let game = std::env::var("WTS_GAME")
+            .unwrap_or_else(|_| "F:/Steam/steamapps/common/American Truck Simulator".into());
         let vfs = Vfs::open(std::path::Path::new(&game))?;
-        let spec = TruckSpec::load(&vfs, &TruckChoice { truck: "westernstar.57x", chassis: Some("6x4_long"), engine: Some("dd16_600"), transmission: Some("dt12_oa") })?;
-        let trailer = TrailerSpec::load(&vfs, &TrailerChoice {
-            chassis: "def/vehicle/trailer/scs_flatbed/flatbed53_4ax.sii",
-            definition: "def/vehicle/trailer_defs/scs.flatbed.single_53_4.flatbed.sii",
-            tire: None,
-            body: "def/vehicle/trailer/scs_flatbed/accessory/body_53_oversize.sii",
-        })?;
+        let spec = TruckSpec::load(
+            &vfs,
+            &TruckChoice {
+                truck: "westernstar.57x",
+                chassis: Some("6x4_long"),
+                engine: Some("dd16_600"),
+                transmission: Some("dt12_oa"),
+            },
+        )?;
+        let trailer = TrailerSpec::load(
+            &vfs,
+            &TrailerChoice {
+                chassis: "def/vehicle/trailer/scs_flatbed/flatbed53_4ax.sii",
+                definition: "def/vehicle/trailer_defs/scs.flatbed.single_53_4.flatbed.sii",
+                tire: None,
+                body: "def/vehicle/trailer/scs_flatbed/accessory/body_53_oversize.sii",
+            },
+        )?;
         let mut defs = FuelDefs::load(&vfs, &spec.truck, &spec.engine.name, &spec.chassis);
         defs.tank_liters = 908.5;
         println!("{defs:?}");
-        let v = [[0.0, 0.0, 0.0], [4000.0, 0.0, 0.0], [4000.0, 0.0, 4000.0], [0.0, 0.0, 4000.0]];
-        let ground = SectorCollision::from_triangles(wts_stream::SectorId::new(0, 0), [0.0; 3], &v, &[[0, 2, 1], [0, 3, 2]]);
+        let v = [
+            [0.0, 0.0, 0.0],
+            [4000.0, 0.0, 0.0],
+            [4000.0, 0.0, 4000.0],
+            [0.0, 0.0, 4000.0],
+        ];
+        let ground = SectorCollision::from_triangles(
+            wts_stream::SectorId::new(0, 0),
+            [0.0; 3],
+            &v,
+            &[[0, 2, 1], [0, 3, 2]],
+        );
         let view = CollisionView::of(&[Arc::new(ground)]);
-        let mut truck = Truck::new(spec.clone(), Tuning::default(), [500.0, 0.02, 2000.0], [1.0, 0.0]);
+        let mut truck = Truck::new(
+            spec.clone(),
+            Tuning::default(),
+            [500.0, 0.02, 2000.0],
+            [1.0, 0.0],
+        );
         truck.attach_trailer(trailer, 19958.0);
         let mut state = wts_drive::TruckState::default();
         for _ in 0..5 * TICK_HZ {
@@ -256,7 +349,13 @@ mod stock_fuel {
         let (full, start) = (908.5, state.position[0]);
         // Stock route (spec 1.9 item table): x 22143 at 0.7 s. The item under the truck is looked up every 0.1 s;
         // its node 0 flag bit 25 gives time scale 3 (only the prefab 22354.5..22413.6 has it on this route).
-        const ROUTE_ITEMS: [(f64, f64, u32); 5] = [(22113.1, 22354.5, 0x041a1a05), (22354.5, 22413.6, 0x071a1a05), (22413.6, 22510.3, 0x041a1a01), (22510.3, 22609.7, 0x041a1a05), (22609.7, 22822.4, 0x041a1a01)];
+        const ROUTE_ITEMS: [(f64, f64, u32); 5] = [
+            (22113.1, 22354.5, 0x041a1a05),
+            (22354.5, 22413.6, 0x071a1a05),
+            (22413.6, 22510.3, 0x041a1a01),
+            (22510.3, 22609.7, 0x041a1a05),
+            (22609.7, 22822.4, 0x041a1a01),
+        ];
         let mut in_city = false;
         let mut look_acc = 0.1_f32;
         let mut x_at_07 = start;
@@ -267,7 +366,11 @@ mod stock_fuel {
         let mut second = (0.0, 0.0);
         for step in 0..(45 * TICK_HZ) as u32 {
             let t = step as f32 * dt - 5.0;
-            let c = wts_input::Controls { throttle: if t < 0.0 { 0.0 } else { 1.0 }, gear_up: state.gear == 0 && step % 30 == 0, ..Default::default() };
+            let c = wts_input::Controls {
+                throttle: if t < 0.0 { 0.0 } else { 1.0 },
+                gear_up: state.gear == 0 && step % 30 == 0,
+                ..Default::default()
+            };
             state = truck.tick(c, &view);
             let torque = truck.gross_engine_torque();
             if step == tick(0.7) {
@@ -277,28 +380,68 @@ mod stock_fuel {
             look_acc += dt;
             if look_acc >= 0.1 {
                 look_acc -= 0.1;
-                in_city = step >= tick(0.7) && ROUTE_ITEMS.iter().any(|&(a, b, f)| (a..b).contains(&(route_x as f64)) && f & (1 << 25) != 0);
+                in_city = step >= tick(0.7)
+                    && ROUTE_ITEMS
+                        .iter()
+                        .any(|&(a, b, f)| (a..b).contains(&(route_x as f64)) && f & (1 << 25) != 0);
             }
-            let input = RulesInput { dt, time_scale: time_scale(state.speed, in_city, true), speed_mps: state.speed, rpm: state.rpm, gross_torque_nm: torque, engine_running: truck.engine_running(), ..Default::default() };
+            let input = RulesInput {
+                dt,
+                time_scale: time_scale(state.speed, in_city, true),
+                speed_mps: state.speed,
+                rpm: state.rpm,
+                gross_torque_nm: torque,
+                engine_running: truck.engine_running(),
+                ..Default::default()
+            };
             fuel.step(&input, &mut Vec::new());
             if state.gear != gear {
-                println!("t {t:5.1}  gear {gear} -> {}  {:5.2} m/s  rpm {:5.0}  {:.3} l", state.gear, state.speed, state.rpm, full - fuel.liters());
+                println!(
+                    "t {t:5.1}  gear {gear} -> {}  {:5.2} m/s  rpm {:5.0}  {:.3} l",
+                    state.gear,
+                    state.speed,
+                    state.rpm,
+                    full - fuel.liters()
+                );
                 gear = state.gear;
             }
             if t >= 0.0 && step % TICK_HZ as u32 == 0 {
                 let (used, x) = (full - fuel.liters(), state.position[0]);
-                println!("s {t:4.0}  gear {:2}  rpm {:5.0}  T_g {torque:5.0}  {:5.2} m/s  {:.3} l/s  {:5.1} m/s mean", state.gear, state.rpm, state.speed, used - second.0, x - second.1);
+                println!(
+                    "s {t:4.0}  gear {:2}  rpm {:5.0}  T_g {torque:5.0}  {:5.2} m/s  {:.3} l/s  {:5.1} m/s mean",
+                    state.gear,
+                    state.rpm,
+                    state.speed,
+                    used - second.0,
+                    x - second.1
+                );
                 second = (used, x);
             }
             if step == tick(0.0) || step == tick(0.7) || step == tick(32.4) || step == tick(39.4) {
-                marks.push((full - fuel.liters(), fuel.trip_m / 1000.0, state.position[0] - start, state.speed));
+                marks.push((
+                    full - fuel.liters(),
+                    fuel.trip_m / 1000.0,
+                    state.position[0] - start,
+                    state.speed,
+                ));
             }
         }
         let (idle, a, b, c) = (marks[0], marks[1], marks[2], marks[3]);
-        println!("32.4 to 39.4 s: {:.3} l (stock about 1.8), {:.1} model m (stock about 143); 0 to 39.4 s: {:.3} l (stock 7.763)", c.0 - b.0, c.2 - b.2, c.0 - idle.0);
+        println!(
+            "32.4 to 39.4 s: {:.3} l (stock about 1.8), {:.1} model m (stock about 143); 0 to 39.4 s: {:.3} l (stock 7.763)",
+            c.0 - b.0,
+            c.2 - b.2,
+            c.0 - idle.0
+        );
         let liters = b.0 - a.0;
         println!("idle, 5 s: {:.4} l (stock about 0.010)", idle.0);
-        println!("0.7 to 32.4 s: {liters:.3} l (stock 5.912, {:+.1} %), {:.1} model m (stock 373.7), {:.2} m/s at 32.4 s (stock 19.25), {:.3} game km (stock 6.07)", (liters / 5.912 - 1.0) * 100.0, b.2 - a.2, b.3, b.1 - a.1);
+        println!(
+            "0.7 to 32.4 s: {liters:.3} l (stock 5.912, {:+.1} %), {:.1} model m (stock 373.7), {:.2} m/s at 32.4 s (stock 19.25), {:.3} game km (stock 6.07)",
+            (liters / 5.912 - 1.0) * 100.0,
+            b.2 - a.2,
+            b.3,
+            b.1 - a.1
+        );
         Ok(())
     }
 }

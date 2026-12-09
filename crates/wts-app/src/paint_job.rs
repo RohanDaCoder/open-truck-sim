@@ -26,18 +26,42 @@ pub(crate) struct PaintMask {
 impl PaintMask {
     /// The mask of a paint job unit, `None` for a flat paint job.
     pub(crate) fn read(u: &Unit) -> Option<PaintMask> {
-        let sheet = u.get("paint_job_mask")?.trim().trim_matches('"').to_string();
+        let sheet = u
+            .get("paint_job_mask")?
+            .trim()
+            .trim_matches('"')
+            .to_string();
         if sheet.is_empty() {
             return None;
         }
         let flag = |k: &str| u.get(k).is_some_and(|v| v.trim() == "true");
         let color = |k: &str| u.get(k).and_then(triple).unwrap_or(Vec3::ONE);
-        Some(PaintMask { sheet, colors: [color("mask_r_color"), color("mask_g_color"), color("mask_b_color")], airbrush: flag("airbrush"), alt_uv: flag("alternate_uvset"), flipflake: flag("flipflake") })
+        Some(PaintMask {
+            sheet,
+            colors: [
+                color("mask_r_color"),
+                color("mask_g_color"),
+                color("mask_b_color"),
+            ],
+            airbrush: flag("airbrush"),
+            alt_uv: flag("alternate_uvset"),
+            flipflake: flag("flipflake"),
+        })
     }
 
     /// A short text for the material key and the run notes.
     pub(crate) fn tag(&self) -> String {
-        format!("{} {:?} {}{}", self.sheet, self.colors, if self.airbrush { "airbrush" } else { "colormask" }, if self.alt_uv { " uv2" } else { "" })
+        format!(
+            "{} {:?} {}{}",
+            self.sheet,
+            self.colors,
+            if self.airbrush {
+                "airbrush"
+            } else {
+                "colormask"
+            },
+            if self.alt_uv { " uv2" } else { "" }
+        )
     }
 }
 
@@ -51,6 +75,9 @@ pub(crate) struct FlipFields {
 
 impl FlipFields {
     pub(crate) fn read(u: &Unit) -> FlipFields {
-        FlipFields { color: u.get("flip_color").and_then(triple), strength: u.get("flip_strength").and_then(|v| v.trim().parse().ok()) }
+        FlipFields {
+            color: u.get("flip_color").and_then(triple),
+            strength: u.get("flip_strength").and_then(|v| v.trim().parse().ok()),
+        }
     }
 }

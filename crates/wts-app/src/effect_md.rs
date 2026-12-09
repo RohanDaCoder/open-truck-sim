@@ -35,7 +35,11 @@ fn cell(s: &str) -> String {
 }
 
 fn flags_of(e: &str) -> String {
-    tokens(e).iter().map(|t| format!("`{t}`")).collect::<Vec<_>>().join(" ")
+    tokens(e)
+        .iter()
+        .map(|t| format!("`{t}`"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn ignored_of(e: &str, unread: &[String]) -> String {
@@ -50,28 +54,45 @@ fn ignored_of(e: &str, unread: &[String]) -> String {
     if !unread.is_empty() {
         v.push(format!("unread slots: {}", unread.join(", ")));
     }
-    if v.is_empty() { "-".into() } else { v.join(", ") }
+    if v.is_empty() {
+        "-".into()
+    } else {
+        v.join(", ")
+    }
 }
 
 fn source_of(e: &str) -> String {
     let mut v: Vec<&str> = Vec::new();
     for tok in tokens(e) {
         if let Some(f) = find(&tok)
-            && (f.status != Status::Done || matches!(tok.as_str(), "mult_dif" | "oclu" | "over_dif" | "iamod"))
+            && (f.status != Status::Done
+                || matches!(tok.as_str(), "mult_dif" | "oclu" | "over_dif" | "iamod"))
             && !v.contains(&f.source)
         {
             v.push(f.source);
         }
     }
     if v.is_empty() {
-        find("dif").map(|f| f.source.to_string()).unwrap_or_default()
+        find("dif")
+            .map(|f| f.source.to_string())
+            .unwrap_or_default()
     } else {
-        v.iter().take(3).map(|s| cell(s)).collect::<Vec<_>>().join("; ")
+        v.iter()
+            .take(3)
+            .map(|s| cell(s))
+            .collect::<Vec<_>>()
+            .join("; ")
     }
 }
 
 /// The whole of docs/effect-coverage.md.
-pub(super) fn markdown(rows: &BTreeMap<String, Row>, truck: &[(String, u32)], trailer: &[(String, u32)], sectors: usize, radius: f64) -> String {
+pub(super) fn markdown(
+    rows: &BTreeMap<String, Row>,
+    truck: &[(String, u32)],
+    trailer: &[(String, u32)],
+    sectors: usize,
+    radius: f64,
+) -> String {
     let mut order: Vec<(&String, &Row)> = rows.iter().collect();
     order.sort_by_key(|(_, r)| std::cmp::Reverse((r.draws_1500, r.draws)));
     let total_draws: u64 = rows.values().map(|r| r.draws).sum();
@@ -80,7 +101,14 @@ pub(super) fn markdown(rows: &BTreeMap<String, Row>, truck: &[(String, u32)], tr
     let mut stats: BTreeMap<String, TokenStat> = BTreeMap::new();
     for (e, r) in &order {
         for t in tokens(e) {
-            let s = stats.entry(t).or_insert(TokenStat { draws: 0, draws_1500: 0, draws_300: 0, effects: 0, example: String::new(), best: 0 });
+            let s = stats.entry(t).or_insert(TokenStat {
+                draws: 0,
+                draws_1500: 0,
+                draws_300: 0,
+                effects: 0,
+                example: String::new(),
+                best: 0,
+            });
             s.draws += r.draws;
             s.draws_1500 += r.draws_1500;
             s.draws_300 += r.draws_300;
@@ -105,13 +133,28 @@ pub(super) fn markdown(rows: &BTreeMap<String, Row>, truck: &[(String, u32)], tr
     o.push_str("3. `draw.frag` and its `fx_*.glsl` includes shade by that formula; the cull shader sorts draws into the opaque, cut-out and blend buckets by the `MAT_*` bits. Every other part of the name is not read. Vehicles take their own path (`truck_model.rs`, `truck_paint.rs`): the same `effect_kind` plus glass, paint, lamp and the vehicle environment.\n\n");
 
     // Ten largest gaps.
-    let mut top: Vec<(&String, &TokenStat, &Flag)> = stats.iter().filter_map(|(t, s)| find(t).filter(|f| f.status != Status::Done).map(|f| (t, s, f))).collect();
+    let mut top: Vec<(&String, &TokenStat, &Flag)> = stats
+        .iter()
+        .filter_map(|(t, s)| {
+            find(t)
+                .filter(|f| f.status != Status::Done)
+                .map(|f| (t, s, f))
+        })
+        .collect();
     top.sort_by_key(|(_, s, _)| std::cmp::Reverse((s.draws_1500, s.draws)));
     o.push_str("## The ten largest gaps by slice use\n\n");
     o.push_str("Missing or Partial flags, by draws within 1,500 m (all draws in brackets). A draw carries every flag of its effect, so the rows overlap and do not add up.\n\n");
     o.push_str("| # | flag | status | draws within 1.5 km (all) | example model | what is left out |\n|---|---|---|---:|---|---|\n");
     for (i, (t, s, f)) in top.iter().take(10).enumerate() {
-        o.push_str(&format!("| {} | `{t}` | {} | {} ({}) | `{}` | {} |\n", i + 1, f.status.name(), s.draws_1500, s.draws, cell(&s.example), cell(f.ignored)));
+        o.push_str(&format!(
+            "| {} | `{t}` | {} | {} ({}) | `{}` | {} |\n",
+            i + 1,
+            f.status.name(),
+            s.draws_1500,
+            s.draws,
+            cell(&s.example),
+            cell(f.ignored)
+        ));
     }
 
     // Flag table.
@@ -141,12 +184,25 @@ pub(super) fn markdown(rows: &BTreeMap<String, Row>, truck: &[(String, u32)], tr
     }
     if !unclassified.is_empty() {
         o.push_str("\nNot classified (no public meaning found, or too rare to read): ");
-        o.push_str(&unclassified.iter().map(|(t, s)| format!("`{t}` ({} draws, {} within 1.5 km)", s.draws, s.draws_1500)).collect::<Vec<_>>().join(", "));
+        o.push_str(
+            &unclassified
+                .iter()
+                .map(|(t, s)| format!("`{t}` ({} draws, {} within 1.5 km)", s.draws, s.draws_1500))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
         o.push_str(".\n");
     }
-    let unused = FLAGS.iter().filter(|f| !stats.contains_key(f.token)).map(|f| format!("`{}`", f.token)).collect::<Vec<_>>();
+    let unused = FLAGS
+        .iter()
+        .filter(|f| !stats.contains_key(f.token))
+        .map(|f| format!("`{}`", f.token))
+        .collect::<Vec<_>>();
     if !unused.is_empty() {
-        o.push_str(&format!("\nFlags classified above that this slice does not use: {}.\n", unused.join(", ")));
+        o.push_str(&format!(
+            "\nFlags classified above that this slice does not use: {}.\n",
+            unused.join(", ")
+        ));
     }
 
     // Effect table.
@@ -170,17 +226,35 @@ pub(super) fn markdown(rows: &BTreeMap<String, Row>, truck: &[(String, u32)], tr
         ));
     }
     let far: Vec<&(&String, &Row)> = order.iter().filter(|(_, r)| r.draws_1500 == 0).collect();
-    o.push_str(&format!("\n## Effects seen only farther out ({} names, {} draws)\n\n", far.len(), far.iter().map(|(_, r)| r.draws).sum::<u64>()));
+    o.push_str(&format!(
+        "\n## Effects seen only farther out ({} names, {} draws)\n\n",
+        far.len(),
+        far.iter().map(|(_, r)| r.draws).sum::<u64>()
+    ));
     o.push_str(
         &far.iter()
-            .map(|(e, r)| format!("`{e}` ({}, {}{})", r.draws, kind_name(r.rec.kind), if r.rec.unread.is_empty() { String::new() } else { format!(", unread {}", r.rec.unread.join("/")) }))
+            .map(|(e, r)| {
+                format!(
+                    "`{e}` ({}, {}{})",
+                    r.draws,
+                    kind_name(r.rec.kind),
+                    if r.rec.unread.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", unread {}", r.rec.unread.join("/"))
+                    }
+                )
+            })
             .collect::<Vec<_>>()
             .join("; "),
     );
     o.push('\n');
 
     // Vehicles.
-    for (who, list) in [("Truck (Kenworth W900, the `ots play` start truck)", truck), ("Trailer (stock 53 ft dry van, `--trailer`)", trailer)] {
+    for (who, list) in [
+        ("Truck (Kenworth W900, the `ots play` start truck)", truck),
+        ("Trailer (stock 53 ft dry van, `--trailer`)", trailer),
+    ] {
         if list.is_empty() {
             continue;
         }
@@ -189,7 +263,12 @@ pub(super) fn markdown(rows: &BTreeMap<String, Row>, truck: &[(String, u32)], tr
         let mut l = list.to_vec();
         l.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
         for (e, n) in &l {
-            o.push_str(&format!("| `{e}` | {n} | {} | {} | {} |\n", flags_of(e), cell(&ignored_of(e, &[])), source_of(e)));
+            o.push_str(&format!(
+                "| `{e}` | {n} | {} | {} | {} |\n",
+                flags_of(e),
+                cell(&ignored_of(e, &[])),
+                source_of(e)
+            ));
         }
     }
     o

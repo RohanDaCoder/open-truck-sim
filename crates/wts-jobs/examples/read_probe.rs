@@ -60,7 +60,11 @@ fn direct(path: &Path, threads: usize, shared: bool, slots: u64) -> f64 {
     let t = Instant::now();
     let handles: Vec<_> = (0..threads)
         .map(|i| {
-            let file = if shared { one.clone() } else { Arc::new(open_unbuffered(path)) };
+            let file = if shared {
+                one.clone()
+            } else {
+                Arc::new(open_unbuffered(path))
+            };
             std::thread::spawn(move || {
                 let mut buf = IoBuf::new(4096);
                 let mut x = 0x9E37_79B9_7F4A_7C15u64 ^ (i as u64 + 1) << 32;
@@ -82,7 +86,10 @@ fn direct(path: &Path, threads: usize, shared: bool, slots: u64) -> f64 {
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    let path = PathBuf::from(a.first().map_or("A:/dev/wts-targets/wts-jobs/read_probe.tmp", |s| s.as_str()));
+    let path = PathBuf::from(
+        a.first()
+            .map_or("A:/dev/wts-targets/wts-jobs/read_probe.tmp", |s| s.as_str()),
+    );
     let mb: u64 = a.get(1).map_or(1024, |s| s.parse().expect("SIZE_MB"));
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).expect("create dir");
@@ -113,11 +120,19 @@ fn main() {
         x ^= x << 17;
         let g = gate.clone();
         let t_submit = now(start);
-        io.read_then(&file, x % slots * 4096, 4096, buf.take().unwrap(), Priority::Streaming, "probe", move |r| {
-            let t_job = now(start);
-            *g.0.lock().unwrap() = Some((r.buf, t_job));
-            g.1.notify_one();
-        });
+        io.read_then(
+            &file,
+            x % slots * 4096,
+            4096,
+            buf.take().unwrap(),
+            Priority::Streaming,
+            "probe",
+            move |r| {
+                let t_job = now(start);
+                *g.0.lock().unwrap() = Some((r.buf, t_job));
+                g.1.notify_one();
+            },
+        );
         let t_returned = now(start);
         let mut g = gate.0.lock().unwrap();
         while g.is_none() {
@@ -145,14 +160,26 @@ fn main() {
     println!("   the read itself                 {:8.1}", us(sum[2]));
     println!("   read done -> follow-up job runs {:8.1}", us(sum[3]));
     println!("   job -> submitting thread awake  {:8.1}", us(sum[4]));
-    println!("   total                           {:8.1}", us(sum[1] + sum[2] + sum[3] + sum[4]));
+    println!(
+        "   total                           {:8.1}",
+        us(sum[1] + sum[2] + sum[3] + sum[4])
+    );
     io.shutdown();
     jobs.shutdown();
 
     // Part B.
     println!("B. unbuffered 4 KB reads on std::fs (reads/s):");
-    println!("   1 thread                        {:8.0}", direct(&path, 1, true, slots));
-    println!("   8 threads, one shared handle    {:8.0}", direct(&path, 8, true, slots));
-    println!("   8 threads, one handle each      {:8.0}", direct(&path, 8, false, slots));
+    println!(
+        "   1 thread                        {:8.0}",
+        direct(&path, 1, true, slots)
+    );
+    println!(
+        "   8 threads, one shared handle    {:8.0}",
+        direct(&path, 8, true, slots)
+    );
+    println!(
+        "   8 threads, one handle each      {:8.0}",
+        direct(&path, 8, false, slots)
+    );
     std::fs::remove_file(&path).expect("remove");
 }

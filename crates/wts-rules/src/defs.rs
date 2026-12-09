@@ -117,7 +117,11 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn f(&mut self, key: &str) -> f32 {
-        match self.unit.and_then(|u| u.get(key)).and_then(|v| v.trim().parse::<f32>().ok()) {
+        match self
+            .unit
+            .and_then(|u| u.get(key))
+            .and_then(|v| v.trim().parse::<f32>().ok())
+        {
             Some(v) => v,
             None => {
                 self.notes.push(format!("{}: no {key}", self.file));
@@ -126,14 +130,19 @@ impl Reader<'_> {
         }
     }
     fn list(&mut self, key: &str) -> Vec<f32> {
-        let v: Vec<f32> = self.unit.map(|u| u.all(key).filter_map(|v| v.trim().parse().ok()).collect()).unwrap_or_default();
+        let v: Vec<f32> = self
+            .unit
+            .map(|u| u.all(key).filter_map(|v| v.trim().parse().ok()).collect())
+            .unwrap_or_default();
         if v.is_empty() {
             self.notes.push(format!("{}: no {key}[]", self.file));
         }
         v
     }
     fn strings(&mut self, key: &str) -> Vec<String> {
-        self.unit.map(|u| u.all(key).map(|v| v.to_string()).collect()).unwrap_or_default()
+        self.unit
+            .map(|u| u.all(key).map(|v| v.to_string()).collect())
+            .unwrap_or_default()
     }
     fn arr<const N: usize>(&mut self, keys: [&str; N]) -> [f32; N] {
         keys.map(|k| self.f(k))
@@ -142,10 +151,20 @@ impl Reader<'_> {
 
 impl RulesDefs {
     /// From the parsed units of the five files (any may be empty).
-    pub fn from_units(police: &[Unit], damage: &[Unit], economy: &[Unit], service: &[Unit], game: &[Unit]) -> Self {
+    pub fn from_units(
+        police: &[Unit],
+        damage: &[Unit],
+        economy: &[Unit],
+        service: &[Unit],
+        game: &[Unit],
+    ) -> Self {
         let mut notes = Vec::new();
         let p = {
-            let mut r = Reader { unit: first(police), file: "police_data", notes: &mut notes };
+            let mut r = Reader {
+                unit: first(police),
+                file: "police_data",
+                notes: &mut notes,
+            };
             PoliceData {
                 fine_factor_base: r.f("fine_factor_base"),
                 fine_factor_step: r.f("fine_factor_step"),
@@ -163,12 +182,19 @@ impl RulesDefs {
                 offence_message: r.strings("offence_message"),
                 police_nearby_fine_rate: r.f("police_nearby_fine_rate"),
                 // The loader replaces it with its inverse: the timer drains slower than it fills (enforcement.md 9.17.7).
-                timer_decrease_rate: { let v = r.f("timer_decrease_rate"); if v > 0.0 { 1.0 / v } else { 0.0 } },
+                timer_decrease_rate: {
+                    let v = r.f("timer_decrease_rate");
+                    if v > 0.0 { 1.0 / v } else { 0.0 }
+                },
                 police_nearby_offence_timer: r.f("police_nearby_offence_timer"),
             }
         };
         let d = {
-            let mut r = Reader { unit: first(damage), file: "damage_data", notes: &mut notes };
+            let mut r = Reader {
+                unit: first(damage),
+                file: "damage_data",
+                notes: &mut notes,
+            };
             DamageData {
                 truck_damage_coef: r.f("truck_damage_coef"),
                 trailer_damage_coef: r.f("trailer_damage_coef"),
@@ -176,19 +202,63 @@ impl RulesDefs {
                 truck_to_trailer_dmg: r.f("truck_to_trailer_dmg"),
                 side_damage_factor: r.f("side_damage_factor"),
                 roof_damage_factor: r.f("roof_damage_factor"),
-                truck_ratio: r.arr(["cabin_damage_ratio", "chassis_damage_ratio", "engine_damage_ratio", "transmission_damage_ratio", "wheel_damage_ratio"]),
-                truck_unfixable_ratio: r.arr(["cabin_unfixable_damage_ratio", "chassis_unfixable_damage_ratio", "engine_unfixable_damage_ratio", "transmission_unfixable_damage_ratio", "wheel_unfixable_damage_ratio"]),
-                trailer_ratio: r.arr(["trailer_body_damage_ratio", "trailer_chassis_damage_ratio", "trailer_wheel_damage_ratio"]),
-                trailer_unfixable_ratio: r.arr(["trailer_body_unfixable_damage_ratio", "trailer_chassis_unfixable_damage_ratio", "trailer_wheel_unfixable_damage_ratio"]),
+                truck_ratio: r.arr([
+                    "cabin_damage_ratio",
+                    "chassis_damage_ratio",
+                    "engine_damage_ratio",
+                    "transmission_damage_ratio",
+                    "wheel_damage_ratio",
+                ]),
+                truck_unfixable_ratio: r.arr([
+                    "cabin_unfixable_damage_ratio",
+                    "chassis_unfixable_damage_ratio",
+                    "engine_unfixable_damage_ratio",
+                    "transmission_unfixable_damage_ratio",
+                    "wheel_unfixable_damage_ratio",
+                ]),
+                trailer_ratio: r.arr([
+                    "trailer_body_damage_ratio",
+                    "trailer_chassis_damage_ratio",
+                    "trailer_wheel_damage_ratio",
+                ]),
+                trailer_unfixable_ratio: r.arr([
+                    "trailer_body_unfixable_damage_ratio",
+                    "trailer_chassis_unfixable_damage_ratio",
+                    "trailer_wheel_unfixable_damage_ratio",
+                ]),
                 cargo_damage_ratio: r.f("cargo_damage_ratio"),
-                truck_wear: r.arr(["cabin_wear", "chassis_wear", "engine_wear", "transmission_wear", "wheel_wear"]),
-                truck_wear_unfixable: r.arr(["cabin_wear_unfixable", "chassis_wear_unfixable", "engine_wear_unfixable", "transmission_wear_unfixable", "wheel_wear_unfixable"]),
-                trailer_wear: r.arr(["trailer_body_wear", "trailer_chassis_wear", "trailer_wheel_wear"]),
-                trailer_wear_unfixable: r.arr(["trailer_body_wear_unfixable", "trailer_chassis_wear_unfixable", "trailer_wheel_wear_unfixable"]),
+                truck_wear: r.arr([
+                    "cabin_wear",
+                    "chassis_wear",
+                    "engine_wear",
+                    "transmission_wear",
+                    "wheel_wear",
+                ]),
+                truck_wear_unfixable: r.arr([
+                    "cabin_wear_unfixable",
+                    "chassis_wear_unfixable",
+                    "engine_wear_unfixable",
+                    "transmission_wear_unfixable",
+                    "wheel_wear_unfixable",
+                ]),
+                trailer_wear: r.arr([
+                    "trailer_body_wear",
+                    "trailer_chassis_wear",
+                    "trailer_wheel_wear",
+                ]),
+                trailer_wear_unfixable: r.arr([
+                    "trailer_body_wear_unfixable",
+                    "trailer_chassis_wear_unfixable",
+                    "trailer_wheel_wear_unfixable",
+                ]),
             }
         };
         let e = {
-            let mut r = Reader { unit: first(economy), file: "economy_data", notes: &mut notes };
+            let mut r = Reader {
+                unit: first(economy),
+                file: "economy_data",
+                notes: &mut notes,
+            };
             EconomyRules {
                 maximum_driving_time: r.f("maximum_driving_time"),
                 sleeping_time: r.f("sleeping_time"),
@@ -199,11 +269,19 @@ impl RulesDefs {
                 tow_time_factor: r.f("tow_time_factor"),
                 tow_fuel_ratio: r.f("tow_fuel_ratio"),
                 refuel_fuel: r.f("refuel_fuel"),
-                refuel_fuel_small: r.unit.and_then(|u| u.get("refuel_fuel_small")).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(10.0),
+                refuel_fuel_small: r
+                    .unit
+                    .and_then(|u| u.get("refuel_fuel_small"))
+                    .and_then(|v| v.trim().parse::<f32>().ok())
+                    .unwrap_or(10.0),
                 refuel_price_base: r.f("refuel_price_base"),
                 refuel_price_factor: r.f("refuel_price_factor"),
                 refuel_time_base: r.f("refuel_time_base"),
-                truck_scales_cost: r.unit.and_then(|u| u.get("truck_scales_cost")).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(10.0),
+                truck_scales_cost: r
+                    .unit
+                    .and_then(|u| u.get("truck_scales_cost"))
+                    .and_then(|v| v.trim().parse::<f32>().ok())
+                    .unwrap_or(10.0),
                 fuel_discount_in_garage: r.f("fuel_discount_in_garage"),
                 cargo_damage_cost: r.f("cargo_damage_cost"),
                 cargo_damage_cost_factor: r.f("cargo_damage_cost_factor"),
@@ -211,7 +289,11 @@ impl RulesDefs {
             }
         };
         let s = {
-            let mut r = Reader { unit: first(service), file: "service_data", notes: &mut notes };
+            let mut r = Reader {
+                unit: first(service),
+                file: "service_data",
+                notes: &mut notes,
+            };
             ServiceData {
                 truck_restore_fixed_price: r.f("truck_restore_fixed_price"),
                 truck_restore_accessory_fixed_price: r.f("truck_restore_accessory_fixed_price"),
@@ -221,14 +303,32 @@ impl RulesDefs {
                 trailer_restore_accessory_price_coef: r.f("trailer_restore_accessory_price_coef"),
             }
         };
-        let truck_speed_limit_mps = Reader { unit: first(game), file: "game_data", notes: &mut notes }.f("truck_speed_limit");
-        RulesDefs { police: p, damage: d, economy: e, service: s, truck_speed_limit_mps, notes }
+        let truck_speed_limit_mps = Reader {
+            unit: first(game),
+            file: "game_data",
+            notes: &mut notes,
+        }
+        .f("truck_speed_limit");
+        RulesDefs {
+            police: p,
+            damage: d,
+            economy: e,
+            service: s,
+            truck_speed_limit_mps,
+            notes,
+        }
     }
 
     /// Reads the five files from the install.
     pub fn load(vfs: &Vfs) -> Self {
         let u = |name: &str| units(vfs, &format!("/def/{name}.sii"));
-        Self::from_units(&u("police_data"), &u("damage_data"), &u("economy_data"), &u("service_data"), &u("game_data"))
+        Self::from_units(
+            &u("police_data"),
+            &u("damage_data"),
+            &u("economy_data"),
+            &u("service_data"),
+            &u("game_data"),
+        )
     }
 }
 
@@ -242,14 +342,21 @@ pub(crate) mod fixture {
     pub const DAMAGE: &str = "SiiNunit\n{\nvehicle_damage_data : .damage_data\n{\n truck_damage_coef: 0.001\n trailer_damage_coef: 0.001\n dragged_trailer_damage_coef: 0.00002\n truck_to_trailer_dmg: 0.2\n side_damage_factor: 6.0\n roof_damage_factor: 11.0\n cabin_damage_ratio: 0.8\n chassis_damage_ratio: 1.0\n engine_damage_ratio: 0.5\n transmission_damage_ratio: 0.3\n wheel_damage_ratio: 0.15\n cabin_unfixable_damage_ratio: 0.04\n chassis_unfixable_damage_ratio: 0.05\n engine_unfixable_damage_ratio: 0.02\n transmission_unfixable_damage_ratio: 0.01\n wheel_unfixable_damage_ratio: 0.01\n trailer_body_damage_ratio: 0.8\n trailer_chassis_damage_ratio: 1.0\n trailer_wheel_damage_ratio: 0.15\n trailer_body_unfixable_damage_ratio: 0.04\n trailer_chassis_unfixable_damage_ratio: 0.05\n trailer_wheel_unfixable_damage_ratio: 0.01\n cargo_damage_ratio: 1.0\n cabin_wear: 0.0\n chassis_wear: 0.0\n engine_wear: 2e-6\n transmission_wear: 2e-6\n wheel_wear: 2e-6\n cabin_wear_unfixable: 0.0\n chassis_wear_unfixable: 0.0\n engine_wear_unfixable: 2e-7\n transmission_wear_unfixable: 2e-7\n wheel_wear_unfixable: 2e-5\n trailer_body_wear: 0.0\n trailer_chassis_wear: 0.0\n trailer_wheel_wear: 2e-6\n trailer_body_wear_unfixable: 0.0\n trailer_chassis_wear_unfixable: 0.0\n trailer_wheel_wear_unfixable: 2e-5\n}\n}\n";
     pub const ECONOMY: &str = "SiiNunit\n{\neconomy_data : economy.data.storage\n{\n abandoned_job_fine: 12000\n maximum_driving_time: 840 # minutes\n sleeping_time: 600\n tow_price_base: 150\n tow_price_factor: 0.4\n tow_time_base: 1800\n tow_time_factor: 3\n tow_fuel_ratio: 0.0\n refuel_fuel: 56.79\n refuel_price_base: 150\n refuel_price_factor: 3\n refuel_time_base: 1800\n fuel_discount_in_garage: 0.15\n cargo_damage_cost: 5.0\n cargo_damage_cost_factor: 0.04\n reward_damage_level[]: 0.5\n reward_damage_level[]: 2.0\n}\n}\n";
     pub const SERVICE: &str = "SiiNunit\n{\nvehicle_service_data : .service_data\n{\n truck_restore_fixed_price: 0\n truck_restore_accessory_fixed_price: 1000\n truck_restore_accessory_price_coef: 1.1\n trailer_restore_fixed_price: 0\n trailer_restore_accessory_fixed_price: 1000\n trailer_restore_accessory_price_coef: 1.1\n}\n}\n";
-    pub const GAME: &str = "SiiNunit\n{\ngame_data : .game.data {\n truck_speed_limit: 104.607 // 65 mph\n}\n}\n";
+    pub const GAME: &str =
+        "SiiNunit\n{\ngame_data : .game.data {\n truck_speed_limit: 104.607 // 65 mph\n}\n}\n";
 
     pub fn parse(text: &str) -> Vec<Unit> {
         sii::parse(text, &mut |_| None)
     }
 
     pub fn defs() -> RulesDefs {
-        RulesDefs::from_units(&parse(POLICE), &parse(DAMAGE), &parse(ECONOMY), &parse(SERVICE), &parse(GAME))
+        RulesDefs::from_units(
+            &parse(POLICE),
+            &parse(DAMAGE),
+            &parse(ECONOMY),
+            &parse(SERVICE),
+            &parse(GAME),
+        )
     }
 }
 
@@ -276,7 +383,11 @@ mod tests {
     #[test]
     fn missing_keys_are_listed_not_hidden() {
         let d = super::RulesDefs::from_units(&[], &[], &[], &[], &[]);
-        assert!(d.notes.iter().any(|n| n == "police_data: no fine_amounts[]"));
+        assert!(
+            d.notes
+                .iter()
+                .any(|n| n == "police_data: no fine_amounts[]")
+        );
         assert_eq!(d.economy.maximum_driving_time, 0.0);
     }
 }

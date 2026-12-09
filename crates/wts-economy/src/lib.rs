@@ -15,7 +15,7 @@ pub mod save;
 
 pub use bank::Bank;
 pub use defs::EconomyDefs;
-pub use pay::{pay, CargoPay, JobInputs, JobKind, PayParts, Skills};
+pub use pay::{CargoPay, JobInputs, JobKind, PayParts, Skills, pay};
 
 /// The player's money state.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -35,7 +35,11 @@ impl Economy {
             _ => bank::next_noon(s.game_time_min),
         });
         bank.loans = s.loans.iter().map(bank::Loan::from_saved).collect();
-        Economy { bank, xp: s.xp, skills: s.skills }
+        Economy {
+            bank,
+            xp: s.xp,
+            skills: s.skills,
+        }
     }
 
     pub fn level(&self, d: &EconomyDefs) -> u32 {
@@ -43,7 +47,12 @@ impl Economy {
     }
 
     /// Pays a delivered job into the bank and adds its XP.
-    pub fn deliver(&mut self, d: &EconomyDefs, r: &delivery::Delivered, game_min: u32) -> delivery::DeliveryResult {
+    pub fn deliver(
+        &mut self,
+        d: &EconomyDefs,
+        r: &delivery::Delivered,
+        game_min: u32,
+    ) -> delivery::DeliveryResult {
         let out = delivery::deliver(d, r, self.level(d), &self.skills);
         self.bank.book(game_min, out.payout, bank::Reason::JobPay);
         // XP never falls below the start of the level the player had before the job (spec `skills.md` 0.2).
@@ -60,9 +69,23 @@ mod tests {
     #[test]
     fn delivery_pays_and_levels() {
         let d = defs::fixture::defs();
-        let mut e = Economy { bank: Bank::new(1000), xp: 150, skills: Skills::default() };
+        let mut e = Economy {
+            bank: Bank::new(1000),
+            xp: 150,
+            skills: Skills::default(),
+        };
         let r = delivery::Delivered {
-            job: JobInputs { kind: JobKind::Quick, units: 16, distance_km: 500, urgency: 0, ferry_price: 0, cargo: CargoPay { unit_reward_per_km: 0.7, ..Default::default() } },
+            job: JobInputs {
+                kind: JobKind::Quick,
+                units: 16,
+                distance_km: 500,
+                urgency: 0,
+                ferry_price: 0,
+                cargo: CargoPay {
+                    unit_reward_per_km: 0.7,
+                    ..Default::default()
+                },
+            },
             distance_xp_km: 500.0,
             minutes_late: 0.0,
             cargo_damage_pct: 0.0,

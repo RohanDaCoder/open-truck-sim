@@ -30,7 +30,11 @@ fn take(args: &mut Vec<String>, name: &str) -> Option<String> {
 }
 
 fn group(path: &str) -> String {
-    path.trim_start_matches('/').split('/').take(2).collect::<Vec<_>>().join("/")
+    path.trim_start_matches('/')
+        .split('/')
+        .take(2)
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn main() -> Result<()> {
@@ -40,12 +44,24 @@ fn main() -> Result<()> {
         std::process::exit(3);
     });
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let game = take(&mut args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
-    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()));
-    let cache = PathBuf::from(take(&mut args, "--cache").unwrap_or_else(|| "A:/dev/cache/wts-collide-dev".into()));
+    let game = take(&mut args, "--game")
+        .or_else(|| std::env::var("WTS_GAME").ok())
+        .unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let cook = PathBuf::from(
+        take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()),
+    );
+    let cache = PathBuf::from(
+        take(&mut args, "--cache").unwrap_or_else(|| "A:/dev/cache/wts-collide-dev".into()),
+    );
     let map = take(&mut args, "--map").unwrap_or_else(|| "usa".into());
-    let show: usize = take(&mut args, "--show").and_then(|s| s.parse().ok()).unwrap_or(6);
-    let ids: Vec<SectorId> = args.iter().filter_map(|a| a.split_once(',')).filter_map(|(x, z)| Some(SectorId::new(x.parse().ok()?, z.parse().ok()?))).collect();
+    let show: usize = take(&mut args, "--show")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(6);
+    let ids: Vec<SectorId> = args
+        .iter()
+        .filter_map(|a| a.split_once(','))
+        .filter_map(|(x, z)| Some(SectorId::new(x.parse().ok()?, z.parse().ok()?)))
+        .collect();
     wts_trace::init("main");
     let vfs = Arc::new(Vfs::open(game.as_ref()).with_context(|| game.clone())?);
     let defs = Arc::new(WorldDefs::load(&vfs));
@@ -112,13 +128,25 @@ fn main() -> Result<()> {
                     let q = Quat::from_array(s.rotation);
                     let pos = Vec3::from(s.position);
                     let detail = match &s.form {
-                        Form::Box { size } => format!("size {size:?} local axes x {:.2?} y {:.2?}", (q * Vec3::X).to_array(), (q * Vec3::Y).to_array()),
+                        Form::Box { size } => format!(
+                            "size {size:?} local axes x {:.2?} y {:.2?}",
+                            (q * Vec3::X).to_array(),
+                            (q * Vec3::Y).to_array()
+                        ),
                         Form::Sphere { radius } => format!("radius {radius}"),
-                        Form::Cylinder { radius, depth } => format!("radius {radius} depth {depth} own x {:.2?} y {:.2?} z {:.2?}", (q * Vec3::X).to_array(), (q * Vec3::Y).to_array(), (q * Vec3::Z).to_array()),
-                        Form::Capsule { radius, depth } => format!("radius {radius} depth {depth} capsule"),
+                        Form::Cylinder { radius, depth } => format!(
+                            "radius {radius} depth {depth} own x {:.2?} y {:.2?} z {:.2?}",
+                            (q * Vec3::X).to_array(),
+                            (q * Vec3::Y).to_array(),
+                            (q * Vec3::Z).to_array()
+                        ),
+                        Form::Capsule { radius, depth } => {
+                            format!("radius {radius} depth {depth} capsule")
+                        }
                         Form::Convex { piece } => {
                             let pc = &c.pieces[*piece];
-                            let (mut rl, mut rh, mut tl, mut th) = (Vec3::MAX, Vec3::MIN, Vec3::MAX, Vec3::MIN);
+                            let (mut rl, mut rh, mut tl, mut th) =
+                                (Vec3::MAX, Vec3::MIN, Vec3::MAX, Vec3::MIN);
                             for v in &pc.vertices {
                                 let raw = Vec3::from(*v);
                                 let placed = pos + q * raw;
@@ -129,22 +157,50 @@ fn main() -> Result<()> {
                             }
                             // Winding: how many triangles face away from the piece's middle.
                             let mid = (rl + rh) * 0.5;
-                            let out = pc.triangles.iter().filter(|t| {
-                                let [a, b, cc] = t.map(|i| Vec3::from(pc.vertices[i as usize]));
-                                (b - a).cross(cc - a).dot(a - mid) > 0.0
-                            }).count();
-                            format!("{} verts {} tris ({} face out); raw box {:.2?}..{:.2?}; placed box {:.2?}..{:.2?}", pc.vertices.len(), pc.triangles.len(), out, rl.to_array(), rh.to_array(), tl.to_array(), th.to_array())
+                            let out = pc
+                                .triangles
+                                .iter()
+                                .filter(|t| {
+                                    let [a, b, cc] = t.map(|i| Vec3::from(pc.vertices[i as usize]));
+                                    (b - a).cross(cc - a).dot(a - mid) > 0.0
+                                })
+                                .count();
+                            format!(
+                                "{} verts {} tris ({} face out); raw box {:.2?}..{:.2?}; placed box {:.2?}..{:.2?}",
+                                pc.vertices.len(),
+                                pc.triangles.len(),
+                                out,
+                                rl.to_array(),
+                                rh.to_array(),
+                                tl.to_array(),
+                                th.to_array()
+                            )
                         }
                     };
-                    println!("{kind} {} in {path}\n   model box {:.2?}..{:.2?}; at {:.2?} rot {:.3?}; {detail}", s.name, lo.to_array(), hi.to_array(), s.position, s.rotation);
+                    println!(
+                        "{kind} {} in {path}\n   model box {:.2?}..{:.2?}; at {:.2?} rot {:.3?}; {detail}",
+                        s.name,
+                        lo.to_array(),
+                        hi.to_array(),
+                        s.position,
+                        s.rotation
+                    );
                 }
             }
         }
-        let classes: BTreeMap<String, usize> = p.mesh_classes.iter().fold(BTreeMap::new(), |mut m, c| {
-            *m.entry(format!("{c:?}")).or_default() += 1;
-            m
-        });
-        println!("sector {} {}: {} models placed; pmc files unreadable {bad}; with several variants {multi}, of which the shapes differ in {differ}; shapes {kinds:?}; generated meshes {classes:?}; curve collision shapes {} ({} triangles)", id.x, id.z, per_model.len(), p.curve_coll.shapes.len(), p.curve_coll.tris.len());
+        let classes: BTreeMap<String, usize> =
+            p.mesh_classes.iter().fold(BTreeMap::new(), |mut m, c| {
+                *m.entry(format!("{c:?}")).or_default() += 1;
+                m
+            });
+        println!(
+            "sector {} {}: {} models placed; pmc files unreadable {bad}; with several variants {multi}, of which the shapes differ in {differ}; shapes {kinds:?}; generated meshes {classes:?}; curve collision shapes {} ({} triangles)",
+            id.x,
+            id.z,
+            per_model.len(),
+            p.curve_coll.shapes.len(),
+            p.curve_coll.tris.len()
+        );
         if std::env::var_os("SURVEY_CURVE_SHAPES").is_some() {
             for i in 0..p.curve_coll.shapes.len() {
                 let (pts, tris, invis) = p.curve_coll.shape(i);
@@ -158,7 +214,16 @@ fn main() -> Result<()> {
                     }
                 }
                 let o = p.origin;
-                println!("  curve shape {i}: invis {invis} tris {} x {:.1}..{:.1} y {:.1}..{:.1} z {:.1}..{:.1}", tris.len(), o[0] + lo[0] as f64, o[0] + hi[0] as f64, o[1] + lo[1] as f64, o[1] + hi[1] as f64, o[2] + lo[2] as f64, o[2] + hi[2] as f64);
+                println!(
+                    "  curve shape {i}: invis {invis} tris {} x {:.1}..{:.1} y {:.1}..{:.1} z {:.1}..{:.1}",
+                    tris.len(),
+                    o[0] + lo[0] as f64,
+                    o[0] + hi[0] as f64,
+                    o[1] + lo[1] as f64,
+                    o[1] + hi[1] as f64,
+                    o[2] + lo[2] as f64,
+                    o[2] + hi[2] as f64
+                );
             }
         }
         // The obstacle set: built cold, then through the cache twice (write, read).
@@ -187,11 +252,25 @@ fn main() -> Result<()> {
         let _ = std::fs::remove_file(wts_world::collide::cache_path(&builder, id));
         let first = wts_world::collide::load_or_build(&builder, &p, &vfs, &store);
         let second = wts_world::collide::load_or_build(&builder, &p, &vfs, &store);
-        let size = std::fs::metadata(wts_world::collide::cache_path(&builder, id)).map_or(0, |m| m.len());
-        println!("  through the cache: first {:.0} ms (cached {}), again {:.1} ms (cached {}), file {:.2} MiB", first.stats.ms, first.stats.cached, second.stats.ms, second.stats.cached, size as f64 / 1048576.0);
-        println!("  {:<34} {:>7} {:>9} {:>9} {:>11}", "group", "models", "instances", "with pmc", "inst w/ pmc");
+        let size =
+            std::fs::metadata(wts_world::collide::cache_path(&builder, id)).map_or(0, |m| m.len());
+        println!(
+            "  through the cache: first {:.0} ms (cached {}), again {:.1} ms (cached {}), file {:.2} MiB",
+            first.stats.ms,
+            first.stats.cached,
+            second.stats.ms,
+            second.stats.cached,
+            size as f64 / 1048576.0
+        );
+        println!(
+            "  {:<34} {:>7} {:>9} {:>9} {:>11}",
+            "group", "models", "instances", "with pmc", "inst w/ pmc"
+        );
         for (g, v) in &groups {
-            println!("  {:<34} {:>7} {:>9} {:>9} {:>11}", g, v[0], v[1], v[2], v[3]);
+            println!(
+                "  {:<34} {:>7} {:>9} {:>9} {:>11}",
+                g, v[0], v[1], v[2], v[3]
+            );
         }
     }
     jobs.shutdown();

@@ -197,10 +197,7 @@ pub type ByToken = (HashMap<String, Geometry>, Vec<(String, String)>);
 /// Geometry by definition token, for `model` or `prefab` definitions.
 /// Vegetation models are resolved to their high-poly model. Also returns the
 /// tokens whose geometry could not be read, with the reason.
-pub fn by_token(
-    game: &mut Game,
-    stem: &str,
-) -> Result<ByToken, Error> {
+pub fn by_token(game: &mut Game, stem: &str) -> Result<ByToken, Error> {
     let units = game.definitions("def/world", stem)?;
     let vegetation = game.definitions("def/world", "vegetation_model")?;
     let mut out = HashMap::new();
@@ -243,13 +240,19 @@ mod tests {
         let (mut pieces, mut bad) = (0u64, 0u64);
         for stem in ["model", "prefab"] {
             let (all, failed) = by_token(&mut game, stem).unwrap();
-            eprintln!("{stem}: {} read, {} failed {:?}", all.len(), failed.len(), failed.first());
+            eprintln!(
+                "{stem}: {} read, {} failed {:?}",
+                all.len(),
+                failed.len(),
+                failed.first()
+            );
             for piece in all.values().flat_map(|g| &g.parts).flat_map(|p| &p.pieces) {
                 pieces += 1;
                 let matches = (0..3).all(|a| {
                     let min = piece.vertices.iter().fold(f32::MAX, |m, v| m.min(v[a]));
                     let max = piece.vertices.iter().fold(f32::MIN, |m, v| m.max(v[a]));
-                    (min - piece.bounds.min[a]).abs() < 0.01 && (max - piece.bounds.max[a]).abs() < 0.01
+                    (min - piece.bounds.min[a]).abs() < 0.01
+                        && (max - piece.bounds.max[a]).abs() < 0.01
                 });
                 bad += u64::from(!matches && !piece.vertices.is_empty());
             }

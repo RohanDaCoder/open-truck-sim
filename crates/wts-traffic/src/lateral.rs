@@ -12,19 +12,33 @@ pub fn lateral_start(u: f32, u2: f32, s: f32, limit: f32) -> (f32, f32) {
     if limit == 0.0 {
         return (0.0, f32::INFINITY);
     }
-    (clamp_limit((-0.6 + 2.0 * u) * (1.0 - s), limit), (u2 + 1.0 + s) * 20.0)
+    (
+        clamp_limit((-0.6 + 2.0 * u) * (1.0 - s), limit),
+        (u2 + 1.0 + s) * 20.0,
+    )
 }
 
 /// A timer expiry: target += N(0, 1)(1 - s) x 0.35, clamped to [min(-0.6 + w/2, 0), max(1.4 - w/2, 0)] for body width
 /// `w`. New timer = max(1, 0.1 v) x 20 x (u + 1 + s). `normal` is the N(0, 1) draw.
-pub fn lateral_retarget(target: f32, normal: f32, u: f32, s: f32, width: f32, speed: f32, limit: f32) -> (f32, f32) {
+pub fn lateral_retarget(
+    target: f32,
+    normal: f32,
+    u: f32,
+    s: f32,
+    width: f32,
+    speed: f32,
+    limit: f32,
+) -> (f32, f32) {
     if limit == 0.0 {
         return (0.0, f32::INFINITY);
     }
     let lo = (-0.6 + width / 2.0).min(0.0);
     let hi = (1.4 - width / 2.0).max(0.0);
     let t = (target + normal * (1.0 - s) * 0.35).clamp(lo, hi);
-    (clamp_limit(t, limit), (0.1 * speed).max(1.0) * 20.0 * (u + 1.0 + s))
+    (
+        clamp_limit(t, limit),
+        (0.1 * speed).max(1.0) * 20.0 * (u + 1.0 + s),
+    )
 }
 
 /// One update of the applied offset: toward `target` by at most min(dt, 0.13) x 0.08, times min(1, 2 / v) while the
@@ -44,7 +58,11 @@ pub fn normal(u1: f32, u2: f32) -> f32 {
 }
 
 fn clamp_limit(v: f32, limit: f32) -> f32 {
-    if limit > 0.0 { v.clamp(-limit, limit) } else { v }
+    if limit > 0.0 {
+        v.clamp(-limit, limit)
+    } else {
+        v
+    }
 }
 
 #[cfg(test)]
@@ -66,7 +84,10 @@ mod tests {
         let (t, timer) = lateral_retarget(0.0, 10.0, 0.0, 0.0, 2.0, 30.0, -1.0);
         assert!((t - 0.4).abs() < 1e-6);
         assert!((timer - 60.0).abs() < 1e-4);
-        assert_eq!(lateral_retarget(0.0, -10.0, 0.0, 0.0, 2.0, 0.0, -1.0).0, 0.0);
+        assert_eq!(
+            lateral_retarget(0.0, -10.0, 0.0, 0.0, 2.0, 0.0, -1.0).0,
+            0.0
+        );
     }
 
     #[test]
@@ -81,7 +102,15 @@ mod tests {
     #[test]
     fn normal_draw_is_centred() {
         let n = 2000;
-        let mean: f32 = (0..n).map(|i| normal((i as f32 + 0.5) / n as f32, ((i * 7919) % n) as f32 / n as f32)).sum::<f32>() / n as f32;
+        let mean: f32 = (0..n)
+            .map(|i| {
+                normal(
+                    (i as f32 + 0.5) / n as f32,
+                    ((i * 7919) % n) as f32 / n as f32,
+                )
+            })
+            .sum::<f32>()
+            / n as f32;
         assert!(mean.abs() < 0.05, "{mean}");
     }
 }

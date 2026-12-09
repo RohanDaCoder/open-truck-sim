@@ -81,10 +81,20 @@ fn model(vfs: &Vfs, pmd: &str) -> Option<FlareModel> {
     let mut quads = Vec::new();
     let (mut tex, mut key, mut lum) = (None, 0, 1.0);
     for p in &m.pieces {
-        if let (None, Some(path)) = (&tex, m.desc.materials.first().and_then(|l| l.get(p.material)).filter(|s| !s.is_empty())) {
+        if let (None, Some(path)) = (
+            &tex,
+            m.desc
+                .materials
+                .first()
+                .and_then(|l| l.get(p.material))
+                .filter(|s| !s.is_empty()),
+        ) {
             let path = path.trim_start_matches('/');
             if let Ok(mat) = Material::load(vfs, path) {
-                lum = mat.attribute("luminance_night").and_then(|v| v.first().copied()).unwrap_or(1.0);
+                lum = mat
+                    .attribute("luminance_night")
+                    .and_then(|v| v.first().copied())
+                    .unwrap_or(1.0);
                 if let Some(t) = mat.base_texture() {
                     let tobj = match t.strip_prefix('/') {
                         Some(abs) => abs.to_string(),
@@ -99,20 +109,35 @@ fn model(vfs: &Vfs, pmd: &str) -> Option<FlareModel> {
         }
         // Four vertices to a rectangle on the model's XY plane.
         for (i, v) in p.positions.chunks_exact(4).enumerate() {
-            let at = |f: &dyn Fn(&[f32; 3]) -> f32| (0..4).max_by(|a, b| f(&v[*a]).total_cmp(&f(&v[*b]))).unwrap();
+            let at = |f: &dyn Fn(&[f32; 3]) -> f32| {
+                (0..4)
+                    .max_by(|a, b| f(&v[*a]).total_cmp(&f(&v[*b])))
+                    .unwrap()
+            };
             let (lo, hi) = (at(&|p| -p[0] - p[1]), at(&|p| p[0] + p[1]));
             let (a, b) = (v[lo], v[hi]);
             let uv = |k: usize| p.uvs.get(i * 4 + k).copied().unwrap_or([0.0; 2]);
             let c = p.colors.get(i * 4).copied().unwrap_or([128, 128, 128, 255]);
             let alpha = f32::from(c[3]) / 255.0;
             quads.push(Quad {
-                rect: [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (b[0] - a[0]) * 0.5, (b[1] - a[1]) * 0.5],
+                rect: [
+                    (a[0] + b[0]) * 0.5,
+                    (a[1] + b[1]) * 0.5,
+                    (b[0] - a[0]) * 0.5,
+                    (b[1] - a[1]) * 0.5,
+                ],
                 uv: [uv(lo)[0], uv(lo)[1], uv(hi)[0], uv(hi)[1]],
                 color: [c[0], c[1], c[2]].map(|x| f32::from(x) * 2.0 / 255.0 * alpha),
             });
         }
     }
-    (!quads.is_empty() && tex.is_some()).then_some(FlareModel { quads, tex, key, slot: AtomicU32::new(UNSET), lum })
+    (!quads.is_empty() && tex.is_some()).then_some(FlareModel {
+        quads,
+        tex,
+        key,
+        slot: AtomicU32::new(UNSET),
+        lum,
+    })
 }
 
 /// What switches a flare on.
@@ -147,7 +172,11 @@ impl FlareModel {
         let mut slot = self.slot.load(Ordering::Relaxed);
         if slot == UNSET {
             crate::part!("flare texture");
-            slot = self.tex.as_ref().and_then(|t| r.flare_texture(self.key, t).ok()).unwrap_or(NO_TEXTURE);
+            slot = self
+                .tex
+                .as_ref()
+                .and_then(|t| r.flare_texture(self.key, t).ok())
+                .unwrap_or(NO_TEXTURE);
             self.slot.store(slot, Ordering::Relaxed);
         }
         slot
@@ -192,7 +221,11 @@ pub fn def_of(vfs: &Vfs, u: &Unit) -> Option<FlareDef> {
     let lit = match u.kind.as_str() {
         // Signals do not cycle here, so the red lamp of each is the one shown (the lit lens
         // discs of `--traffic` are the traffic module's own).
-        "flare_traffic_light" if u.name.starts_with("flare.traffic.red") && !u.name.contains("blink") => Lit::Always,
+        "flare_traffic_light"
+            if u.name.starts_with("flare.traffic.red") && !u.name.contains("blink") =>
+        {
+            Lit::Always
+        }
         "flare_lamp" | "light_source" => Lit::Night,
         "flare_vehicle" => match text(u, "light_type")? {
             "parking" => Lit::Parking,
@@ -222,8 +255,15 @@ pub fn def_of(vfs: &Vfs, u: &Unit) -> Option<FlareDef> {
         .then(|| {
             let c = text(u, "diffuse_color").and_then(crate::maplights::floats3)?;
             let range = num(u, "range").filter(|r| *r > 0.0)?;
-            let half = |k: &str, d: f32| (num(u, k).unwrap_or(d).clamp(0.0, 360.0).to_radians() * 0.5).cos();
-            Some(LampLight { color: crate::maplights::hue_sat(c).map(|v| v * CANDELA), range, cos_inner: half("inner_angle", 0.0), cos_outer: half("outer_angle", 180.0) })
+            let half = |k: &str, d: f32| {
+                (num(u, k).unwrap_or(d).clamp(0.0, 360.0).to_radians() * 0.5).cos()
+            };
+            Some(LampLight {
+                color: crate::maplights::hue_sat(c).map(|v| v * CANDELA),
+                range,
+                cos_inner: half("inner_angle", 0.0),
+                cos_outer: half("outer_angle", 180.0),
+            })
         })
         .flatten();
     if model.is_none() && light.is_none() {
@@ -235,7 +275,10 @@ pub fn def_of(vfs: &Vfs, u: &Unit) -> Option<FlareDef> {
     // for `wide`, 70 degrees off the axis for `narrow`.
     let inner = num(u, "flare_inner_angle").unwrap_or(0.0) * 0.5;
     let (cos_inner, cos_outer) = match text(u, "dir_type") {
-        Some("angle") => (cos(inner), cos(num(u, "flare_outer_angle").unwrap_or(180.0) * 0.5)),
+        Some("angle") => (
+            cos(inner),
+            cos(num(u, "flare_outer_angle").unwrap_or(180.0) * 0.5),
+        ),
         Some("wide") => (cos(inner.max(60.0)), cos(90.0)),
         Some("narrow") => (cos(inner.max(10.0)), cos(70.0)),
         _ => (1.0, -2.0),
@@ -243,14 +286,35 @@ pub fn def_of(vfs: &Vfs, u: &Unit) -> Option<FlareDef> {
     // Size: `default_scale` up close, times `scale_factor` from the scaling end distance on
     // (our reading: the flare grows with distance so a far lamp still shows). A unit with
     // no scaling distances is `scale_factor` times the model throughout.
-    let (base, factor) = (num(u, "default_scale").unwrap_or(1.0), num(u, "scale_factor").unwrap_or(1.0));
-    let (start, end) = (num(u, "scaling_start_distance"), num(u, "scaling_end_distance"));
-    let size = if end.is_some() { [base, base * factor] } else { [base * factor; 2] };
+    let (base, factor) = (
+        num(u, "default_scale").unwrap_or(1.0),
+        num(u, "scale_factor").unwrap_or(1.0),
+    );
+    let (start, end) = (
+        num(u, "scaling_start_distance"),
+        num(u, "scaling_end_distance"),
+    );
+    let size = if end.is_some() {
+        [base, base * factor]
+    } else {
+        [base * factor; 2]
+    };
     let fade = match (num(u, "fade_distance"), num(u, "fade_span")) {
         (Some(d), s) if !vehicle => (d, s.unwrap_or(d * 0.5).max(1.0)),
         _ => (FAR * 0.8, FAR * 0.2),
     };
-    Some(FlareDef { model, cos_inner, cos_outer, size, start: start.unwrap_or(0.0), end: end.unwrap_or(1.0), pull: num(u, "visual_offset").unwrap_or(if vehicle { 0.15 } else { 0.4 }), fade, lit, light })
+    Some(FlareDef {
+        model,
+        cos_inner,
+        cos_outer,
+        size,
+        start: start.unwrap_or(0.0),
+        end: end.unwrap_or(1.0),
+        pull: num(u, "visual_offset").unwrap_or(if vehicle { 0.15 } else { 0.4 }),
+        fade,
+        lit,
+        light,
+    })
 }
 
 /// One flare of the map, in the world frame.
@@ -282,18 +346,33 @@ struct VehicleFlare {
 }
 
 /// The lamps on a vehicle's placed models: the locators of the parts its variant shows.
-fn vehicle(vfs: &Vfs, defs: &HashMap<String, Arc<FlareDef>>, parts: &[LampPart], log: bool) -> Vec<VehicleFlare> {
+fn vehicle(
+    vfs: &Vfs,
+    defs: &HashMap<String, Arc<FlareDef>>,
+    parts: &[LampPart],
+    log: bool,
+) -> Vec<VehicleFlare> {
     let mut out = Vec::new();
     for part in parts {
         let stem = part.pmd.trim_start_matches('/').trim_end_matches(".pmd");
-        let Ok(pmg) = vfs.read(&format!("{stem}.pmg")) else { continue };
-        let (Ok(locs), Ok(hooks)) = (locator::parse(&pmg), locator::hookups(&pmg)) else { continue };
+        let Ok(pmg) = vfs.read(&format!("{stem}.pmg")) else {
+            continue;
+        };
+        let (Ok(locs), Ok(hooks)) = (locator::parse(&pmg), locator::hookups(&pmg)) else {
+            continue;
+        };
         if hooks.iter().all(Option::is_none) {
             continue;
         }
-        let desc = Model::load(vfs, &format!("{stem}.pmd")).ok().map(|m| m.desc);
+        let desc = Model::load(vfs, &format!("{stem}.pmd"))
+            .ok()
+            .map(|m| m.desc);
         let shown = desc.as_ref().and_then(|d| {
-            let v = d.variants.iter().position(|&t| t == wts_formats::token(&part.variant)).unwrap_or(0);
+            let v = d
+                .variants
+                .iter()
+                .position(|&t| t == wts_formats::token(&part.variant))
+                .unwrap_or(0);
             d.visible.get(v)
         });
         for (l, h) in locs.iter().zip(&hooks) {
@@ -301,13 +380,25 @@ fn vehicle(vfs: &Vfs, defs: &HashMap<String, Arc<FlareDef>>, parts: &[LampPart],
             if !shown.and_then(|r| r.get(l.part)).copied().unwrap_or(true) {
                 continue;
             }
-            let Some(def) = defs.get(h.split('#').next().unwrap_or(h)) else { continue };
+            let Some(def) = defs.get(h.split('#').next().unwrap_or(h)) else {
+                continue;
+            };
             let rot = (part.rot * Quat::from_array(l.rotation)).normalize();
             let at = part.pos + part.rot * Vec3::from(l.position);
             if log {
-                eprintln!("flares: {} {h} at {at:.2?} facing {:.2?} ({:?})", part.pmd, rot * AXIS, def.lit);
+                eprintln!(
+                    "flares: {} {h} at {at:.2?} facing {:.2?} ({:?})",
+                    part.pmd,
+                    rot * AXIS,
+                    def.lit
+                );
             }
-            out.push(VehicleFlare { at, dir: rot * AXIS, def: def.clone(), outside: part.outside });
+            out.push(VehicleFlare {
+                at,
+                dir: rot * AXIS,
+                def: def.clone(),
+                outside: part.outside,
+            });
         }
     }
     out
@@ -349,28 +440,66 @@ impl Flares {
                 }
             }
         }
-        let (truck, trailer) = (vehicle(vfs, &defs, truck, log), vehicle(vfs, &defs, trailer, log));
-        println!("flares: {} vehicle flare units, {} lamps on the truck, {} on the trailer", defs.len(), truck.len(), trailer.len());
-        Flares { truck, trailer, near: Vec::with_capacity(4096), out: Vec::with_capacity(MAX_FLARES), lights: Vec::with_capacity(256), lights_out: Vec::with_capacity(MAX_VEHICLE_LIGHTS), log }
+        let (truck, trailer) = (
+            vehicle(vfs, &defs, truck, log),
+            vehicle(vfs, &defs, trailer, log),
+        );
+        println!(
+            "flares: {} vehicle flare units, {} lamps on the truck, {} on the trailer",
+            defs.len(),
+            truck.len(),
+            trailer.len()
+        );
+        Flares {
+            truck,
+            trailer,
+            near: Vec::with_capacity(4096),
+            out: Vec::with_capacity(MAX_FLARES),
+            lights: Vec::with_capacity(256),
+            lights_out: Vec::with_capacity(MAX_VEHICLE_LIGHTS),
+            log,
+        }
     }
 
     /// Before the first frame: the truck's and the trailer's flare pictures go to the renderer,
     /// so the frame a lamp first shows in does not make them.
     pub fn prepare(&self, r: &mut Renderer) {
-        for m in self.truck.iter().chain(&self.trailer).filter_map(|l| l.def.model.as_ref()) {
+        for m in self
+            .truck
+            .iter()
+            .chain(&self.trailer)
+            .filter_map(|l| l.def.model.as_ref())
+        {
             m.slot(r);
         }
     }
 
     /// Adds one flare's rectangles to the pick. `on` is 0 to 1.
-    fn add(near: &mut Vec<(f32, Flare)>, r: &mut Renderer, cam: DVec3, position: DVec3, dir: Vec3, def: &FlareDef, on: f32, night: bool) {
+    fn add(
+        near: &mut Vec<(f32, Flare)>,
+        r: &mut Renderer,
+        cam: DVec3,
+        position: DVec3,
+        dir: Vec3,
+        def: &FlareDef,
+        on: f32,
+        night: bool,
+    ) {
         let Some(m) = &def.model else { return };
         let to = (cam - position).as_vec3();
         let d = to.length();
         if d < 0.05 || d > def.fade.0 + def.fade.1 {
             return;
         }
-        let facing = if def.cos_outer < -1.5 { 1.0 } else { smooth(def.cos_outer, def.cos_inner.max(def.cos_outer + 0.01), dir.dot(to / d)) };
+        let facing = if def.cos_outer < -1.5 {
+            1.0
+        } else {
+            smooth(
+                def.cos_outer,
+                def.cos_inner.max(def.cos_outer + 0.01),
+                dir.dot(to / d),
+            )
+        };
         let far = 1.0 - smooth(def.fade.0, def.fade.0 + def.fade.1, d);
         let w = on * facing * far;
         if w < 0.004 || near.len() + m.quads.len() > near.capacity() {
@@ -380,10 +509,22 @@ impl Flares {
         if slot == NO_TEXTURE {
             return;
         }
-        let size = def.size[0] + (def.size[1] - def.size[0]) * ((d - def.start) / (def.end - def.start).max(0.01)).clamp(0.0, 1.0);
+        let size = def.size[0]
+            + (def.size[1] - def.size[0])
+                * ((d - def.start) / (def.end - def.start).max(0.01)).clamp(0.0, 1.0);
         let gain = w * m.lum * if night { GAIN_NIGHT } else { GAIN_DAY };
         for q in &m.quads {
-            near.push((d, Flare { position: position.to_array(), rect: q.rect.map(|v| v * size), uv: q.uv, color: q.color.map(|c| c * gain), pull: def.pull, texture: slot }));
+            near.push((
+                d,
+                Flare {
+                    position: position.to_array(),
+                    rect: q.rect.map(|v| v * size),
+                    uv: q.uv,
+                    color: q.color.map(|c| c * gain),
+                    pull: def.pull,
+                    texture: slot,
+                },
+            ));
         }
     }
 
@@ -398,7 +539,16 @@ impl Flares {
                 Lit::Always => 1.0,
                 _ => f32::from(u8::from(s.night)),
             };
-            Self::add(&mut self.near, r, eye, DVec3::from_array(f.position), f.dir, &f.def, on, s.night);
+            Self::add(
+                &mut self.near,
+                r,
+                eye,
+                DVec3::from_array(f.position),
+                f.dir,
+                &f.def,
+                on,
+                s.night,
+            );
         }
         let vehicles = [(Some(s.truck), &self.truck), (s.trailer, &self.trailer)];
         let signals = crate::truck_lights::last(); // lights hook (truck_lights.rs)
@@ -420,24 +570,46 @@ impl Flares {
                 }
                 let (at, dir) = (pos + (rot * l.at).as_dvec3(), rot * l.dir);
                 Self::add(&mut self.near, r, eye, at, dir, &l.def, on, s.night);
-                if let (Some(light), true) = (&l.def.light, self.lights.len() < self.lights.capacity()) {
+                if let (Some(light), true) =
+                    (&l.def.light, self.lights.len() < self.lights.capacity())
+                {
                     // The strongest at the camera go first when there are more than the slots.
                     let d2 = at.distance_squared(eye).max(1.0) as f32;
                     let strength = light.color.iter().sum::<f32>() * on / d2;
-                    self.lights.push((-strength, MapLight { position: at.to_array(), dir, color: light.color.map(|c| c * on), ambient: [0.0; 3], range: light.range, cut: -0.6 * light.range, cos_inner: light.cos_inner, cos_outer: light.cos_outer }));
+                    self.lights.push((
+                        -strength,
+                        MapLight {
+                            position: at.to_array(),
+                            dir,
+                            color: light.color.map(|c| c * on),
+                            ambient: [0.0; 3],
+                            range: light.range,
+                            cut: -0.6 * light.range,
+                            cos_inner: light.cos_inner,
+                            cos_outer: light.cos_outer,
+                        },
+                    ));
                 }
             }
         }
         self.near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
         self.out.clear();
-        self.out.extend(self.near.iter().take(MAX_FLARES).map(|f| f.1));
+        self.out
+            .extend(self.near.iter().take(MAX_FLARES).map(|f| f.1));
         r.set_flares(&self.out);
         self.lights.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
         self.lights_out.clear();
-        self.lights_out.extend(self.lights.iter().take(MAX_VEHICLE_LIGHTS).map(|l| l.1));
+        self.lights_out
+            .extend(self.lights.iter().take(MAX_VEHICLE_LIGHTS).map(|l| l.1));
         r.set_vehicle_lights(&self.lights_out);
         if self.log && std::mem::take(&mut self.log) {
-            eprintln!("flares: first frame: {} rectangles ({} from the map's {} flares), {} lamp lights", self.out.len(), self.near.len(), map.len(), self.lights_out.len());
+            eprintln!(
+                "flares: first frame: {} rectangles ({} from the map's {} flares), {} lamp lights",
+                self.out.len(),
+                self.near.len(),
+                map.len(),
+                self.lights_out.len()
+            );
         }
     }
 }

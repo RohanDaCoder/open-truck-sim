@@ -18,7 +18,11 @@ use crate::sites::Site;
 
 /// Cargo tokens in [`Defs::cargoes`] order, as indices for the market.
 pub fn cargo_index(defs: &Defs) -> BTreeMap<String, usize> {
-    defs.cargoes.keys().enumerate().map(|(i, k)| (k.clone(), i)).collect()
+    defs.cargoes
+        .keys()
+        .enumerate()
+        .map(|(i, k)| (k.clone(), i))
+        .collect()
 }
 
 /// Every cargo of the install with its trailer list.
@@ -30,10 +34,28 @@ pub fn cargoes(defs: &Defs) -> Vec<CargoIn> {
                 .trailers
                 .iter()
                 .enumerate()
-                .filter(|(_, t)| t.chain_type == "single" && c.body_types.iter().any(|b| *b == t.body_type))
-                .map(|(i, t)| TrailerOpt { def: i, length: t.length, countries: Vec::new(), kind: 0, multi: t.mass_ratios > 1 })
+                .filter(|(_, t)| {
+                    t.chain_type == "single" && c.body_types.iter().any(|b| *b == t.body_type)
+                })
+                .map(|(i, t)| TrailerOpt {
+                    def: i,
+                    length: t.length,
+                    countries: Vec::new(),
+                    kind: 0,
+                    multi: t.mass_ratios > 1,
+                })
                 .collect();
-            CargoIn { token: c.token.clone(), weight: c.prob_coef, heavy: c.heavy, valuable: c.valuable, fragility: c.fragility, adr_class: c.adr_class, min_km: c.min_km, max_km: c.max_km, trailers }
+            CargoIn {
+                token: c.token.clone(),
+                weight: c.prob_coef,
+                heavy: c.heavy,
+                valuable: c.valuable,
+                fragility: c.fragility,
+                adr_class: c.adr_class,
+                min_km: c.min_km,
+                max_km: c.max_km,
+                trailers,
+            }
         })
         .collect()
 }
@@ -41,9 +63,17 @@ pub fn cargoes(defs: &Defs) -> Vec<CargoIn> {
 /// One company per site, with its slots and cargo lists; `km(a, b)` is the whole road km from
 /// site `a` to site `b` (`None` with no route). Sites that share no cargo are left out of each
 /// other's lists unless the source has no taker at all (3.10).
-pub fn companies(defs: &Defs, sites: &[Site], km: &dyn Fn(usize, usize) -> Option<u32>) -> Vec<CompanyIn> {
+pub fn companies(
+    defs: &Defs,
+    sites: &[Site],
+    km: &dyn Fn(usize, usize) -> Option<u32>,
+) -> Vec<CompanyIn> {
     let index = cargo_index(defs);
-    let ids = |list: &[String]| list.iter().filter_map(|t| index.get(t).copied()).collect::<Vec<usize>>();
+    let ids = |list: &[String]| {
+        list.iter()
+            .filter_map(|t| index.get(t).copied())
+            .collect::<Vec<usize>>()
+    };
     let out_in: Vec<(Vec<usize>, Vec<usize>, bool)> = sites
         .iter()
         .map(|s| match defs.companies.get(&s.company) {
@@ -59,7 +89,14 @@ pub fn companies(defs: &Defs, sites: &[Site], km: &dyn Fn(usize, usize) -> Optio
             let any = (0..sites.len()).any(|b| b != a && takes(b));
             let mut dests: Vec<Dest> = (0..sites.len())
                 .filter(|&b| b != a && (!any || takes(b)))
-                .filter_map(|b| km(a, b).filter(|&k| k > 0).map(|k| Dest { company: b, km: k, ferry_time: 0, ferry_price: 0 }))
+                .filter_map(|b| {
+                    km(a, b).filter(|&k| k > 0).map(|k| Dest {
+                        company: b,
+                        km: k,
+                        ferry_time: 0,
+                        ferry_price: 0,
+                    })
+                })
                 .collect();
             dests.sort_by_key(|d| d.km);
             CompanyIn {
@@ -84,13 +121,21 @@ pub fn companies(defs: &Defs, sites: &[Site], km: &dyn Fn(usize, usize) -> Optio
 pub fn trucks(vfs: &Vfs) -> Trucks {
     let stems = |dir: &str, prefix: &str| {
         let (files, _) = vfs.list(dir);
-        let mut v: Vec<String> = files.iter().filter_map(|f| f.strip_suffix(".sii")).map(|s| format!("{prefix}{s}")).collect();
+        let mut v: Vec<String> = files
+            .iter()
+            .filter_map(|f| f.strip_suffix(".sii"))
+            .map(|s| format!("{prefix}{s}"))
+            .collect();
         v.sort();
         v.dedup();
         v
     };
     let root = "/def/vehicle/truck_company";
-    Trucks::new(stems(root, ""), stems(&format!("{root}/heavy"), "heavy/"), stems(&format!("{root}/double"), "double/"))
+    Trucks::new(
+        stems(root, ""),
+        stems(&format!("{root}/heavy"), "heavy/"),
+        stems(&format!("{root}/double"), "double/"),
+    )
 }
 
 /// Units by [`Defs::load_of`] (ours: the job unit calculator is not specified).
@@ -102,7 +147,10 @@ pub struct DefsUnits<'a> {
 
 impl<'a> DefsUnits<'a> {
     pub fn new(defs: &'a Defs) -> Self {
-        DefsUnits { defs, tokens: defs.cargoes.keys().map(String::as_str).collect() }
+        DefsUnits {
+            defs,
+            tokens: defs.cargoes.keys().map(String::as_str).collect(),
+        }
     }
     fn load(&self, cargo: usize, t: &TrailerOpt) -> u32 {
         let c = &self.defs.cargoes[self.tokens[cargo]];

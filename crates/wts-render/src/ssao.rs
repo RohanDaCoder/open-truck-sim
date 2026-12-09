@@ -46,9 +46,24 @@ struct Row {
 
 fn row(quality: u32) -> Row {
     match quality {
-        1 => Row { half: true, temporal: true, samples: 8.0, mip_scale: 0.2 },
-        3 => Row { half: false, temporal: false, samples: 16.0, mip_scale: 0.12 },
-        _ => Row { half: false, temporal: true, samples: 8.0, mip_scale: 0.2 },
+        1 => Row {
+            half: true,
+            temporal: true,
+            samples: 8.0,
+            mip_scale: 0.2,
+        },
+        3 => Row {
+            half: false,
+            temporal: false,
+            samples: 16.0,
+            mip_scale: 0.12,
+        },
+        _ => Row {
+            half: false,
+            temporal: true,
+            samples: 8.0,
+            mip_scale: 0.2,
+        },
     }
 }
 
@@ -124,12 +139,27 @@ impl Ssao {
     /// Reads the env, makes the images, pipelines and sets. Returns the effect off when `WTS_SSAO=0`.
     pub(crate) fn new(ctx: &mut Ctx, w: u32, h: u32) -> Result<Self> {
         let off = std::env::var("WTS_SSAO").is_ok_and(|v| v.trim() == "0");
-        let quality = std::env::var("WTS_SSAO_QUALITY").ok().and_then(|v| v.trim().parse::<u32>().ok()).filter(|q| (1..=3).contains(q)).unwrap_or(2);
+        let quality = std::env::var("WTS_SSAO_QUALITY")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|q| (1..=3).contains(q))
+            .unwrap_or(2);
         if off {
-            return Ok(Ssao { quality, ..Ssao::default() });
+            return Ok(Ssao {
+                quality,
+                ..Ssao::default()
+            });
         }
         let gpu = Gpu::new(ctx, w, h, quality)?;
-        Ok(Ssao { gpu: Some(gpu), quality, on: true, frame: 0, prev: None, use_history: false, parity: std::cell::Cell::new(0) })
+        Ok(Ssao {
+            gpu: Some(gpu),
+            quality,
+            on: true,
+            frame: 0,
+            prev: None,
+            use_history: false,
+            parity: std::cell::Cell::new(0),
+        })
     }
 
     /// Per frame, before recording: the angle step and the history flag for this camera, and the parameter block.
@@ -164,16 +194,31 @@ impl Ssao {
             cam_fwd: fwd.extend(0.0).to_array(),
             tan_size: [tan_y * aspect, tan_y, g.size.0 as f32, g.size.1 as f32],
             // The angle offset steps through multiples of pi/3 (spec 1.5: six frames; the order is unread).
-            cfg0: [(self.frame % 6) as f32 * std::f32::consts::FRAC_PI_3, 0.0, t.samples, 1.2],
-            cfg1: [0.974_004, 0.25, t.mip_scale, if self.use_history { 1.0 } else { 0.0 }],
+            cfg0: [
+                (self.frame % 6) as f32 * std::f32::consts::FRAC_PI_3,
+                0.0,
+                t.samples,
+                1.2,
+            ],
+            cfg1: [
+                0.974_004,
+                0.25,
+                t.mip_scale,
+                if self.use_history { 1.0 } else { 0.0 },
+            ],
             sharp: [1.0, 3.0, 0.0, 0.0],
             ao_apply: AO_APPLY,
             prev: [row_of(0), row_of(1), row_of(2)],
         };
-        g.params.mapped()[..std::mem::size_of::<Params>()].copy_from_slice(bytemuck::bytes_of(&params));
+        g.params.mapped()[..std::mem::size_of::<Params>()]
+            .copy_from_slice(bytemuck::bytes_of(&params));
         self.prev = Some((pos, basis));
         self.frame = self.frame.wrapping_add(1);
-        Some([right.extend(0.0).to_array(), up.extend(0.0).to_array(), fwd.extend(0.0).to_array()])
+        Some([
+            right.extend(0.0).to_array(),
+            up.extend(0.0).to_array(),
+            fwd.extend(0.0).to_array(),
+        ])
     }
 
     /// The compute passes, after the pre-pass has written the target (which is then in
@@ -188,11 +233,26 @@ impl Ssao {
         self.parity.set(1 - parity);
         let sets = &g.sets[parity];
         let sync = |d: &ash::Device| {
-            barrier(d, cb, (compute, vk::AccessFlags2::SHADER_STORAGE_WRITE), (compute, vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_SAMPLED_READ))
+            barrier(
+                d,
+                cb,
+                (compute, vk::AccessFlags2::SHADER_STORAGE_WRITE),
+                (
+                    compute,
+                    vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_SAMPLED_READ,
+                ),
+            )
         };
         let dispatch = |d: &ash::Device, pass: usize, tile: u32, size: (u32, u32)| {
             d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, g.pipes[pass]);
-            d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, g.layout, 0, &[sets[pass]], &[]);
+            d.cmd_bind_descriptor_sets(
+                cb,
+                vk::PipelineBindPoint::COMPUTE,
+                g.layout,
+                0,
+                &[sets[pass]],
+                &[],
+            );
             d.cmd_dispatch(cb, size.0.div_ceil(tile), size.1.div_ceil(tile), 1);
         };
         {
@@ -226,7 +286,18 @@ impl Ssao {
     /// Makes the result visible to the fragment shaders of the camera pass.
     #[allow(unsafe_op_in_unsafe_fn)]
     pub(crate) unsafe fn finish(&self, d: &ash::Device, cb: vk::CommandBuffer) {
-        barrier(d, cb, (vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::SHADER_STORAGE_WRITE), (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_SAMPLED_READ));
+        barrier(
+            d,
+            cb,
+            (
+                vk::PipelineStageFlags2::COMPUTE_SHADER,
+                vk::AccessFlags2::SHADER_STORAGE_WRITE,
+            ),
+            (
+                vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                vk::AccessFlags2::SHADER_SAMPLED_READ,
+            ),
+        );
     }
 
     /// Frames prepared so far (debug dump).
@@ -238,11 +309,32 @@ impl Ssao {
     pub(crate) fn dump(&self, ctx: &mut Ctx, path: &str) -> Result<()> {
         let Some(g) = &self.gpu else { return Ok(()) };
         let bytes = u64::from(g.size.0) * u64::from(g.size.1) * 4;
-        let mut buf = ctx.buffer(bytes, vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "ssao dump")?;
+        let mut buf = ctx.buffer(
+            bytes,
+            vk::BufferUsageFlags::TRANSFER_DST,
+            MemoryLocation::GpuToCpu,
+            "ssao dump",
+        )?;
         let (d, img, b) = (ctx.device.clone(), g.fin.image, buf.buf);
-        let extent = vk::Extent3D { width: g.size.0, height: g.size.1, depth: 1 };
-        let layers = vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1);
-        ctx.once(|cb| unsafe { d.cmd_copy_image_to_buffer(cb, img, vk::ImageLayout::GENERAL, b, &[vk::BufferImageCopy::default().image_subresource(layers).image_extent(extent)]) })?;
+        let extent = vk::Extent3D {
+            width: g.size.0,
+            height: g.size.1,
+            depth: 1,
+        };
+        let layers = vk::ImageSubresourceLayers::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .layer_count(1);
+        ctx.once(|cb| unsafe {
+            d.cmd_copy_image_to_buffer(
+                cb,
+                img,
+                vk::ImageLayout::GENERAL,
+                b,
+                &[vk::BufferImageCopy::default()
+                    .image_subresource(layers)
+                    .image_extent(extent)],
+            )
+        })?;
         let mut out = Vec::with_capacity(bytes as usize + 8);
         out.extend_from_slice(&g.size.0.to_le_bytes());
         out.extend_from_slice(&g.size.1.to_le_bytes());
@@ -262,13 +354,27 @@ impl Ssao {
 impl Gpu {
     fn new(ctx: &mut Ctx, w: u32, h: u32, quality: u32) -> Result<Self> {
         let t = row(quality);
-        let small = if t.half { (w.div_ceil(2), h.div_ceil(2)) } else { (w, h) };
-        let img = |ctx: &mut Ctx, fmt: vk::Format, size: (u32, u32), levels: u32, usage: vk::ImageUsageFlags, name: &str| -> Result<Img> {
+        let small = if t.half {
+            (w.div_ceil(2), h.div_ceil(2))
+        } else {
+            (w, h)
+        };
+        let img = |ctx: &mut Ctx,
+                   fmt: vk::Format,
+                   size: (u32, u32),
+                   levels: u32,
+                   usage: vk::ImageUsageFlags,
+                   name: &str|
+         -> Result<Img> {
             ctx.image(
                 &vk::ImageCreateInfo::default()
                     .image_type(vk::ImageType::TYPE_2D)
                     .format(fmt)
-                    .extent(vk::Extent3D { width: size.0, height: size.1, depth: 1 })
+                    .extent(vk::Extent3D {
+                        width: size.0,
+                        height: size.1,
+                        depth: 1,
+                    })
                     .mip_levels(levels)
                     .array_layers(1)
                     .samples(vk::SampleCountFlags::TYPE_1)
@@ -277,21 +383,69 @@ impl Gpu {
                 name,
             )
         };
-        let storage = vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST;
-        let gbuf = img(ctx, GBUF_FORMAT, (w, h), 1, vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED, "ssao normal and depth")?;
+        let storage = vk::ImageUsageFlags::STORAGE
+            | vk::ImageUsageFlags::SAMPLED
+            | vk::ImageUsageFlags::TRANSFER_SRC
+            | vk::ImageUsageFlags::TRANSFER_DST;
+        let gbuf = img(
+            ctx,
+            GBUF_FORMAT,
+            (w, h),
+            1,
+            vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED,
+            "ssao normal and depth",
+        )?;
         let z = img(ctx, Z_FORMAT, (w, h), Z_LEVELS, storage, "ssao depth chain")?;
-        let z_hist = [img(ctx, Z_FORMAT, (w, h), 1, storage, "ssao depth history a")?, img(ctx, Z_FORMAT, (w, h), 1, storage, "ssao depth history b")?];
-        let ao = [img(ctx, AO_FORMAT, small, 1, storage, "ssao a")?, img(ctx, AO_FORMAT, small, 1, storage, "ssao b")?];
-        let half_out = if t.half { Some(img(ctx, AO_FORMAT, small, 1, storage, "ssao temporal (half)")?) } else { None };
+        let z_hist = [
+            img(ctx, Z_FORMAT, (w, h), 1, storage, "ssao depth history a")?,
+            img(ctx, Z_FORMAT, (w, h), 1, storage, "ssao depth history b")?,
+        ];
+        let ao = [
+            img(ctx, AO_FORMAT, small, 1, storage, "ssao a")?,
+            img(ctx, AO_FORMAT, small, 1, storage, "ssao b")?,
+        ];
+        let half_out = if t.half {
+            Some(img(
+                ctx,
+                AO_FORMAT,
+                small,
+                1,
+                storage,
+                "ssao temporal (half)",
+            )?)
+        } else {
+            None
+        };
         let fin = img(ctx, AO_FORMAT, (w, h), 1, storage, "ssao result")?;
-        let hist = [img(ctx, AO_FORMAT, small, 1, storage, "ssao history a")?, img(ctx, AO_FORMAT, small, 1, storage, "ssao history b")?];
-        let params = ctx.buffer(std::mem::size_of::<Params>() as u64, vk::BufferUsageFlags::UNIFORM_BUFFER, MemoryLocation::CpuToGpu, "ssao params")?;
+        let hist = [
+            img(ctx, AO_FORMAT, small, 1, storage, "ssao history a")?,
+            img(ctx, AO_FORMAT, small, 1, storage, "ssao history b")?,
+        ];
+        let params = ctx.buffer(
+            std::mem::size_of::<Params>() as u64,
+            vk::BufferUsageFlags::UNIFORM_BUFFER,
+            MemoryLocation::CpuToGpu,
+            "ssao params",
+        )?;
         let d = ctx.device.clone();
         let z_mips: [vk::ImageView; Z_LEVELS as usize] = {
             let mut v = [vk::ImageView::null(); Z_LEVELS as usize];
             for (level, slot) in v.iter_mut().enumerate() {
-                let range = vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).base_mip_level(level as u32).level_count(1).layer_count(1);
-                *slot = unsafe { d.create_image_view(&vk::ImageViewCreateInfo::default().image(z.image).view_type(vk::ImageViewType::TYPE_2D).format(Z_FORMAT).subresource_range(range), None)? };
+                let range = vk::ImageSubresourceRange::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .base_mip_level(level as u32)
+                    .level_count(1)
+                    .layer_count(1);
+                *slot = unsafe {
+                    d.create_image_view(
+                        &vk::ImageViewCreateInfo::default()
+                            .image(z.image)
+                            .view_type(vk::ImageViewType::TYPE_2D)
+                            .format(Z_FORMAT)
+                            .subresource_range(range),
+                        None,
+                    )?
+                };
             }
             v
         };
@@ -315,16 +469,48 @@ impl Gpu {
                 1..=5 => vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
                 _ => vk::DescriptorType::STORAGE_IMAGE,
             };
-            let bindings: Vec<vk::DescriptorSetLayoutBinding<'_>> = (0..13).map(|b| vk::DescriptorSetLayoutBinding::default().binding(b).descriptor_type(ty(b)).descriptor_count(1).stage_flags(stage)).collect();
-            let set_layout = d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?;
-            let layout = d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&[set_layout]), None)?;
+            let bindings: Vec<vk::DescriptorSetLayoutBinding<'_>> = (0..13)
+                .map(|b| {
+                    vk::DescriptorSetLayoutBinding::default()
+                        .binding(b)
+                        .descriptor_type(ty(b))
+                        .descriptor_count(1)
+                        .stage_flags(stage)
+                })
+                .collect();
+            let set_layout = d.create_descriptor_set_layout(
+                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
+                None,
+            )?;
+            let layout = d.create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default().set_layouts(&[set_layout]),
+                None,
+            )?;
             let sizes = [
-                vk::DescriptorPoolSize { ty: vk::DescriptorType::UNIFORM_BUFFER, descriptor_count: 10 },
-                vk::DescriptorPoolSize { ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER, descriptor_count: 10 * 5 },
-                vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_IMAGE, descriptor_count: 10 * 7 },
+                vk::DescriptorPoolSize {
+                    ty: vk::DescriptorType::UNIFORM_BUFFER,
+                    descriptor_count: 10,
+                },
+                vk::DescriptorPoolSize {
+                    ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+                    descriptor_count: 10 * 5,
+                },
+                vk::DescriptorPoolSize {
+                    ty: vk::DescriptorType::STORAGE_IMAGE,
+                    descriptor_count: 10 * 7,
+                },
             ];
-            let pool = d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(10).pool_sizes(&sizes), None)?;
-            let got = d.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(pool).set_layouts(&[set_layout; 10]))?;
+            let pool = d.create_descriptor_pool(
+                &vk::DescriptorPoolCreateInfo::default()
+                    .max_sets(10)
+                    .pool_sizes(&sizes),
+                None,
+            )?;
+            let got = d.allocate_descriptor_sets(
+                &vk::DescriptorSetAllocateInfo::default()
+                    .descriptor_pool(pool)
+                    .set_layouts(&[set_layout; 10]),
+            )?;
             let mut sets = [[vk::DescriptorSet::null(); 5]; 2];
             for (i, s) in got.into_iter().enumerate() {
                 sets[i / 5][i % 5] = s;
@@ -334,14 +520,21 @@ impl Gpu {
             let general = vk::ImageLayout::GENERAL;
             let temporal_out = half_out.as_ref().unwrap_or(&fin);
             let plan = [
-                (ao[0].view, ao[0].view),         // z chain
-                (ao[0].view, ao[0].view),         // gtao: writes a
-                (ao[0].view, ao[1].view),         // blur horizontal: a to b
-                (ao[1].view, temporal_out.view),  // blur vertical and temporal: b to the temporal result
-                (temporal_out.view, fin.view),    // upscale
+                (ao[0].view, ao[0].view),        // z chain
+                (ao[0].view, ao[0].view),        // gtao: writes a
+                (ao[0].view, ao[1].view),        // blur horizontal: a to b
+                (ao[1].view, temporal_out.view), // blur vertical and temporal: b to the temporal result
+                (temporal_out.view, fin.view),   // upscale
             ];
-            let samp = |view: vk::ImageView, layout: vk::ImageLayout| vk::DescriptorImageInfo::default().sampler(sampler).image_view(view).image_layout(layout);
-            let ubo = [vk::DescriptorBufferInfo::default().buffer(params.buf).range(std::mem::size_of::<Params>() as u64)];
+            let samp = |view: vk::ImageView, layout: vk::ImageLayout| {
+                vk::DescriptorImageInfo::default()
+                    .sampler(sampler)
+                    .image_view(view)
+                    .image_layout(layout)
+            };
+            let ubo = [vk::DescriptorBufferInfo::default()
+                .buffer(params.buf)
+                .range(std::mem::size_of::<Params>() as u64)];
             for (parity, per_pass) in sets.iter().enumerate() {
                 for (set, (src, dst)) in per_pass.iter().zip(plan) {
                     let sampled = [
@@ -351,16 +544,37 @@ impl Gpu {
                         samp(hist[parity].view, general),
                         samp(z_hist[parity].view, general),
                     ];
-                    let store = |view: vk::ImageView| [vk::DescriptorImageInfo::default().image_view(view).image_layout(general)];
-                    let stores = [store(z_mips[0]), store(z_mips[1]), store(z_mips[2]), store(z_mips[3]), store(z_hist[1 - parity].view), store(dst), store(hist[1 - parity].view)];
+                    let store = |view: vk::ImageView| {
+                        [vk::DescriptorImageInfo::default()
+                            .image_view(view)
+                            .image_layout(general)]
+                    };
+                    let stores = [
+                        store(z_mips[0]),
+                        store(z_mips[1]),
+                        store(z_mips[2]),
+                        store(z_mips[3]),
+                        store(z_hist[1 - parity].view),
+                        store(dst),
+                        store(hist[1 - parity].view),
+                    ];
                     let cis = vk::DescriptorType::COMBINED_IMAGE_SAMPLER;
-                    let write = |binding: u32, ty: vk::DescriptorType| vk::WriteDescriptorSet::default().dst_set(*set).dst_binding(binding).descriptor_type(ty);
-                    let mut writes = vec![write(0, vk::DescriptorType::UNIFORM_BUFFER).buffer_info(&ubo)];
+                    let write = |binding: u32, ty: vk::DescriptorType| {
+                        vk::WriteDescriptorSet::default()
+                            .dst_set(*set)
+                            .dst_binding(binding)
+                            .descriptor_type(ty)
+                    };
+                    let mut writes =
+                        vec![write(0, vk::DescriptorType::UNIFORM_BUFFER).buffer_info(&ubo)];
                     for (i, info) in sampled.iter().enumerate() {
-                        writes.push(write(1 + i as u32, cis).image_info(std::slice::from_ref(info)));
+                        writes
+                            .push(write(1 + i as u32, cis).image_info(std::slice::from_ref(info)));
                     }
                     for (i, info) in stores.iter().enumerate() {
-                        writes.push(write(6 + i as u32, vk::DescriptorType::STORAGE_IMAGE).image_info(info));
+                        writes.push(
+                            write(6 + i as u32, vk::DescriptorType::STORAGE_IMAGE).image_info(info),
+                        );
                     }
                     d.update_descriptor_sets(&writes, &[]);
                 }
@@ -378,19 +592,42 @@ impl Gpu {
             for (i, (p, code)) in pipes.iter_mut().zip(codes).enumerate() {
                 let module = crate::shader(&d, code)?;
                 let vertical = u32::from(i == 3).to_le_bytes();
-                let entries = [vk::SpecializationMapEntry::default().constant_id(0).offset(0).size(4)];
-                let spec = vk::SpecializationInfo::default().map_entries(&entries).data(&vertical);
-                let mut stage_info = vk::PipelineShaderStageCreateInfo::default().stage(stage).module(module).name(c"main");
+                let entries = [vk::SpecializationMapEntry::default()
+                    .constant_id(0)
+                    .offset(0)
+                    .size(4)];
+                let spec = vk::SpecializationInfo::default()
+                    .map_entries(&entries)
+                    .data(&vertical);
+                let mut stage_info = vk::PipelineShaderStageCreateInfo::default()
+                    .stage(stage)
+                    .module(module)
+                    .name(c"main");
                 if i == 2 || i == 3 {
                     stage_info = stage_info.specialization_info(&spec);
                 }
-                let made = d.create_compute_pipelines(vk::PipelineCache::null(), &[vk::ComputePipelineCreateInfo::default().layout(layout).stage(stage_info)], None);
+                let made = d.create_compute_pipelines(
+                    vk::PipelineCache::null(),
+                    &[vk::ComputePipelineCreateInfo::default()
+                        .layout(layout)
+                        .stage(stage_info)],
+                    None,
+                );
                 d.destroy_shader_module(module, None);
                 *p = made.map_err(|(_, e)| e)?[0];
             }
 
             // Every image but the pre-pass target lives in GENERAL; the history starts empty (the first frame ignores it).
-            let all = [z.image, z_hist[0].image, z_hist[1].image, ao[0].image, ao[1].image, fin.image, hist[0].image, hist[1].image];
+            let all = [
+                z.image,
+                z_hist[0].image,
+                z_hist[1].image,
+                ao[0].image,
+                ao[1].image,
+                fin.image,
+                hist[0].image,
+                hist[1].image,
+            ];
             let extra = half_out.as_ref().map(|i| i.image);
             ctx.once(|cb| {
                 for image in all.iter().copied().chain(extra) {
@@ -401,12 +638,40 @@ impl Gpu {
                         .new_layout(general)
                         .src_stage_mask(vk::PipelineStageFlags2::NONE)
                         .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                        .dst_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE)
-                        .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(levels).layer_count(1))];
-                    d.cmd_pipeline_barrier2(cb, &vk::DependencyInfo::default().image_memory_barriers(&b));
+                        .dst_access_mask(
+                            vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
+                        )
+                        .subresource_range(
+                            vk::ImageSubresourceRange::default()
+                                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                .level_count(levels)
+                                .layer_count(1),
+                        )];
+                    d.cmd_pipeline_barrier2(
+                        cb,
+                        &vk::DependencyInfo::default().image_memory_barriers(&b),
+                    );
                 }
             })?;
-            Ok(Gpu { gbuf, z, z_mips, z_hist, ao, half_out, fin, hist, params, sampler, set_layout, layout, pool, sets, pipes, size: (w, h), small })
+            Ok(Gpu {
+                gbuf,
+                z,
+                z_mips,
+                z_hist,
+                ao,
+                half_out,
+                fin,
+                hist,
+                params,
+                sampler,
+                set_layout,
+                layout,
+                pool,
+                sets,
+                pipes,
+                size: (w, h),
+                small,
+            })
         }
     }
 
@@ -424,7 +689,13 @@ impl Gpu {
                 d.destroy_image_view(v, None);
             }
         }
-        for i in [self.gbuf, self.z, self.fin].into_iter().chain(self.z_hist).chain(self.hist).chain(self.ao).chain(self.half_out) {
+        for i in [self.gbuf, self.z, self.fin]
+            .into_iter()
+            .chain(self.z_hist)
+            .chain(self.hist)
+            .chain(self.ao)
+            .chain(self.half_out)
+        {
             ctx.free_image(i);
         }
         ctx.free_buffer(self.params);

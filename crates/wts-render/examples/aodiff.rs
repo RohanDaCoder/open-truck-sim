@@ -2,7 +2,10 @@
 //! absolute difference per channel. Usage: `aodiff A B`.
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    let (x, y) = (std::fs::read(&a[0]).expect("read A"), std::fs::read(&a[1]).expect("read B"));
+    let (x, y) = (
+        std::fs::read(&a[0]).expect("read A"),
+        std::fs::read(&a[1]).expect("read B"),
+    );
     assert_eq!(x.len(), y.len(), "sizes differ");
     let mut max = [0u8; 4];
     let mut sum = [0u64; 4];
@@ -34,5 +37,8 @@ fn main() {
         }
     }
     let n = ((x.len() - 8) / 4) as f64;
-    println!("pixels {n}, differing {differ}, max abs diff (rgba, of 255) {max:?}, mean {:?}", sum.map(|s| s as f64 / n));
+    println!(
+        "pixels {n}, differing {differ}, max abs diff (rgba, of 255) {max:?}, mean {:?}",
+        sum.map(|s| s as f64 / n)
+    );
 }

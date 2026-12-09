@@ -196,7 +196,9 @@ impl GpsGraph {
     /// 7.8 step 3 "nearest graph node": the map node nearest `p` among the items meeting a box of half-size `half`,
     /// not closed to `vehicle`; a strictly smaller squared 3D distance replaces the best (the first of equals wins).
     pub fn nearest_map_node(&self, p: [f64; 3], half: f64, vehicle: u8) -> Option<u32> {
-        self.snap.query_by(self, p, half, vehicle, true).map(|(n, _)| n)
+        self.snap
+            .query_by(self, p, half, vehicle, true)
+            .map(|(n, _)| n)
     }
 
     /// Index of the kept item with this uid.
@@ -215,7 +217,10 @@ impl GpsGraph {
         if it.kind != ikind::ROAD {
             return None;
         }
-        let (a, b) = (self.nodes.get(it.node0 as usize)?, self.nodes.get(it.node1 as usize)?);
+        let (a, b) = (
+            self.nodes.get(it.node0 as usize)?,
+            self.nodes.get(it.node1 as usize)?,
+        );
         let (da, db) = (self.node_dir(it.node0), self.node_dir(it.node1));
         let (_, h) = length::refine(a.pos, da, b.pos, db);
         Some(length::controls(a.pos, da, b.pos, db, h))
@@ -223,7 +228,10 @@ impl GpsGraph {
 
     /// Direction a map node faces: its rotation applied to -Z.
     pub fn node_dir(&self, node: u32) -> [f64; 3] {
-        crate::build::qrot(crate::build::q64(self.nodes[node as usize].rot), crate::build::FORWARD)
+        crate::build::qrot(
+            crate::build::q64(self.nodes[node as usize].rot),
+            crate::build::FORWARD,
+        )
     }
 
     pub fn item_uid(&self, item: u32) -> u64 {
@@ -231,7 +239,12 @@ impl GpsGraph {
     }
 
     /// A* from `starts` to any of `targets` (states), spec 5.
-    pub fn search(&self, starts: &[u32], targets: &[u32], scratch: &mut SearchScratch) -> Option<GPath> {
+    pub fn search(
+        &self,
+        starts: &[u32],
+        targets: &[u32],
+        scratch: &mut SearchScratch,
+    ) -> Option<GPath> {
         search::astar(self, starts, targets, scratch)
     }
 
@@ -254,6 +267,10 @@ impl GpsGraph {
             + self.items.capacity() * size_of::<GItem>()
             + self.node_by_uid.capacity() * (size_of::<(u64, u16)>() + 4 + 8)
             + self.snap.bytes()
-            + self.exits.values().map(|v| v.len() * 24 + 48).sum::<usize>()
+            + self
+                .exits
+                .values()
+                .map(|v| v.len() * 24 + 48)
+                .sum::<usize>()
     }
 }

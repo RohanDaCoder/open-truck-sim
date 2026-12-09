@@ -68,19 +68,29 @@ pub fn road_cost_length(s: f32, chord: f32) -> f32 {
 /// The "closed to" mask of a node side (route-advisor 12.1): bits 5-7 leaving along the forward item,
 /// 28-30 along the backward item.
 pub fn closed_mask(node_flags: u32, dir: u32) -> u8 {
-    (if dir == FWD { node_flags >> 5 } else { node_flags >> 28 } & 7) as u8
+    (if dir == FWD {
+        node_flags >> 5
+    } else {
+        node_flags >> 28
+    } & 7) as u8
 }
 
 /// The country byte of a node side: byte 1 forward, byte 2 backward.
 pub fn country(node_flags: u32, dir: u32) -> u8 {
-    (if dir == FWD { node_flags >> 8 } else { node_flags >> 16 }) as u8
+    (if dir == FWD {
+        node_flags >> 8
+    } else {
+        node_flags >> 16
+    }) as u8
 }
 
 /// The four event flags of a prefab connection: OR over the curves of its chain (route-advisor 12.3).
 pub fn chain_events(curves: &[load::Curve], chain: &[u16], prefab_flags: u32) -> u32 {
     let mut f = 0;
     for &c in chain {
-        let Some(c) = curves.get(usize::from(c)) else { continue };
+        let Some(c) = curves.get(usize::from(c)) else {
+            continue;
+        };
         if prefab_flags & PREFAB_LIGHTS != 0 && c.semaphore != -1 {
             f |= flag::SEMAPHORE;
         }
@@ -103,7 +113,10 @@ pub fn chain_events(curves: &[load::Curve], chain: &[u16], prefab_flags: u32) ->
 pub fn placement(origin: ([f32; 3], [f32; 3]), node_pos: P3, node_rot: [f32; 4]) -> ([f64; 4], P3) {
     let dir = origin.1.map(f64::from);
     let yaw = (-dir[0]).atan2(-dir[2]);
-    let rot = qmul(q64(node_rot), [(-yaw * 0.5).cos(), 0.0, (-yaw * 0.5).sin(), 0.0]);
+    let rot = qmul(
+        q64(node_rot),
+        [(-yaw * 0.5).cos(), 0.0, (-yaw * 0.5).sin(), 0.0],
+    );
     let at = sub(node_pos, qrot(rot, origin.0.map(f64::from)));
     (rot, at)
 }
@@ -140,7 +153,10 @@ impl Builder<'_> {
     }
 
     fn chord(&self, a: u32, b: u32) -> f32 {
-        place::chord(place::to_fixed(self.node(a).pos), place::to_fixed(self.node(b).pos))
+        place::chord(
+            place::to_fixed(self.node(a).pos),
+            place::to_fixed(self.node(b).pos),
+        )
     }
 
     fn push(&mut self, e: GEdge) {
@@ -148,15 +164,24 @@ impl Builder<'_> {
     }
 
     fn road(&mut self, item: u32, r: &crate::build::RawRoad) {
-        let (Some(&ra), Some(&rb)) = (self.raw_node.get(&r.n0), self.raw_node.get(&r.n1)) else { return };
+        let (Some(&ra), Some(&rb)) = (self.raw_node.get(&r.n0), self.raw_node.get(&r.n1)) else {
+            return;
+        };
         let (a, b) = (self.gnode[ra as usize], self.gnode[rb as usize]);
-        let Some(look) = self.defs.looks.get(&r.look) else { return };
+        let Some(look) = self.defs.looks.get(&r.look) else {
+            return;
+        };
         let na = &self.raw.nodes[ra as usize];
         // 14.2: the stored length is the item's `length` field, unchanged.
         let s = r.length;
         let chord = self.chord(a, b);
         let l = road_cost_length(s, chord);
-        let item_vars = ItemVariants { rvar: r.rvar, lvar: r.lvar, rtv: r.rtv, ltv: r.ltv };
+        let item_vars = ItemVariants {
+            rvar: r.rvar,
+            lvar: r.lvar,
+            rtv: r.rtv,
+            ltv: r.ltv,
+        };
         // Section 4: the country is byte 1 of the first node's flags, for both directions.
         let ctry = (na.flags >> 8) as u8;
         let tc = self.p.tc(na.flags);
@@ -191,9 +216,19 @@ impl Builder<'_> {
             let v0 = match &class {
                 Some(c) => {
                     flags |= flag::KNOWN_CLASS;
-                    cost::base_speed(true, self.defs.limits.limit(ctry, c, city), None, self.p.v_fast)
+                    cost::base_speed(
+                        true,
+                        self.defs.limits.limit(ctry, c, city),
+                        None,
+                        self.p.v_fast,
+                    )
                 }
-                None => cost::base_speed(false, None, self.defs.limits.lowest(ctry, city), self.p.v_fast),
+                None => cost::base_speed(
+                    false,
+                    None,
+                    self.defs.limits.lowest(ctry, city),
+                    self.p.v_fast,
+                ),
             };
             let g = cost::ground(&self.p, l, tc, v0, flags);
             let dist = tc * s;
@@ -220,7 +255,9 @@ impl Builder<'_> {
 
     fn prefab(&mut self, item: u32, pi: usize, first_vnode: u32) {
         let p = &self.raw.prefabs[pi];
-        let Some(def) = self.defs.prefabs.get(&p.model) else { return };
+        let Some(def) = self.defs.prefabs.get(&p.model) else {
+            return;
+        };
         let n = def.nodes.len();
         if n == 0 || p.nodes.is_empty() {
             return;
@@ -228,7 +265,10 @@ impl Builder<'_> {
         let origin = usize::from(p.origin) % n;
         let map_node = |desc: usize| -> u32 {
             let slot = (desc + n - origin) % n;
-            p.nodes.get(slot).and_then(|u| self.raw_node.get(u)).map_or(NONE, |&r| self.gnode[r as usize])
+            p.nodes
+                .get(slot)
+                .and_then(|u| self.raw_node.get(u))
+                .map_or(NONE, |&r| self.gnode[r as usize])
         };
         // The graph node of each nav index: a map node for a control node, else a vnode.
         let mut vcount = 0;
@@ -244,13 +284,21 @@ impl Builder<'_> {
                 }
             })
             .collect();
-        let node0 = p.nodes.first().and_then(|u| self.raw_node.get(u)).map(|&r| r as usize);
+        let node0 = p
+            .nodes
+            .first()
+            .and_then(|u| self.raw_node.get(u))
+            .map(|&r| r as usize);
         let Some(node0) = node0 else { return };
         let n0flags = self.raw.nodes[node0].flags;
         let n0g = self.gnode[node0];
         let tc = self.p.tc(n0flags);
         let slow = n0flags & cost::NODE_SLOW != 0;
-        let n0side = if n0g == NONE { FWD } else { self.side(n0g, p.uid, FWD) };
+        let n0side = if n0g == NONE {
+            FWD
+        } else {
+            self.side(n0g, p.uid, FWD)
+        };
         let ctry0 = (n0flags >> 8) as u8;
         let closed0 = closed_mask(n0flags, n0side);
         for (a, nn) in def.nav.iter().enumerate() {
@@ -264,17 +312,34 @@ impl Builder<'_> {
                     continue;
                 }
                 seen.push(c.to);
-                let Some(&gb) = gn.get(usize::from(c.to)) else { continue };
+                let Some(&gb) = gn.get(usize::from(c.to)) else {
+                    continue;
+                };
                 if gb == NONE {
                     continue;
                 }
                 // The shortest of the connections listed for this pair; file order wins ties (12.2).
-                let best = nn.connections.iter().filter(|x| x.to == c.to).fold(c, |m, x| if x.length < m.length { x } else { m });
+                let best = nn
+                    .connections
+                    .iter()
+                    .filter(|x| x.to == c.to)
+                    .fold(c, |m, x| if x.length < m.length { x } else { m });
                 let a_map = def.nav[a].kind == 0;
                 let b_map = def.nav[usize::from(c.to)].kind == 0;
-                let d_from = if a_map { self.side(ga, p.uid, FWD) } else { FWD };
-                let d_to = if b_map { 1 - self.side(gb, p.uid, FWD) } else { FWD };
-                let (ff, tf) = (if a_map { self.node(ga).flags } else { 0 }, if b_map { self.node(gb).flags } else { 0 });
+                let d_from = if a_map {
+                    self.side(ga, p.uid, FWD)
+                } else {
+                    FWD
+                };
+                let d_to = if b_map {
+                    1 - self.side(gb, p.uid, FWD)
+                } else {
+                    FWD
+                };
+                let (ff, tf) = (
+                    if a_map { self.node(ga).flags } else { 0 },
+                    if b_map { self.node(gb).flags } else { 0 },
+                );
                 let mut flags = chain_events(&def.curves, &best.curves, p.hflags);
                 if slow {
                     flags |= flag::SLOW;
@@ -293,9 +358,18 @@ impl Builder<'_> {
                 }
                 let s = best.length;
                 let l = s.max(self.chord(ga, gb));
-                let closed = if a_map { closed_mask(ff, d_from) } else { closed0 };
+                let closed = if a_map {
+                    closed_mask(ff, d_from)
+                } else {
+                    closed0
+                };
                 let ctry = ctry0;
-                let v0 = cost::base_speed(false, None, self.defs.limits.lowest(ctry, flags & flag::CITY != 0), self.p.v_fast);
+                let v0 = cost::base_speed(
+                    false,
+                    None,
+                    self.defs.limits.lowest(ctry, flags & flag::CITY != 0),
+                    self.p.v_fast,
+                );
                 let g = cost::ground(&self.p, l, tc, v0, flags);
                 let dist = tc * s;
                 self.push(GEdge {
@@ -340,7 +414,12 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<GpsGraph> {
     wts_trace::zone!("gps build");
     let map = raw_build::map_name(vfs)?;
     let raw = raw_build::load_raw(vfs, jobs, &map)?;
-    let mut models: Vec<u64> = raw.prefabs.iter().filter(|p| prefab_kept(p.hflags)).map(|p| p.model).collect();
+    let mut models: Vec<u64> = raw
+        .prefabs
+        .iter()
+        .filter(|p| prefab_kept(p.hflags))
+        .map(|p| p.model)
+        .collect();
     models.sort_unstable();
     models.dedup();
     let defs = load::load(vfs, jobs, &map, &models);
@@ -354,8 +433,16 @@ pub(crate) fn build_from(raw: &Raw, defs: &Defs) -> GpsGraph {
     for (i, n) in raw.nodes.iter().enumerate() {
         raw_node.entry(n.uid).or_insert(i as u32);
     }
-    let roads: Vec<usize> = (0..raw.roads.len()).filter(|&i| road_kept(raw.roads[i].hflags) && guard_ok(raw.roads[i].rflags)).collect();
-    let prefabs: Vec<usize> = (0..raw.prefabs.len()).filter(|&i| prefab_kept(raw.prefabs[i].hflags) && guard_ok(raw.prefabs[i].hflags) && defs.prefabs.contains_key(&raw.prefabs[i].model)).collect();
+    let roads: Vec<usize> = (0..raw.roads.len())
+        .filter(|&i| road_kept(raw.roads[i].hflags) && guard_ok(raw.roads[i].rflags))
+        .collect();
+    let prefabs: Vec<usize> = (0..raw.prefabs.len())
+        .filter(|&i| {
+            prefab_kept(raw.prefabs[i].hflags)
+                && guard_ok(raw.prefabs[i].hflags)
+                && defs.prefabs.contains_key(&raw.prefabs[i].model)
+        })
+        .collect();
     // Map nodes used by a kept item, in file order.
     let mut used = vec![false; raw.nodes.len()];
     let mut mark = |u: &u64| {
@@ -370,7 +457,9 @@ pub(crate) fn build_from(raw: &Raw, defs: &Defs) -> GpsGraph {
     for &i in &prefabs {
         raw.prefabs[i].nodes.iter().for_each(&mut mark);
     }
-    let ferries: Vec<usize> = (0..raw.ferries.len()).filter(|&i| raw_node.contains_key(&raw.ferries[i].node)).collect();
+    let ferries: Vec<usize> = (0..raw.ferries.len())
+        .filter(|&i| raw_node.contains_key(&raw.ferries[i].node))
+        .collect();
     for &i in &ferries {
         mark(&raw.ferries[i].node);
     }
@@ -379,7 +468,15 @@ pub(crate) fn build_from(raw: &Raw, defs: &Defs) -> GpsGraph {
     for (i, n) in raw.nodes.iter().enumerate() {
         if used[i] {
             gnode[i] = nodes.len() as u32;
-            nodes.push(GNode { pos: n.pos, uid: n.uid, vnode: u16::MAX, flags: n.flags, fwd: n.fwd, back: n.back, rot: n.rot });
+            nodes.push(GNode {
+                pos: n.pos,
+                uid: n.uid,
+                vnode: u16::MAX,
+                flags: n.flags,
+                fwd: n.fwd,
+                back: n.back,
+                rot: n.rot,
+            });
         }
     }
     let map_nodes = nodes.len();
@@ -389,7 +486,9 @@ pub(crate) fn build_from(raw: &Raw, defs: &Defs) -> GpsGraph {
         let p = &raw.prefabs[pi];
         let def = &defs.prefabs[&p.model];
         let n = def.nodes.len();
-        let Some(&r0) = p.nodes.first().and_then(|u| raw_node.get(u)) else { continue };
+        let Some(&r0) = p.nodes.first().and_then(|u| raw_node.get(u)) else {
+            continue;
+        };
         if n == 0 {
             continue;
         }
@@ -401,24 +500,64 @@ pub(crate) fn build_from(raw: &Raw, defs: &Defs) -> GpsGraph {
             if nn.kind == 0 {
                 continue;
             }
-            let end = def.curves.get(usize::from(nn.index)).map_or([0.0; 3], |c| c.end);
+            let end = def
+                .curves
+                .get(usize::from(nn.index))
+                .map_or([0.0; 3], |c| c.end);
             let f = pl.vnode_fixed(end);
-            let pos = [f[0] as f64 / 256.0, f[1] as f64 / 256.0, f[2] as f64 / 256.0];
-            nodes.push(GNode { pos, uid: p.uid, vnode: vi as u16, flags: 0, fwd: 0, back: 0, rot: [1.0, 0.0, 0.0, 0.0] });
+            let pos = [
+                f[0] as f64 / 256.0,
+                f[1] as f64 / 256.0,
+                f[2] as f64 / 256.0,
+            ];
+            nodes.push(GNode {
+                pos,
+                uid: p.uid,
+                vnode: vi as u16,
+                flags: 0,
+                fwd: 0,
+                back: 0,
+                rot: [1.0, 0.0, 0.0, 0.0],
+            });
         }
     }
     let mut items: Vec<GItem> = Vec::with_capacity(roads.len() + prefabs.len() + ferries.len());
-    let mut b = Builder { raw, defs, p: defs.params, raw_node, gnode, nodes, edges: Vec::new(), side_misses: 0 };
+    let mut b = Builder {
+        raw,
+        defs,
+        p: defs.params,
+        raw_node,
+        gnode,
+        nodes,
+        edges: Vec::new(),
+        side_misses: 0,
+    };
     for &ri in &roads {
         let item = items.len() as u32;
         let r = &raw.roads[ri];
-        items.push(GItem { uid: r.uid, kind: ikind::ROAD, raw: ri as u32, node0: b.raw_node.get(&r.n0).map_or(NONE, |&x| b.gnode[x as usize]), node1: b.raw_node.get(&r.n1).map_or(NONE, |&x| b.gnode[x as usize]) });
+        items.push(GItem {
+            uid: r.uid,
+            kind: ikind::ROAD,
+            raw: ri as u32,
+            node0: b.raw_node.get(&r.n0).map_or(NONE, |&x| b.gnode[x as usize]),
+            node1: b.raw_node.get(&r.n1).map_or(NONE, |&x| b.gnode[x as usize]),
+        });
         b.road(item, r);
     }
     for &pi in &prefabs {
         let item = items.len() as u32;
         let p = &raw.prefabs[pi];
-        items.push(GItem { uid: p.uid, kind: ikind::PREFAB, raw: pi as u32, node0: p.nodes.first().and_then(|u| b.raw_node.get(u)).map_or(NONE, |&x| b.gnode[x as usize]), node1: NONE });
+        items.push(GItem {
+            uid: p.uid,
+            kind: ikind::PREFAB,
+            raw: pi as u32,
+            node0: p
+                .nodes
+                .first()
+                .and_then(|u| b.raw_node.get(u))
+                .map_or(NONE, |&x| b.gnode[x as usize]),
+            node1: NONE,
+        });
         if first_vnode[pi] != NONE {
             b.prefab(item, pi, first_vnode[pi]);
         }
@@ -427,19 +566,61 @@ pub(crate) fn build_from(raw: &Raw, defs: &Defs) -> GpsGraph {
     for &fi in &ferries {
         let f = &raw.ferries[fi];
         let g = b.gnode[b.raw_node[&f.node] as usize];
-        items.push(GItem { uid: f.uid, kind: ikind::FERRY, raw: fi as u32, node0: g, node1: NONE });
+        items.push(GItem {
+            uid: f.uid,
+            kind: ikind::FERRY,
+            raw: fi as u32,
+            node0: g,
+            node1: NONE,
+        });
     }
-    super::ferry::add(&mut b.edges, &b.nodes, &items[first_ferry_item..], first_ferry_item as u32, raw, defs, &b.p, &b.raw_node, &b.gnode);
+    super::ferry::add(
+        &mut b.edges,
+        &b.nodes,
+        &items[first_ferry_item..],
+        first_ferry_item as u32,
+        raw,
+        defs,
+        &b.p,
+        &b.raw_node,
+        &b.gnode,
+    );
     // U-turn of every map node (2.2 step 1): the last neighbour of each state.
     // A ferry node gets no U-turn: its two self-edges are its reversal (2.6).
-    let ferry_nodes: std::collections::HashSet<u32> = items[first_ferry_item..].iter().map(|it| it.node0).collect();
+    let ferry_nodes: std::collections::HashSet<u32> = items[first_ferry_item..]
+        .iter()
+        .map(|it| it.node0)
+        .collect();
     for g in (0..map_nodes as u32).filter(|g| !ferry_nodes.contains(g)) {
         for d in [FWD, BACK] {
             let t = b.p.turn_back;
-            b.edges.push(GEdge { from: g * 2 + d, to: g * 2 + (1 - d), item: NONE, kind: ekind::UTURN, flags: flag::UTURN, closed: 0, class: CLASS_UNKNOWN, country: 0, tc: 0.0, s: 0.0, l: 0.0, cost: t, t: 0.0, dist: 0.0, time: 0.0, ferry: false });
+            b.edges.push(GEdge {
+                from: g * 2 + d,
+                to: g * 2 + (1 - d),
+                item: NONE,
+                kind: ekind::UTURN,
+                flags: flag::UTURN,
+                closed: 0,
+                class: CLASS_UNKNOWN,
+                country: 0,
+                tc: 0.0,
+                s: 0.0,
+                l: 0.0,
+                cost: t,
+                t: 0.0,
+                dist: 0.0,
+                time: 0.0,
+                ferry: false,
+            });
         }
     }
-    let Builder { nodes, mut edges, side_misses, p, .. } = b;
+    let Builder {
+        nodes,
+        mut edges,
+        side_misses,
+        p,
+        ..
+    } = b;
     // Stored order: per state, in generation order (stable sort).
     edges.sort_by_key(|e| e.from);
     let states = nodes.len() * 2;
@@ -450,8 +631,23 @@ pub(crate) fn build_from(raw: &Raw, defs: &Defs) -> GpsGraph {
     for i in 0..states {
         first[i + 1] += first[i];
     }
-    let node_by_uid = nodes.iter().enumerate().map(|(i, n)| ((n.uid, n.vnode), i as u32)).collect();
-    let mut g = GpsGraph { nodes, edges, first, items, node_by_uid, params: p, map_nodes, side_misses, snap: Default::default(), exits: HashMap::new() };
+    let node_by_uid = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| ((n.uid, n.vnode), i as u32))
+        .collect();
+    let mut g = GpsGraph {
+        nodes,
+        edges,
+        first,
+        items,
+        node_by_uid,
+        params: p,
+        map_nodes,
+        side_misses,
+        snap: Default::default(),
+        exits: HashMap::new(),
+    };
     g.exits = raw_exits(raw, defs, &g);
     g.snap = super::snap::Index::build(&g);
     g
@@ -459,17 +655,36 @@ pub(crate) fn build_from(raw: &Raw, defs: &Defs) -> GpsGraph {
 
 /// Prefab exit points (map points with nav flag 0x400) in world space, per prefab uid.
 fn raw_exits(raw: &Raw, defs: &Defs, g: &GpsGraph) -> HashMap<u64, Vec<[f64; 3]>> {
-    let raw_node: HashMap<u64, usize> = raw.nodes.iter().enumerate().map(|(i, n)| (n.uid, i)).collect();
+    let raw_node: HashMap<u64, usize> = raw
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.uid, i))
+        .collect();
     let mut out = HashMap::new();
     for it in g.items.iter().filter(|it| it.kind == ikind::PREFAB) {
         let p = &raw.prefabs[it.raw as usize];
-        let Some(def) = defs.prefabs.get(&p.model) else { continue };
-        let Some(&r0) = p.nodes.first().and_then(|u| raw_node.get(u)) else { continue };
+        let Some(def) = defs.prefabs.get(&p.model) else {
+            continue;
+        };
+        let Some(&r0) = p.nodes.first().and_then(|u| raw_node.get(u)) else {
+            continue;
+        };
         if def.exits.is_empty() || def.nodes.is_empty() {
             continue;
         }
-        let (rot, at) = placement(def.nodes[usize::from(p.origin) % def.nodes.len()], raw.nodes[r0].pos, raw.nodes[r0].rot);
-        out.insert(p.uid, def.exits.iter().map(|e| add(at, qrot(rot, e.map(f64::from)))).collect());
+        let (rot, at) = placement(
+            def.nodes[usize::from(p.origin) % def.nodes.len()],
+            raw.nodes[r0].pos,
+            raw.nodes[r0].rot,
+        );
+        out.insert(
+            p.uid,
+            def.exits
+                .iter()
+                .map(|e| add(at, qrot(rot, e.map(f64::from))))
+                .collect(),
+        );
     }
     out
 }
@@ -490,8 +705,14 @@ mod tests {
 
     #[test]
     fn s2_2_positions_fixed_point_half_away_from_zero() {
-        assert_eq!(fixed([1.0 / 512.0, -1.0 / 512.0, 0.001]), [1.0 / 256.0, -1.0 / 256.0, 0.0]);
-        assert_eq!(fixed([10.5 / 256.0, -10.5 / 256.0, 3.0]), [11.0 / 256.0, -11.0 / 256.0, 3.0]);
+        assert_eq!(
+            fixed([1.0 / 512.0, -1.0 / 512.0, 0.001]),
+            [1.0 / 256.0, -1.0 / 256.0, 0.0]
+        );
+        assert_eq!(
+            fixed([10.5 / 256.0, -10.5 / 256.0, 3.0]),
+            [11.0 / 256.0, -11.0 / 256.0, 3.0]
+        );
     }
 
     #[test]
@@ -503,14 +724,37 @@ mod tests {
 
     #[test]
     fn s12_3_chain_events_or_over_curves() {
-        let c = |flags, semaphore, stop| load::Curve { end: [0.0; 3], flags, semaphore, stop };
-        let curves = vec![c(CURVE_RIGHT_BLINKER, -1, false), c(0, 2, false), c(CURVE_LEFT_BLINKER, -1, true)];
+        let c = |flags, semaphore, stop| load::Curve {
+            end: [0.0; 3],
+            flags,
+            semaphore,
+            stop,
+        };
+        let curves = vec![
+            c(CURVE_RIGHT_BLINKER, -1, false),
+            c(0, 2, false),
+            c(CURVE_LEFT_BLINKER, -1, true),
+        ];
         assert_eq!(chain_events(&curves, &[0], 0), flag::OWN_TURN);
-        assert_eq!(chain_events(&curves, &[1], 0), 0, "semaphore needs prefab bit 19");
+        assert_eq!(
+            chain_events(&curves, &[1], 0),
+            0,
+            "semaphore needs prefab bit 19"
+        );
         assert_eq!(chain_events(&curves, &[1], PREFAB_LIGHTS), flag::SEMAPHORE);
-        assert_eq!(chain_events(&curves, &[0, 1, 2], PREFAB_LIGHTS), flag::OWN_TURN | flag::SEMAPHORE | flag::OPP_TURN | flag::STOP);
-        assert_eq!(chain_events(&curves, &[0], PREFAB_SWAP_SIDES), flag::OPP_TURN, "bit 22 swaps the sides");
-        assert_eq!(chain_events(&curves, &[2], PREFAB_SWAP_SIDES), flag::OWN_TURN | flag::STOP);
+        assert_eq!(
+            chain_events(&curves, &[0, 1, 2], PREFAB_LIGHTS),
+            flag::OWN_TURN | flag::SEMAPHORE | flag::OPP_TURN | flag::STOP
+        );
+        assert_eq!(
+            chain_events(&curves, &[0], PREFAB_SWAP_SIDES),
+            flag::OPP_TURN,
+            "bit 22 swaps the sides"
+        );
+        assert_eq!(
+            chain_events(&curves, &[2], PREFAB_SWAP_SIDES),
+            flag::OWN_TURN | flag::STOP
+        );
     }
 
     #[test]
@@ -525,15 +769,48 @@ mod tests {
     use crate::build::{RawFerry, RawNode, RawPrefab, RawRoad};
 
     fn rnode(uid: u64, x: f64, flags: u32, fwd: u64) -> RawNode {
-        RawNode { uid, pos: [x, 0.0, 0.0], rot: [1.0, 0.0, 0.0, 0.0], back: 0, fwd, flags }
+        RawNode {
+            uid,
+            pos: [x, 0.0, 0.0],
+            rot: [1.0, 0.0, 0.0, 0.0],
+            back: 0,
+            fwd,
+            flags,
+        }
     }
     fn rroad(uid: u64, n0: u64, n1: u64, rflags: u32, length: f32) -> RawRoad {
-        RawRoad { uid, hflags: 0, rflags, look: 1, n0, n1, rvar: 0, lvar: 0, rtv: 0, ltv: 0, length }
+        RawRoad {
+            uid,
+            hflags: 0,
+            rflags,
+            look: 1,
+            n0,
+            n1,
+            rvar: 0,
+            lvar: 0,
+            rtv: 0,
+            ltv: 0,
+            length,
+        }
     }
     fn test_defs() -> Defs {
         let mut looks = HashMap::new();
-        looks.insert(1, load::LookLanes { right: vec!["lane.r".into(), "lane.r2".into()], left: vec!["lane.l".into(), "lane.l2".into()], ..Default::default() });
-        Defs { prefabs: HashMap::new(), looks, classes: HashMap::new(), limits: Default::default(), ferries: Vec::new(), params: Params::default() }
+        looks.insert(
+            1,
+            load::LookLanes {
+                right: vec!["lane.r".into(), "lane.r2".into()],
+                left: vec!["lane.l".into(), "lane.l2".into()],
+                ..Default::default()
+            },
+        );
+        Defs {
+            prefabs: HashMap::new(),
+            looks,
+            classes: HashMap::new(),
+            limits: Default::default(),
+            ferries: Vec::new(),
+            params: Params::default(),
+        }
     }
 
     #[test]
@@ -551,7 +828,10 @@ mod tests {
         raw.nodes = vec![rnode(1, 0.0, 0, 7), rnode(2, 100.0, 0, 0)];
         raw.roads = vec![rroad(7, 1, 2, 0xd23b80, 100.0)];
         let g = build_from(&raw, &test_defs());
-        assert!(g.edges.iter().all(|e| e.kind != ekind::ROAD), "guard 59 road kept");
+        assert!(
+            g.edges.iter().all(|e| e.kind != ekind::ROAD),
+            "guard 59 road kept"
+        );
         raw.roads = vec![rroad(7, 1, 2, 0x3880, 100.0)];
         let g = build_from(&raw, &test_defs());
         assert_eq!(g.edges.iter().filter(|e| e.kind == ekind::ROAD).count(), 2);
@@ -561,7 +841,11 @@ mod tests {
     fn s14_4_repeated_node_id_reads_the_first_copy() {
         // .base copy flags 0x121205 (no slow), .aux copy 0x3121204 (slow + city); the first one is used.
         let mut raw = Raw::default();
-        raw.nodes = vec![rnode(1, 0.0, 0x121205, 7), rnode(2, 100.0, 0, 0), rnode(1, 0.0, 0x3121204, 7)];
+        raw.nodes = vec![
+            rnode(1, 0.0, 0x121205, 7),
+            rnode(2, 100.0, 0, 0),
+            rnode(1, 0.0, 0x3121204, 7),
+        ];
         raw.roads = vec![rroad(7, 1, 2, 0, 100.0)];
         let g = build_from(&raw, &test_defs());
         assert_eq!(g.nodes.len(), 2);
@@ -574,7 +858,10 @@ mod tests {
     fn s4_country_is_byte_one_of_the_first_node_for_both_directions() {
         // Log line 2087060: node 0 country 0 while the other end says 25 -> both directions use node 0.
         let mut raw = Raw::default();
-        raw.nodes = vec![rnode(1, 0.0, 7 << 8 | 9 << 16, 7), rnode(2, 100.0, 25 << 8 | 25 << 16, 7)];
+        raw.nodes = vec![
+            rnode(1, 0.0, 7 << 8 | 9 << 16, 7),
+            rnode(2, 100.0, 25 << 8 | 25 << 16, 7),
+        ];
         raw.roads = vec![rroad(7, 1, 2, 0, 100.0)];
         let g = build_from(&raw, &test_defs());
         let roads: Vec<_> = g.edges.iter().filter(|e| e.kind == ekind::ROAD).collect();
@@ -609,23 +896,58 @@ mod tests {
         let l = 81.503_654f32;
         assert!((0.36 * 30.6 * 3.0 * l / 3.0 - 897.844).abs() < 0.01);
         let mut raw = Raw::default();
-        raw.nodes = vec![rnode(1, 0.0, cost::NODE_SLOW, 7), rnode(2, 50.0, 0, 0), rnode(3, 0.0, 0, 0)];
+        raw.nodes = vec![
+            rnode(1, 0.0, cost::NODE_SLOW, 7),
+            rnode(2, 50.0, 0, 0),
+            rnode(3, 0.0, 0, 0),
+        ];
         raw.nodes[2].pos = [0.0, 0.0, 80.0];
         raw.roads = vec![rroad(7, 1, 2, 0, 50.0)];
-        raw.prefabs = vec![RawPrefab { uid: 9, hflags: 0, model: 0, nodes: vec![1], origin: 0, profile: 0 }];
-        raw.ferries = vec![RawFerry { uid: 5, hflags: 0, port: 0, prefab: 9, node: 3 }];
+        raw.prefabs = vec![RawPrefab {
+            uid: 9,
+            hflags: 0,
+            model: 0,
+            nodes: vec![1],
+            origin: 0,
+            profile: 0,
+        }];
+        raw.ferries = vec![RawFerry {
+            uid: 5,
+            hflags: 0,
+            port: 0,
+            prefab: 9,
+            node: 3,
+        }];
         let g = build_from(&raw, &test_defs());
         let f = g.find_node(3, u16::MAX).unwrap();
         let from_ferry: Vec<_> = g.edges.iter().filter(|e| e.from / 2 == f).collect();
         assert!(from_ferry.iter().all(|e| e.kind != ekind::UTURN));
-        assert_eq!(from_ferry.iter().filter(|e| e.kind == ekind::FERRY && e.to / 2 == f && e.l == 0.0 && e.cost == 0.0).count(), 2);
-        let lf = g.edges.iter().find(|e| e.kind == ekind::LAND_FERRY).unwrap();
-        assert_eq!(lf.tc, 3.0, "tc of the port prefab's first node (slow), not 20");
+        assert_eq!(
+            from_ferry
+                .iter()
+                .filter(|e| e.kind == ekind::FERRY && e.to / 2 == f && e.l == 0.0 && e.cost == 0.0)
+                .count(),
+            2
+        );
+        let lf = g
+            .edges
+            .iter()
+            .find(|e| e.kind == ekind::LAND_FERRY)
+            .unwrap();
+        assert_eq!(
+            lf.tc, 3.0,
+            "tc of the port prefab's first node (slow), not 20"
+        );
         assert!((lf.cost - 0.36 * 30.6 * 3.0 * lf.l / 3.0).abs() < 1e-3);
     }
 
     fn variant(token: u64, names: &[u64], right: &[&str], left: &[&str]) -> load::Variant {
-        load::Variant { token, names: names.to_vec(), right: right.iter().map(|s| s.to_string()).collect(), left: left.iter().map(|s| s.to_string()).collect() }
+        load::Variant {
+            token,
+            names: names.to_vec(),
+            right: right.iter().map(|s| s.to_string()).collect(),
+            left: left.iter().map(|s| s.to_string()).collect(),
+        }
     }
     fn tmpl_look() -> load::LookLanes {
         load::LookLanes {
@@ -633,7 +955,12 @@ mod tests {
             left: vec!["own.l".into()],
             template_right: true,
             template_left: false,
-            variants: vec![variant(0, &[10], &["first.r"], &[]), variant(0, &[10, 11], &["last.r"], &["last.l"]), variant(0, &[12], &[], &["x.l"]), variant(5, &[], &["tok5.r"], &[])],
+            variants: vec![
+                variant(0, &[10], &["first.r"], &[]),
+                variant(0, &[10, 11], &["last.r"], &["last.l"]),
+                variant(0, &[12], &[], &["x.l"]),
+                variant(5, &[], &["tok5.r"], &[]),
+            ],
         }
     }
 
@@ -641,31 +968,84 @@ mod tests {
     fn s14_6_variants_searched_last_to_first_by_token_and_name() {
         let look = tmpl_look();
         // Token 0, name 10: the later of the two matching variants wins.
-        let it = ItemVariants { rvar: 0, lvar: 0, rtv: 10, ltv: 0 };
+        let it = ItemVariants {
+            rvar: 0,
+            lvar: 0,
+            rtv: 10,
+            ltv: 0,
+        };
         assert_eq!(side_lanes(&look, it, true), &vec!["last.r".to_string()]);
         // An empty name list matches any name; token 5.
-        assert_eq!(side_lanes(&look, ItemVariants { rvar: 5, rtv: 99, ..Default::default() }, true), &vec!["tok5.r".to_string()]);
+        assert_eq!(
+            side_lanes(
+                &look,
+                ItemVariants {
+                    rvar: 5,
+                    rtv: 99,
+                    ..Default::default()
+                },
+                true
+            ),
+            &vec!["tok5.r".to_string()]
+        );
         // No hit keeps the look's own lanes.
-        assert_eq!(side_lanes(&look, ItemVariants { rvar: 0, rtv: 99, ..Default::default() }, true), &vec!["own.r".to_string()]);
+        assert_eq!(
+            side_lanes(
+                &look,
+                ItemVariants {
+                    rvar: 0,
+                    rtv: 99,
+                    ..Default::default()
+                },
+                true
+            ),
+            &vec!["own.r".to_string()]
+        );
         // The token's top bit is ignored.
-        assert_eq!(side_lanes(&look, ItemVariants { rvar: 5 | 1 << 63, ..Default::default() }, true), &vec!["tok5.r".to_string()]);
+        assert_eq!(
+            side_lanes(
+                &look,
+                ItemVariants {
+                    rvar: 5 | 1 << 63,
+                    ..Default::default()
+                },
+                true
+            ),
+            &vec!["tok5.r".to_string()]
+        );
     }
 
     #[test]
     fn s14_6_left_side_without_template_left_uses_right_token_and_name() {
         let look = tmpl_look();
-        let it = ItemVariants { rvar: 0, lvar: 77, rtv: 11, ltv: 99 };
+        let it = ItemVariants {
+            rvar: 0,
+            lvar: 77,
+            rtv: 11,
+            ltv: 99,
+        };
         assert_eq!(side_lanes(&look, it, false), &vec!["last.l".to_string()]);
         // With a template_left the left token and left name are used (no hit -> own lanes).
-        let with_left = load::LookLanes { template_left: true, ..tmpl_look() };
-        assert_eq!(side_lanes(&with_left, it, false), &vec!["own.l".to_string()]);
+        let with_left = load::LookLanes {
+            template_left: true,
+            ..tmpl_look()
+        };
+        assert_eq!(
+            side_lanes(&with_left, it, false),
+            &vec!["own.l".to_string()]
+        );
     }
 
     #[test]
     fn s14_6_hit_without_lanes_for_the_side_keeps_the_looks_lanes() {
         // Variant named 12 lists left lanes only: the right side keeps the look's own lanes (step 5, 743 dump edges).
         let look = tmpl_look();
-        let it = ItemVariants { rvar: 0, lvar: 0, rtv: 12, ltv: 0 };
+        let it = ItemVariants {
+            rvar: 0,
+            lvar: 0,
+            rtv: 12,
+            ltv: 0,
+        };
         assert_eq!(side_lanes(&look, it, true), &vec!["own.r".to_string()]);
     }
 
@@ -684,11 +1064,28 @@ pub fn describe_item(vfs: &Vfs, jobs: &Jobs, uid: u64) -> Result<String> {
     let map = raw_build::map_name(vfs)?;
     let raw = raw_build::load_raw(vfs, jobs, &map)?;
     let mut out = String::new();
-    let node = |u: u64| raw.nodes.iter().find(|n| n.uid == u).map(|n| format!("{u:#x} pos {:?} flags {:#x} fwd {:#x} back {:#x}", n.pos, n.flags, n.fwd, n.back)).unwrap_or_default();
+    let node = |u: u64| {
+        raw.nodes
+            .iter()
+            .find(|n| n.uid == u)
+            .map(|n| {
+                format!(
+                    "{u:#x} pos {:?} flags {:#x} fwd {:#x} back {:#x}",
+                    n.pos, n.flags, n.fwd, n.back
+                )
+            })
+            .unwrap_or_default()
+    };
     if let Some(r) = raw.roads.iter().find(|r| r.uid == uid) {
         let defs = load::load(vfs, jobs, &map, &[]);
         let look = defs.looks.get(&r.look);
-        out += &format!("road {uid:#x} hflags {:#x} rflags {:#x} look {} lanes {:?}\n", r.hflags, r.rflags, wts_formats::token_text(r.look), look);
+        out += &format!(
+            "road {uid:#x} hflags {:#x} rflags {:#x} look {} lanes {:?}\n",
+            r.hflags,
+            r.rflags,
+            wts_formats::token_text(r.look),
+            look
+        );
         if let Some(l) = look {
             for lane in l.right.iter().chain(&l.left) {
                 out += &format!("  lane {lane} class {:?}\n", defs.classes.get(lane));
@@ -697,7 +1094,12 @@ pub fn describe_item(vfs: &Vfs, jobs: &Jobs, uid: u64) -> Result<String> {
         out += &format!("  n0 {}\n  n1 {}\n", node(r.n0), node(r.n1));
     }
     if let Some(p) = raw.prefabs.iter().find(|p| p.uid == uid) {
-        out += &format!("prefab {uid:#x} hflags {:#x} model {} origin {}\n", p.hflags, wts_formats::token_text(p.model), p.origin);
+        out += &format!(
+            "prefab {uid:#x} hflags {:#x} model {} origin {}\n",
+            p.hflags,
+            wts_formats::token_text(p.model),
+            p.origin
+        );
         for u in &p.nodes {
             out += &format!("  node {}\n", node(*u));
         }
@@ -717,18 +1119,38 @@ pub struct ItemVariants {
 /// The lanes of one side of a road with template variants (spec 14.6): token and name by the side's rule,
 /// variants searched last to first for the token with an empty or matching name list; a hit that lists no
 /// lanes for the side, and no hit, keep the look's own lanes.
-pub fn side_lanes<'a>(look: &'a load::LookLanes, item: ItemVariants, right: bool) -> &'a Vec<String> {
+pub fn side_lanes<'a>(
+    look: &'a load::LookLanes,
+    item: ItemVariants,
+    right: bool,
+) -> &'a Vec<String> {
     let (token, name) = if right {
-        (item.rvar, if look.template_right { Some(item.rtv) } else { None })
+        (
+            item.rvar,
+            if look.template_right {
+                Some(item.rtv)
+            } else {
+                None
+            },
+        )
     } else if look.template_left {
         (item.lvar, Some(item.ltv))
     } else {
-        (item.rvar, if look.template_right { Some(item.rtv) } else { None })
+        (
+            item.rvar,
+            if look.template_right {
+                Some(item.rtv)
+            } else {
+                None
+            },
+        )
     };
     const TOP: u64 = 1 << 63;
     let (token, own) = (token & !TOP, if right { &look.right } else { &look.left });
     for v in look.variants.iter().rev() {
-        if v.token & !TOP == token && (v.names.is_empty() || name.is_some_and(|n| v.names.contains(&n))) {
+        if v.token & !TOP == token
+            && (v.names.is_empty() || name.is_some_and(|n| v.names.contains(&n)))
+        {
             let lanes = if right { &v.right } else { &v.left };
             return if lanes.is_empty() { own } else { lanes };
         }

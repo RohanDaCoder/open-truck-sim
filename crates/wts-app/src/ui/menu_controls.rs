@@ -72,7 +72,10 @@ pub enum Event {
     /// The player backed out: nothing is recorded.
     Cancel,
     /// Finished or skipped: the input mode and the gearbox type (0 simple, 1 sequential, 2 H-shifter, 3 real automatic).
-    Finish { mode: u32, gearbox: u32 },
+    Finish {
+        mode: u32,
+        gearbox: u32,
+    },
 }
 
 pub struct Controls {
@@ -86,14 +89,78 @@ pub struct Controls {
 }
 
 impl Controls {
-    pub fn new(vfs: &Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer) -> anyhow::Result<Controls> {
+    pub fn new(
+        vfs: &Vfs,
+        assets: &mut Assets,
+        o: &mut Overlay,
+        r: &mut Renderer,
+    ) -> anyhow::Result<Controls> {
         let (locale, templates) = (Locale::load(vfs), Templates::load(vfs));
-        let screen = Screen::load(vfs, "/ui/options/input_wizard.sii", assets, &locale, &templates, o, r)?;
-        let mut boxes = Screen::load(vfs, "/ui/message_box.sii", assets, &locale, &templates, o, r)?;
-        boxes.add_text(vfs, assets, &locale, o, r, BOX_TEXT, "txt.normal.center", &[""], [430.0, 1010.0, 560.0, 470.0], 30);
-        boxes.add_button(vfs, assets, &locale, &templates, o, r, YES, "btn.normal", "@@yes@@", [470.0, 700.0, 372.0, 342.0], 30);
-        boxes.add_button(vfs, assets, &locale, &templates, o, r, NO, "btn.normal", "@@no@@", [740.0, 970.0, 372.0, 342.0], 30);
-        let mut c = Controls { screen, boxes, page: Page::Method, asking: false, mode: MODE_KEYBOARD, gearbox: 3, locale };
+        let screen = Screen::load(
+            vfs,
+            "/ui/options/input_wizard.sii",
+            assets,
+            &locale,
+            &templates,
+            o,
+            r,
+        )?;
+        let mut boxes = Screen::load(
+            vfs,
+            "/ui/message_box.sii",
+            assets,
+            &locale,
+            &templates,
+            o,
+            r,
+        )?;
+        boxes.add_text(
+            vfs,
+            assets,
+            &locale,
+            o,
+            r,
+            BOX_TEXT,
+            "txt.normal.center",
+            &[""],
+            [430.0, 1010.0, 560.0, 470.0],
+            30,
+        );
+        boxes.add_button(
+            vfs,
+            assets,
+            &locale,
+            &templates,
+            o,
+            r,
+            YES,
+            "btn.normal",
+            "@@yes@@",
+            [470.0, 700.0, 372.0, 342.0],
+            30,
+        );
+        boxes.add_button(
+            vfs,
+            assets,
+            &locale,
+            &templates,
+            o,
+            r,
+            NO,
+            "btn.normal",
+            "@@no@@",
+            [740.0, 970.0, 372.0, 342.0],
+            30,
+        );
+        let mut c = Controls {
+            screen,
+            boxes,
+            page: Page::Method,
+            asking: false,
+            mode: MODE_KEYBOARD,
+            gearbox: 3,
+            locale,
+        };
         c.begin();
         Ok(c)
     }
@@ -107,7 +174,11 @@ impl Controls {
     }
 
     pub fn screen(&self) -> &Screen {
-        if self.asking { &self.boxes } else { &self.screen }
+        if self.asking {
+            &self.boxes
+        } else {
+            &self.screen
+        }
     }
 
     /// The page under the cancel question, which dims it.
@@ -123,14 +194,20 @@ impl Controls {
         for (n, g) in GROUPS.iter().enumerate() {
             self.screen.show_under(g, n == page as usize);
         }
-        self.screen.show_under("_nameless._.picture", page == Page::Done);
+        self.screen
+            .show_under("_nameless._.picture", page == Page::Done);
         // The hand-shifter row of the gearbox page keeps a status line the wizard fills only with a device.
         if page == Page::Gearbox {
             self.screen.show(30500, false);
             self.screen.show(30501, false);
         }
         // The Steam Input instruction under the method buttons: only shown with Steam running.
-        for i in self.screen.items.iter_mut().filter(|i| i.name == "_nameless.21b.ee40") {
+        for i in self
+            .screen
+            .items
+            .iter_mut()
+            .filter(|i| i.name == "_nameless.21b.ee40")
+        {
             i.visible = false;
         }
         self.screen.show(10500, false);
@@ -138,13 +215,19 @@ impl Controls {
         self.screen.show(BACK, page != Page::Method);
         self.screen.show(SKIP, page != Page::Done);
         let text = |k: &str, d: &str| self.locale.get(k).unwrap_or(d).to_string();
-        let (title, body) = (text("cancel_wizard_t", "CONFIRMATION"), text("cancel_wizard", "Do you want to cancel the input wizard?"));
+        let (title, body) = (
+            text("cancel_wizard_t", "CONFIRMATION"),
+            text("cancel_wizard", "Do you want to cancel the input wizard?"),
+        );
         self.boxes.set_label(BOX_TITLE, &title);
         self.boxes.set_label(BOX_TEXT, &body);
     }
 
     fn finish(&self) -> Event {
-        Event::Finish { mode: self.mode, gearbox: self.gearbox }
+        Event::Finish {
+            mode: self.mode,
+            gearbox: self.gearbox,
+        }
     }
 
     pub fn act(&mut self, id: i32) -> Event {
@@ -191,7 +274,9 @@ impl Controls {
                 self.gearbox = 2;
                 self.show(Page::Layout);
             }
-            (Page::Layout, LAYOUT_RANGE | LAYOUT_SPLITTER | LAYOUT_RANGE_SPLITTER) => self.show(Page::Done),
+            (Page::Layout, LAYOUT_RANGE | LAYOUT_SPLITTER | LAYOUT_RANGE_SPLITTER) => {
+                self.show(Page::Done)
+            }
             (Page::Done, FINISH | ADVANCED) => return self.finish(),
             (_, BACK) => match self.page {
                 Page::Done if self.mode == MODE_CONTROLLER => self.show(Page::Gearbox),

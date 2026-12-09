@@ -48,14 +48,30 @@ fn publish_and_commands_allocate_nothing() {
     wts_trace::init("sim");
     let bus = Bus::new();
     let mut world = FakeWorld::register(&bus).unwrap();
-    let server = Server::start(&bus, ServerConfig { tcp_port: Some(0), pipe_name: None }).unwrap();
+    let server = Server::start(
+        &bus,
+        ServerConfig {
+            tcp_port: Some(0),
+            pipe_name: None,
+        },
+    )
+    .unwrap();
 
     // One socket subscriber on every channel, draining on its own thread.
     let mut client = Client::connect(&Endpoint::Tcp(server.port().unwrap())).unwrap();
     for channel in ["camera", "frame_stats", "stream_state"] {
-        assert!(client.request(&format!("{{\"op\":\"subscribe\",\"channel\":\"{channel}\"}}")).unwrap().starts_with("{\"ok\":true"));
+        assert!(
+            client
+                .request(&format!(
+                    "{{\"op\":\"subscribe\",\"channel\":\"{channel}\"}}"
+                ))
+                .unwrap()
+                .starts_with("{\"ok\":true")
+        );
     }
-    client.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_millis(20)))
+        .unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let socket_reader = {
         let stop = stop.clone();
@@ -83,7 +99,16 @@ fn publish_and_commands_allocate_nothing() {
     let mut drain = bus.commands().drain();
     let mut applied = 0usize;
     let mut tick_body = |tick: u64, applied: &mut usize| {
-        sender.send(set_fov, 0, &SetFov { fov_y: 1.0, spare: 0 }).unwrap();
+        sender
+            .send(
+                set_fov,
+                0,
+                &SetFov {
+                    fov_y: 1.0,
+                    spare: 0,
+                },
+            )
+            .unwrap();
         *applied += drain.apply(tick, |c| assert!(c.decode(set_fov).is_some()));
         world.step(tick).unwrap();
         bus.end_tick();
@@ -103,7 +128,10 @@ fn publish_and_commands_allocate_nothing() {
 
     stop.store(true, Ordering::Relaxed);
     let (lines, reads) = (socket_reader.join().unwrap(), ring_reader.join().unwrap());
-    println!("{} publishes and {applied} commands: {allocations} allocations; socket subscriber got {lines} lines, ring reader made {reads} reads", TICKS * 3);
+    println!(
+        "{} publishes and {applied} commands: {allocations} allocations; socket subscriber got {lines} lines, ring reader made {reads} reads",
+        TICKS * 3
+    );
     assert_eq!(allocations, 0);
     assert_eq!(applied as u64, TICKS + 100);
     assert!(lines > 0 && reads > 0);

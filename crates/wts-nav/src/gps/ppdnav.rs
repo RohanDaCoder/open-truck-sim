@@ -70,10 +70,20 @@ pub fn parse_record(r: &[u8]) -> Option<NavNode> {
     for c in 0..k {
         let at = 4 + c * CONNECTION;
         let chain = usize::from(r[at + 6]).min(CHAIN);
-        let curves = (0..chain).map(|i| u16_at(r, at + 7 + 2 * i)).collect::<Option<Vec<u16>>>()?;
-        connections.push(Connection { to: u16_at(r, at)?, length: f32_at(r, at + 2)?, curves });
+        let curves = (0..chain)
+            .map(|i| u16_at(r, at + 7 + 2 * i))
+            .collect::<Option<Vec<u16>>>()?;
+        connections.push(Connection {
+            to: u16_at(r, at)?,
+            length: f32_at(r, at + 2)?,
+            curves,
+        });
     }
-    Some(NavNode { kind: r[0], index: u16_at(r, 1)?, connections })
+    Some(NavNode {
+        kind: r[0],
+        index: u16_at(r, 1)?,
+        connections,
+    })
 }
 
 /// Every nav-node record of a descriptor; `None` when the table does not fit the file.
@@ -85,7 +95,13 @@ pub fn parse(b: &[u8]) -> Option<Vec<NavNode>> {
 /// The stored length of the connection a → b: the minimum over every listed a → b connection
 /// (spec 2.5: "If a pair is listed twice, the minimum").
 pub fn length(nodes: &[NavNode], a: usize, b: usize) -> Option<f32> {
-    nodes.get(a)?.connections.iter().filter(|c| usize::from(c.to) == b).map(|c| c.length).reduce(f32::min)
+    nodes
+        .get(a)?
+        .connections
+        .iter()
+        .filter(|c| usize::from(c.to) == b)
+        .map(|c| c.length)
+        .reduce(f32::min)
 }
 
 #[cfg(test)]
@@ -119,9 +135,36 @@ mod tests {
     #[test]
     fn s2_5_nav_table_header_count_0x2c_offset_0x5c_records_0xbc() {
         let nodes = vec![
-            NavNode { kind: 0, index: 0, connections: vec![Connection { to: 2, length: 5.0, curves: vec![3, 4] }] },
-            NavNode { kind: 0, index: 1, connections: vec![] },
-            NavNode { kind: 1, index: 7, connections: vec![Connection { to: 1, length: 24.5, curves: vec![9] }, Connection { to: 0, length: 3.25, curves: vec![] }] },
+            NavNode {
+                kind: 0,
+                index: 0,
+                connections: vec![Connection {
+                    to: 2,
+                    length: 5.0,
+                    curves: vec![3, 4],
+                }],
+            },
+            NavNode {
+                kind: 0,
+                index: 1,
+                connections: vec![],
+            },
+            NavNode {
+                kind: 1,
+                index: 7,
+                connections: vec![
+                    Connection {
+                        to: 1,
+                        length: 24.5,
+                        curves: vec![9],
+                    },
+                    Connection {
+                        to: 0,
+                        length: 3.25,
+                        curves: vec![],
+                    },
+                ],
+            },
         ];
         let b = synthetic(&nodes);
         assert_eq!(header(&b), Some((3, 0x60)));
@@ -137,7 +180,23 @@ mod tests {
         let nodes = vec![NavNode {
             kind: 0,
             index: 0,
-            connections: vec![Connection { to: 1, length: 9.0, curves: vec![0] }, Connection { to: 1, length: 7.5, curves: vec![1] }, Connection { to: 2, length: 1.0, curves: vec![2] }],
+            connections: vec![
+                Connection {
+                    to: 1,
+                    length: 9.0,
+                    curves: vec![0],
+                },
+                Connection {
+                    to: 1,
+                    length: 7.5,
+                    curves: vec![1],
+                },
+                Connection {
+                    to: 2,
+                    length: 1.0,
+                    curves: vec![2],
+                },
+            ],
         }];
         assert_eq!(length(&nodes, 0, 1), Some(7.5));
         assert_eq!(length(&nodes, 0, 2), Some(1.0));
@@ -146,7 +205,11 @@ mod tests {
 
     #[test]
     fn s2_5_nav_table_short_file_is_none() {
-        let mut b = synthetic(&[NavNode { kind: 0, index: 0, connections: vec![] }]);
+        let mut b = synthetic(&[NavNode {
+            kind: 0,
+            index: 0,
+            connections: vec![],
+        }]);
         b.truncate(b.len() - 1);
         assert!(parse(&b).is_none());
     }

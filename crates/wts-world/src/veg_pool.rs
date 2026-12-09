@@ -56,7 +56,9 @@ impl Mt19937 {
         let mut s = [0u32; 624];
         s[0] = seed;
         for i in 1..624 {
-            s[i] = 1_812_433_253u32.wrapping_mul(s[i - 1] ^ (s[i - 1] >> 30)).wrapping_add(i as u32);
+            s[i] = 1_812_433_253u32
+                .wrapping_mul(s[i - 1] ^ (s[i - 1] >> 30))
+                .wrapping_add(i as u32);
         }
         Mt19937 { s, i: 624 }
     }

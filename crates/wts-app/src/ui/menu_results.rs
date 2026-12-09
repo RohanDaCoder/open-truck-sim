@@ -7,7 +7,7 @@
 #![allow(dead_code)] // menus part 2 wires it into front_end.rs
 
 use wts_economy::delivery::{Delivered, DeliveryResult};
-use wts_economy::{level, EconomyDefs, Skills};
+use wts_economy::{EconomyDefs, Skills, level};
 use wts_formats::vfs::Vfs;
 use wts_render::Renderer;
 use wts_render::overlay::Overlay;
@@ -42,7 +42,12 @@ const ROW_ID: i32 = 9100;
 const ROW_TOP: f32 = 493.0;
 const ROW_PITCH: f32 = 32.0;
 const ROW_HEIGHT: f32 = 30.0;
-const COLS: [[f32; 2]; 4] = [[324.0, 547.0], [550.0, 800.0], [803.0, 957.0], [960.0, 1114.0]];
+const COLS: [[f32; 2]; 4] = [
+    [324.0, 547.0],
+    [550.0, 800.0],
+    [803.0, 957.0],
+    [960.0, 1114.0],
+];
 /// The level bar's span (`level.bar` id 415).
 const BAR: [f32; 2] = [458.0, 982.0];
 
@@ -84,25 +89,65 @@ pub fn rows(v: &View) -> Vec<Row> {
     let (p, x) = (&v.result.parts, &v.result.xp);
     let sub = |key: &str, n: u32| format!("{key} {n}");
     let s = &v.delivered;
-    let mut out = vec![Row { label: "base_reward", sub: String::new(), money: p.fixed + p.base, xp: x.base }];
+    let mut out = vec![Row {
+        label: "base_reward",
+        sub: String::new(),
+        money: p.fixed + p.base,
+        xp: x.base,
+    }];
     if x.adr > 0 {
-        out.push(Row { label: "adr_bonus", sub: sub("@@adr_class@@", s.job.cargo.adr_class), money: 0, xp: x.adr });
+        out.push(Row {
+            label: "adr_bonus",
+            sub: sub("@@adr_class@@", s.job.cargo.adr_class),
+            money: 0,
+            xp: x.adr,
+        });
     }
     let k = &v.skills;
-    let skill_rows = [("long_dist_bonus", k.long_distance, p.long_distance, x.long_distance), ("heavy_bonus", k.valuable, p.valuable, x.valuable), ("fragile_bonus", k.fragile, p.fragile, x.fragile), ("urgent_bonus", k.urgent, p.urgent, x.urgent)];
+    let skill_rows = [
+        (
+            "long_dist_bonus",
+            k.long_distance,
+            p.long_distance,
+            x.long_distance,
+        ),
+        ("heavy_bonus", k.valuable, p.valuable, x.valuable),
+        ("fragile_bonus", k.fragile, p.fragile, x.fragile),
+        ("urgent_bonus", k.urgent, p.urgent, x.urgent),
+    ];
     for (label, rank, money, xp) in skill_rows {
         if money > 0 || xp > 0 {
-            out.push(Row { label, sub: sub("@@skill_level@@", rank), money, xp });
+            out.push(Row {
+                label,
+                sub: sub("@@skill_level@@", rank),
+                money,
+                xp,
+            });
         }
     }
     if x.parking > 0 {
-        out.push(Row { label: "park_bonus", sub: String::new(), money: 0, xp: x.parking });
+        out.push(Row {
+            label: "park_bonus",
+            sub: String::new(),
+            money: 0,
+            xp: x.parking,
+        });
     }
     if v.result.damage_deduction != 0 || x.damage != 0 {
-        out.push(Row { label: "damage_penalty", sub: format!("{:.1} %", s.cargo_damage_pct), money: -v.result.damage_deduction, xp: -x.damage });
+        out.push(Row {
+            label: "damage_penalty",
+            sub: format!("{:.1} %", s.cargo_damage_pct),
+            money: -v.result.damage_deduction,
+            xp: -x.damage,
+        });
     }
     if v.result.late_deduction != 0 || x.late != 0 {
-        out.push(Row { label: "late_penalty", sub: String::new(), money: -v.result.late_deduction, xp: -x.late });
+        out.push(Row {
+            label: "late_penalty",
+            sub: String::new(),
+            money: -v.result.late_deduction,
+            xp: -x.late,
+        });
     }
     out
 }
@@ -112,7 +157,11 @@ pub fn bar_fraction(level_xp: &[u32], level: u32, xp: u64) -> (f32, u64, u64) {
     let start = level::xp_for(level_xp, level);
     let cost = level::xp_for(level_xp, level + 1) - start;
     let into = xp.saturating_sub(start);
-    ((into as f32 / cost.max(1) as f32).clamp(0.0, 1.0), into, cost)
+    (
+        (into as f32 / cost.max(1) as f32).clamp(0.0, 1.0),
+        into,
+        cost,
+    )
 }
 
 /// `1,234` style grouping.
@@ -139,7 +188,11 @@ pub fn money_cell(n: i64) -> String {
 
 /// An XP cell: "48 XP", "-62 XP"; empty for 0.
 pub fn xp_cell(n: i64, xp_word: &str) -> String {
-    if n == 0 { String::new() } else { format!("{} {xp_word}", grouped(n)) }
+    if n == 0 {
+        String::new()
+    } else {
+        format!("{} {xp_word}", grouped(n))
+    }
 }
 
 /// "10 h. 45 min." from the locale's short suffixes.
@@ -158,7 +211,11 @@ pub enum Next {
 }
 
 /// `start` is the start router's answer for the profile as Continue leaves it (flags bit 3 set).
-pub fn next_screen(level_before: u32, level_after: u32, start: wts_economy::newgame::Start) -> Next {
+pub fn next_screen(
+    level_before: u32,
+    level_after: u32,
+    start: wts_economy::newgame::Start,
+) -> Next {
     use wts_economy::newgame::Start;
     if level_after > level_before {
         Next::Skills
@@ -187,11 +244,27 @@ impl Results {
         let mut assets = Assets::new(vfs)?;
         super::screen::fix_text_templates(vfs, &mut assets);
         let (locale, templates) = (Locale::load(vfs), Templates::load(vfs));
-        let mut screen = Screen::load(vfs, "/ui/delivery.sii", &mut assets, &locale, &templates, o, r)?;
+        let mut screen = Screen::load(
+            vfs,
+            "/ui/delivery.sii",
+            &mut assets,
+            &locale,
+            &templates,
+            o,
+            r,
+        )?;
         let xp_word = locale.get("xp").unwrap_or("XP").to_string();
-        let (h, m) = (locale.get("hours_short").unwrap_or("h").to_string(), locale.get("minutes_short").unwrap_or("min").to_string());
+        let (h, m) = (
+            locale.get("hours_short").unwrap_or("h").to_string(),
+            locale.get("minutes_short").unwrap_or("min").to_string(),
+        );
 
-        let line = locale.get("job_done_desc").unwrap_or("$CARGO$ delivered from $ORIGIN$ to $DESTINATION$.").replace("$CARGO$", v.cargo).replace("$ORIGIN$", v.origin).replace("$DESTINATION$", v.destination);
+        let line = locale
+            .get("job_done_desc")
+            .unwrap_or("$CARGO$ delivered from $ORIGIN$ to $DESTINATION$.")
+            .replace("$CARGO$", v.cargo)
+            .replace("$ORIGIN$", v.origin)
+            .replace("$DESTINATION$", v.destination);
         screen.set_label(JOB_TEXT, &line);
         screen.set_label(DISTANCE, &v.distance);
         screen.set_label(TIME, &time_text(&h, &m, v.minutes_taken));
@@ -200,41 +273,119 @@ impl Results {
         screen.show_under("_nameless._.online.job.count", false);
 
         let (medal, title) = if v.late {
-            ("delivery0".to_string(), locale.get("late_t").unwrap_or("LATE").to_string())
+            (
+                "delivery0".to_string(),
+                locale.get("late_t").unwrap_or("LATE").to_string(),
+            )
         } else {
             let i = v.result.reward;
-            (v.defs.reward_medal.get(i).cloned().unwrap_or_else(|| "delivery2".into()), locale.expand(v.defs.reward_title.get(i).map(String::as_str).unwrap_or("")))
+            (
+                v.defs
+                    .reward_medal
+                    .get(i)
+                    .cloned()
+                    .unwrap_or_else(|| "delivery2".into()),
+                locale.expand(v.defs.reward_title.get(i).map(String::as_str).unwrap_or("")),
+            )
         };
         screen.set_value(vfs, &mut assets, o, r, MEDAL_TEXT, &[&medal, &title]);
 
         let table = rows(v);
         let ids = Layout::ids();
         for (n, row) in table.iter().enumerate() {
-            let (top, bottom) = (ROW_TOP - n as f32 * ROW_PITCH, ROW_TOP - n as f32 * ROW_PITCH - ROW_HEIGHT);
+            let (top, bottom) = (
+                ROW_TOP - n as f32 * ROW_PITCH,
+                ROW_TOP - n as f32 * ROW_PITCH - ROW_HEIGHT,
+            );
             let label = locale.get(row.label).unwrap_or(row.label).to_string();
-            let cells: [(String, &str); 4] =
-                [(label, "txt.normal.left"), (locale.expand(&row.sub), "txt.normal.left"), (money_cell(row.money), "txt.normal.center"), (xp_cell(row.xp, &xp_word), "txt.normal.center")];
+            let cells: [(String, &str); 4] = [
+                (label, "txt.normal.left"),
+                (locale.expand(&row.sub), "txt.normal.left"),
+                (money_cell(row.money), "txt.normal.center"),
+                (xp_cell(row.xp, &xp_word), "txt.normal.center"),
+            ];
             for (c, (text, look)) in cells.iter().enumerate() {
                 if !text.is_empty() {
-                    screen.add_text(vfs, &mut assets, &locale, o, r, ids.row + n as i32 * 10 + c as i32, look, &[text], [COLS[c][0], COLS[c][1], top, bottom], 6);
+                    screen.add_text(
+                        vfs,
+                        &mut assets,
+                        &locale,
+                        o,
+                        r,
+                        ids.row + n as i32 * 10 + c as i32,
+                        look,
+                        &[text],
+                        [COLS[c][0], COLS[c][1], top, bottom],
+                        6,
+                    );
                 }
             }
         }
         let green = "<color value=@@clr_green@@>";
-        screen.set_value(vfs, &mut assets, o, r, TOTAL_MONEY, &[&format!("{green}{}", money_cell(v.result.payout.max(0)))]);
+        screen.set_value(
+            vfs,
+            &mut assets,
+            o,
+            r,
+            TOTAL_MONEY,
+            &[&format!("{green}{}", money_cell(v.result.payout.max(0)))],
+        );
         let gained = v.result.xp.gained();
-        let xp_color = if gained < 0 { "<color value=@@clr_red@@>" } else { green };
-        screen.set_value(vfs, &mut assets, o, r, TOTAL_XP, &[&format!("{xp_color}{}{}", if gained < 0 { "" } else { "+ " }, xp_cell(gained, &xp_word))]);
+        let xp_color = if gained < 0 {
+            "<color value=@@clr_red@@>"
+        } else {
+            green
+        };
+        screen.set_value(
+            vfs,
+            &mut assets,
+            o,
+            r,
+            TOTAL_XP,
+            &[&format!(
+                "{xp_color}{}{}",
+                if gained < 0 { "" } else { "+ " },
+                xp_cell(gained, &xp_word)
+            )],
+        );
 
         let level_word = locale.get("profile_level").unwrap_or("Level").to_string();
         let now = v.level;
-        screen.set_value(vfs, &mut assets, o, r, LEVEL_LOW, &[&format!("{level_word} <color value=@@clr_white@@>{}", now)]);
-        screen.set_value(vfs, &mut assets, o, r, LEVEL_HIGH, &[&format!("{level_word} <color value=@@clr_white@@>{}", now + 1)]);
+        screen.set_value(
+            vfs,
+            &mut assets,
+            o,
+            r,
+            LEVEL_LOW,
+            &[&format!("{level_word} <color value=@@clr_white@@>{}", now)],
+        );
+        screen.set_value(
+            vfs,
+            &mut assets,
+            o,
+            r,
+            LEVEL_HIGH,
+            &[&format!(
+                "{level_word} <color value=@@clr_white@@>{}",
+                now + 1
+            )],
+        );
         screen.set_args(NAME_LOW, &[v.level_name]);
         screen.set_args(NAME_HIGH, &[v.next_level_name]);
         let (frac, _, cost) = bar_fraction(&v.defs.level_xp, v.level, v.xp);
-        let (frac_after, into_after, _) = bar_fraction(&v.defs.level_xp, v.level, (v.xp as i64 + v.result.xp.gained()).max(0) as u64);
-        screen.set_args(BAR_TEXT, &[&format!("{}/{} {xp_word}", grouped(into_after as i64), grouped(cost as i64))]);
+        let (frac_after, into_after, _) = bar_fraction(
+            &v.defs.level_xp,
+            v.level,
+            (v.xp as i64 + v.result.xp.gained()).max(0) as u64,
+        );
+        screen.set_args(
+            BAR_TEXT,
+            &[&format!(
+                "{}/{} {xp_word}",
+                grouped(into_after as i64),
+                grouped(cost as i64)
+            )],
+        );
         // The blue bar (id 416) is the XP this job adds on top of the full bar's colour: it spans the level's
         // progress after the job; the 415 bar underneath is the empty-track colour.
         if let Some(i) = screen.item_mut(BAR_UP) {
@@ -244,8 +395,32 @@ impl Results {
             i.coords[1] = BAR[0] + (BAR[1] - BAR[0]) * frac;
         }
 
-        screen.add_button(vfs, &mut assets, &locale, &templates, o, r, OFFERS, "btn.normal", "@@view_current_spedition_offer@@", [443.0, 783.0, 90.0, 60.0], 3);
-        screen.add_button(vfs, &mut assets, &locale, &templates, o, r, CONTINUE, "btn.normal", "@@continue@@", [788.0, 948.0, 90.0, 60.0], 3);
+        screen.add_button(
+            vfs,
+            &mut assets,
+            &locale,
+            &templates,
+            o,
+            r,
+            OFFERS,
+            "btn.normal",
+            "@@view_current_spedition_offer@@",
+            [443.0, 783.0, 90.0, 60.0],
+            3,
+        );
+        screen.add_button(
+            vfs,
+            &mut assets,
+            &locale,
+            &templates,
+            o,
+            r,
+            CONTINUE,
+            "btn.normal",
+            "@@continue@@",
+            [788.0, 948.0, 90.0, 60.0],
+            3,
+        );
         Ok(Results { assets, screen })
     }
 
@@ -303,16 +478,42 @@ mod tests {
             ..Default::default()
         }
     }
-    use wts_economy::delivery::{deliver, Parked};
+    use wts_economy::delivery::{Parked, deliver};
     use wts_economy::pay::{CargoPay, JobInputs, JobKind, Skills};
 
     fn view<'a>(d: &'a EconomyDefs, de: &'a Delivered, r: &'a DeliveryResult) -> View<'a> {
-        View { defs: d, delivered: de, result: r, level: 0, xp: 0, cargo: "Stones", origin: "A", destination: "B", distance: "12 mi".into(), fuel: "3 gal".into(), minutes_taken: 645, late: false, level_name: "", next_level_name: "", skills: Skills::default() }
+        View {
+            defs: d,
+            delivered: de,
+            result: r,
+            level: 0,
+            xp: 0,
+            cargo: "Stones",
+            origin: "A",
+            destination: "B",
+            distance: "12 mi".into(),
+            fuel: "3 gal".into(),
+            minutes_taken: 645,
+            late: false,
+            level_name: "",
+            next_level_name: "",
+            skills: Skills::default(),
+        }
     }
 
     fn first_job() -> Delivered {
         Delivered {
-            job: JobInputs { kind: JobKind::FreightMarket, units: 7, distance_km: 41, urgency: 0, ferry_price: 0, cargo: CargoPay { unit_reward_per_km: 1.0, ..Default::default() } },
+            job: JobInputs {
+                kind: JobKind::FreightMarket,
+                units: 7,
+                distance_km: 41,
+                urgency: 0,
+                ferry_price: 0,
+                cargo: CargoPay {
+                    unit_reward_per_km: 1.0,
+                    ..Default::default()
+                },
+            },
             distance_xp_km: 41.0,
             minutes_late: 0.0,
             cargo_damage_pct: 0.0,
@@ -331,7 +532,10 @@ mod tests {
         let t = rows(&view(&d, &de, &r));
         assert_eq!(t.len(), 1);
         assert_eq!(t[0].label, "base_reward");
-        assert_eq!((t[0].money, t[0].xp), (r.parts.fixed + r.parts.base, r.xp.base));
+        assert_eq!(
+            (t[0].money, t[0].xp),
+            (r.parts.fixed + r.parts.base, r.xp.base)
+        );
         assert_eq!(t[0].xp, 41);
     }
 
@@ -343,7 +547,10 @@ mod tests {
         de.parked = Some(Parked::Medium);
         let r = deliver(&d, &de, 0, &Skills::default());
         let t = rows(&view(&d, &de, &r));
-        assert_eq!(t.iter().map(|r| r.label).collect::<Vec<_>>(), ["base_reward", "park_bonus"]);
+        assert_eq!(
+            t.iter().map(|r| r.label).collect::<Vec<_>>(),
+            ["base_reward", "park_bonus"]
+        );
         assert_eq!(t[1].xp, 40);
         assert_eq!(r.xp.gained(), 41 + 40);
     }
@@ -369,12 +576,27 @@ mod tests {
     /// 47.3 km driven), parked by hand on the medium spot: Base reward $494 / 48 XP, maneuvering 40 XP,
     /// Total $494 / 88 XP. The numbers are the spec's own inputs; the defs are ours with the same values.
     fn worked_defs() -> EconomyDefs {
-        EconomyDefs { minimal_driver_salary: 350.0, driver_revenue_coef_per_km: 0.67, exp_park_bonus: [15.0, 40.0, 90.0], ..defs() }
+        EconomyDefs {
+            minimal_driver_salary: 350.0,
+            driver_revenue_coef_per_km: 0.67,
+            exp_park_bonus: [15.0, 40.0, 90.0],
+            ..defs()
+        }
     }
 
     fn bakersfield() -> Delivered {
         Delivered {
-            job: JobInputs { kind: JobKind::Quick, units: 7, distance_km: 41, urgency: 0, ferry_price: 0, cargo: CargoPay { unit_reward_per_km: 0.75, ..Default::default() } },
+            job: JobInputs {
+                kind: JobKind::Quick,
+                units: 7,
+                distance_km: 41,
+                urgency: 0,
+                ferry_price: 0,
+                cargo: CargoPay {
+                    unit_reward_per_km: 0.75,
+                    ..Default::default()
+                },
+            },
             distance_xp_km: 47.3,
             minutes_late: 0.0,
             cargo_damage_pct: 0.0,
@@ -389,7 +611,11 @@ mod tests {
     /// 647 = 350 + 297: the pay of a 1,093 yd (1 km driven) job with our own defs reaching it.
     #[test]
     fn measured_first_job_shows_base_and_damage_rows_and_no_level_row() {
-        let d = EconomyDefs { fixed_revenue: 350.0, revenue_coef_per_km: 1.0, ..defs() };
+        let d = EconomyDefs {
+            fixed_revenue: 350.0,
+            revenue_coef_per_km: 1.0,
+            ..defs()
+        };
         let mut de = first_job();
         de.job.units = 1;
         de.job.distance_km = 297;
@@ -398,7 +624,10 @@ mod tests {
         de.cargo_damage_pct = 2.7;
         let r = deliver(&d, &de, 3, &Skills::default());
         let t = rows(&view(&d, &de, &r));
-        assert_eq!(t.iter().map(|r| r.label).collect::<Vec<_>>(), ["base_reward", "damage_penalty"]);
+        assert_eq!(
+            t.iter().map(|r| r.label).collect::<Vec<_>>(),
+            ["base_reward", "damage_penalty"]
+        );
         assert_eq!((t[0].money, t[0].xp), (647, 1));
         assert_eq!((t[1].money, t[1].xp), (-83, -13));
         assert_eq!((r.payout, r.xp.gained()), (564, 0));
@@ -410,7 +639,10 @@ mod tests {
         let de = bakersfield();
         let r = deliver(&d, &de, 0, &Skills::default());
         let t = rows(&view(&d, &de, &r));
-        assert_eq!(t.iter().map(|r| r.label).collect::<Vec<_>>(), ["base_reward", "park_bonus"]);
+        assert_eq!(
+            t.iter().map(|r| r.label).collect::<Vec<_>>(),
+            ["base_reward", "park_bonus"]
+        );
         assert_eq!((t[0].money, t[0].xp), (494, 48));
         assert_eq!((t[1].money, t[1].xp), (0, 40));
         assert_eq!((r.payout, r.xp.gained()), (494, 88));
@@ -425,7 +657,10 @@ mod tests {
         de.minutes_late = 30.0;
         let r = deliver(&d, &de, 0, &Skills::default());
         let t = rows(&view(&d, &de, &r));
-        let (dmg, late) = (t.iter().find(|r| r.label == "damage_penalty").unwrap(), t.iter().find(|r| r.label == "late_penalty").unwrap());
+        let (dmg, late) = (
+            t.iter().find(|r| r.label == "damage_penalty").unwrap(),
+            t.iter().find(|r| r.label == "late_penalty").unwrap(),
+        );
         assert_eq!((dmg.money, dmg.xp), (-30, -10));
         assert_eq!((late.money, late.xp), (-5, 0));
         assert_eq!((r.payout, r.xp.gained()), (459, 78));

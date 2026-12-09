@@ -8,13 +8,24 @@ use wts_save::text;
 /// The same edits the drive and delivery autosaves make (save.rs `write_stock`).
 fn edit(g: &mut GameSave) {
     g.set_money(123_456).unwrap();
-    g.add_driven(Driven { distance_km: 57.3, game_min: 95, real_min: 6, exp_free_roam: 0.5, free_roam_limit: 40, trailer_km: 12.5 }).unwrap();
+    g.add_driven(Driven {
+        distance_km: 57.3,
+        game_min: 95,
+        real_min: 6,
+        exp_free_roam: 0.5,
+        free_roam_limit: 40,
+        trailer_km: 12.5,
+    })
+    .unwrap();
     g.finish_delivered_job(false).unwrap();
-    g.add_delivery_log_entry(LogEntry::free_roam(5000, 20, 40).0, false).unwrap();
+    g.add_delivery_log_entry(LogEntry::free_roam(5000, 20, 40).0, false)
+        .unwrap();
 }
 
 fn decoded(path: &std::path::Path) -> Vec<u8> {
-    container::decode(&std::fs::read(path).unwrap()).unwrap().bytes
+    container::decode(&std::fs::read(path).unwrap())
+        .unwrap()
+        .bytes
 }
 
 #[test]
@@ -24,7 +35,13 @@ fn a_game_written_text_save_reads_back_to_the_same_text() {
     let out = text::to_text(&doc);
     let again = text::to_text(&from_text::to_document(&out).unwrap());
     assert_eq!(out, again);
-    for want in ["game_time: 628", "money_account: 1500", "city: bakersfield", "flags[1]: false", "accessories: 0"] {
+    for want in [
+        "game_time: 628",
+        "money_account: 1500",
+        "city: bakersfield",
+        "flags[1]: false",
+        "accessories: 0",
+    ] {
         assert!(out.contains(want), "{want} missing from\n{out}");
     }
 }
@@ -33,7 +50,9 @@ fn a_game_written_text_save_reads_back_to_the_same_text() {
 /// the binary model and through its text form must print the same text.
 #[test]
 fn binary_and_text_paths_make_the_same_edits() {
-    let Ok(dir) = std::env::var("OTS_TEST_PROFILE") else { return };
+    let Ok(dir) = std::env::var("OTS_TEST_PROFILE") else {
+        return;
+    };
     let mut n = 0;
     for e in std::fs::read_dir(std::path::Path::new(&dir).join("save")).unwrap() {
         let p = e.unwrap().path().join("game.sii");
@@ -49,15 +68,29 @@ fn binary_and_text_paths_make_the_same_edits() {
         let mut txt = GameSave::from_text(from_text::to_document(&t).unwrap());
         let u = text::to_text(&txt.doc);
         if let Some(i) = t.lines().zip(u.lines()).position(|(x, y)| x != y) {
-            panic!("{}: unedited line {i}: binary {:?} text {:?}", p.display(), t.lines().nth(i), u.lines().nth(i));
+            panic!(
+                "{}: unedited line {i}: binary {:?} text {:?}",
+                p.display(),
+                t.lines().nth(i),
+                u.lines().nth(i)
+            );
         }
         assert_eq!(u, t);
         edit(&mut bin);
         edit(&mut txt);
         let (a, b) = (text::to_text(&bin.doc), text::to_text(&txt.doc));
         if a != b {
-            let line = a.lines().zip(b.lines()).position(|(x, y)| x != y).unwrap_or(0);
-            panic!("{}: line {line}: binary {:?} text {:?}", p.display(), a.lines().nth(line), b.lines().nth(line));
+            let line = a
+                .lines()
+                .zip(b.lines())
+                .position(|(x, y)| x != y)
+                .unwrap_or(0);
+            panic!(
+                "{}: line {line}: binary {:?} text {:?}",
+                p.display(),
+                a.lines().nth(line),
+                b.lines().nth(line)
+            );
         }
         n += 1;
     }
@@ -68,13 +101,21 @@ fn binary_and_text_paths_make_the_same_edits() {
 /// and takes the edits.
 #[test]
 fn game_text_save_reads_prints_and_edits() {
-    let Ok(path) = std::env::var("OTS_TEST_TEXT_SAVE") else { return };
+    let Ok(path) = std::env::var("OTS_TEST_TEXT_SAVE") else {
+        return;
+    };
     let bytes = decoded(std::path::Path::new(&path));
     assert!(from_text::is_text(&bytes));
     let src = String::from_utf8_lossy(&bytes);
     let mut g = GameSave::from_text(from_text::to_document(&src).unwrap());
     let out = text::to_text(&g.doc);
-    let norm = |s: &str| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect::<Vec<_>>();
+    let norm = |s: &str| {
+        s.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
     let (a, b) = (norm(&src), norm(&out));
     if let Some(i) = a.iter().zip(&b).position(|(x, y)| x != y) {
         panic!("line {i}: game {:?} ours {:?}", a[i], b[i]);
@@ -82,7 +123,9 @@ fn game_text_save_reads_prints_and_edits() {
     assert_eq!(a.len(), b.len());
     let before = g.summary().unwrap();
     edit(&mut g);
-    let after = GameSave::from_text(from_text::to_document(&text::to_text(&g.doc)).unwrap()).summary().unwrap();
+    let after = GameSave::from_text(from_text::to_document(&text::to_text(&g.doc)).unwrap())
+        .summary()
+        .unwrap();
     assert_eq!(after.money, 123_456);
     assert!(after.game_time_min >= before.game_time_min);
 }

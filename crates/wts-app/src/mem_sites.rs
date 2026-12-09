@@ -48,7 +48,11 @@ fn min_bytes() -> usize {
         return m;
     }
     // Read once; the env read itself allocates, so it runs with INSIDE set by the caller.
-    let kib = std::env::var("OTS_MEM_SITES_MIN_KIB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(64).max(1);
+    let kib = std::env::var("OTS_MEM_SITES_MIN_KIB")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(64)
+        .max(1);
     MIN.store(kib * 1024, Ordering::Relaxed);
     kib * 1024
 }
@@ -81,7 +85,13 @@ fn note_alloc(ptr: *mut u8, size: usize) {
         let mut book = BOOK.lock().unwrap_or_else(|e| e.into_inner());
         let book = book.get_or_insert_with(Book::default);
         book.big.insert(ptr as usize, (key, size));
-        let s = book.sites.entry(key).or_insert(Site { ips, frames, live: 0, count: 0, peak: 0 });
+        let s = book.sites.entry(key).or_insert(Site {
+            ips,
+            frames,
+            live: 0,
+            count: 0,
+            peak: 0,
+        });
         s.live += size as i64;
         s.count += 1;
         s.peak = s.peak.max(s.live);
@@ -140,7 +150,10 @@ unsafe impl GlobalAlloc for Allocator {
 
 /// Live heap bytes, all and from big allocations.
 pub fn live() -> (i64, i64) {
-    (LIVE.load(Ordering::Relaxed), LIVE_BIG.load(Ordering::Relaxed))
+    (
+        LIVE.load(Ordering::Relaxed),
+        LIVE_BIG.load(Ordering::Relaxed),
+    )
 }
 
 /// Prints the `top` call sites by live bytes. `label` names the moment.
@@ -148,7 +161,12 @@ pub fn report(label: &str, top: usize) {
     INSIDE.set(true);
     let mut rows: Vec<([usize; FRAMES], usize, i64, i64, i64)> = {
         let book = BOOK.lock().unwrap_or_else(|e| e.into_inner());
-        book.as_ref().map_or_else(Vec::new, |b| b.sites.values().map(|s| (s.ips, s.frames, s.live, s.count, s.peak)).collect())
+        book.as_ref().map_or_else(Vec::new, |b| {
+            b.sites
+                .values()
+                .map(|s| (s.ips, s.frames, s.live, s.count, s.peak))
+                .collect()
+        })
     };
     // Merge sites that resolve to the same first frame in our own code.
     let mut merged: HashMap<String, (i64, i64, i64, String)> = HashMap::new();
@@ -159,15 +177,25 @@ pub fn report(label: &str, top: usize) {
                 let name = sym.name().map(|n| format!("{n:#}")).unwrap_or_default();
                 if (name.contains("wts_") || name.contains("ots::")) && ours.len() < 4 {
                     let at = match (sym.filename(), sym.lineno()) {
-                        (Some(f), Some(l)) => format!("{}:{l}", f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                        (Some(f), Some(l)) => format!(
+                            "{}:{l}",
+                            f.file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        ),
                         _ => String::new(),
                     };
                     ours.push(format!("{name} {at}"));
                 }
             });
         }
-        let key = ours.first().cloned().unwrap_or_else(|| "<no frame of ours>".into());
-        let e = merged.entry(key).or_insert((0, 0, 0, ours[1.min(ours.len())..].join(" <- ")));
+        let key = ours
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "<no frame of ours>".into());
+        let e = merged
+            .entry(key)
+            .or_insert((0, 0, 0, ours[1.min(ours.len())..].join(" <- ")));
         e.0 += live;
         e.1 += count;
         e.2 += peak;
@@ -176,9 +204,18 @@ pub fn report(label: &str, top: usize) {
     v.sort_by_key(|(_, (live, ..))| -live);
     let (all, big) = live();
     let mib = |b: i64| b as f64 / 1048576.0;
-    println!("mem-sites {label}: heap live {:.0} MiB, in allocations of {} KiB or more {:.0} MiB", mib(all), min_bytes() / 1024, mib(big));
+    println!(
+        "mem-sites {label}: heap live {:.0} MiB, in allocations of {} KiB or more {:.0} MiB",
+        mib(all),
+        min_bytes() / 1024,
+        mib(big)
+    );
     for (k, (live, count, peak, rest)) in v.into_iter().take(top) {
-        println!("  {:8.1} MiB live in {count:6} (peak sum {:8.1})  {k}  <- {rest}", mib(live), mib(peak));
+        println!(
+            "  {:8.1} MiB live in {count:6} (peak sum {:8.1})  {k}  <- {rest}",
+            mib(live),
+            mib(peak)
+        );
     }
     INSIDE.set(false);
 }
@@ -190,7 +227,13 @@ pub fn tick(time_s: f64, holders: &str) {
     let (all, big) = live();
     let (_, private) = crate::fly::play::start::memory_bytes();
     let mib = |b: i64| b as f64 / 1048576.0;
-    println!("  mem-sites t {time_s:5.1} s private {:.0} MiB = heap live {:.0} MiB (big {:.0}) + not heap {:.0} MiB", mib(private as i64), mib(all), mib(big), mib(private as i64 - all));
+    println!(
+        "  mem-sites t {time_s:5.1} s private {:.0} MiB = heap live {:.0} MiB (big {:.0}) + not heap {:.0} MiB",
+        mib(private as i64),
+        mib(all),
+        mib(big),
+        mib(private as i64 - all)
+    );
     println!("  mem-sites holders: {holders}");
     if time_s as i64 >= NEXT_FULL.load(Ordering::Relaxed) {
         NEXT_FULL.fetch_add(60, Ordering::Relaxed);
@@ -257,7 +300,11 @@ pub fn regions(label: &str) {
         if *commit == 0 {
             continue;
         }
-        let class = if *guard { "thread stack".to_string() } else { format!("protect {protect:#x}") };
+        let class = if *guard {
+            "thread stack".to_string()
+        } else {
+            format!("protect {protect:#x}")
+        };
         let c = classes.entry(class.clone()).or_default();
         c.0 += commit;
         c.1 += 1;
@@ -265,7 +312,12 @@ pub fn regions(label: &str) {
     }
     let total: u64 = rows.iter().map(|r| r.0).sum();
     let (heap, _) = live();
-    println!("mem-sites regions {label}: private committed {:.0} MiB in {} allocations; Rust heap live {:.0} MiB", mib(total), rows.len(), heap as f64 / 1048576.0);
+    println!(
+        "mem-sites regions {label}: private committed {:.0} MiB in {} allocations; Rust heap live {:.0} MiB",
+        mib(total),
+        rows.len(),
+        heap as f64 / 1048576.0
+    );
     let mut classes: Vec<_> = classes.into_iter().collect();
     classes.sort_by(|a, b| b.1.0.cmp(&a.1.0));
     for (class, (bytes, n)) in classes {
@@ -283,10 +335,18 @@ pub fn regions(label: &str) {
     let mut sizes: Vec<_> = sizes.into_iter().collect();
     sizes.sort_by(|a, b| b.0.cmp(&a.0));
     for (bucket, (n, bytes)) in sizes.iter().take(12) {
-        println!("  committed up to {:9.2} MiB: {n:6} allocations, {:9.1} MiB", mib(*bucket), mib(*bytes));
+        println!(
+            "  committed up to {:9.2} MiB: {n:6} allocations, {:9.1} MiB",
+            mib(*bucket),
+            mib(*bytes)
+        );
     }
     for (commit, span, class, base) in rows.iter().take(15) {
-        println!("  {:9.1} MiB committed of {:9.1} MiB at {base:#x}  {class}", mib(*commit), mib(*span));
+        println!(
+            "  {:9.1} MiB committed of {:9.1} MiB at {base:#x}  {class}",
+            mib(*commit),
+            mib(*span)
+        );
     }
     INSIDE.set(false);
 }

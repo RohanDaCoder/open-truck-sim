@@ -33,12 +33,27 @@ fn main() -> Result<()> {
         std::process::exit(3);
     });
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let game = take(&mut args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).context("--game")?;
+    let game = take(&mut args, "--game")
+        .or_else(|| std::env::var("WTS_GAME").ok())
+        .context("--game")?;
     let cook = PathBuf::from(take(&mut args, "--cook").context("--cook")?);
     let map = take(&mut args, "--map").unwrap_or_else(|| "usa".into());
-    let num = |args: &mut Vec<String>, k: &str, d: f64| take(args, k).and_then(|a| a.parse().ok()).unwrap_or(d);
-    let (half, step, top, bottom, gap) = (num(&mut args, "--half", 10.0), num(&mut args, "--step", 1.0), num(&mut args, "--top", 6.0), num(&mut args, "--bottom", 6.0), num(&mut args, "--gap", 0.3));
-    let p: Vec<f64> = args.first().context("X,Y,Z")?.split(',').filter_map(|x| x.parse().ok()).collect();
+    let num = |args: &mut Vec<String>, k: &str, d: f64| {
+        take(args, k).and_then(|a| a.parse().ok()).unwrap_or(d)
+    };
+    let (half, step, top, bottom, gap) = (
+        num(&mut args, "--half", 10.0),
+        num(&mut args, "--step", 1.0),
+        num(&mut args, "--top", 6.0),
+        num(&mut args, "--bottom", 6.0),
+        num(&mut args, "--gap", 0.3),
+    );
+    let p: Vec<f64> = args
+        .first()
+        .context("X,Y,Z")?
+        .split(',')
+        .filter_map(|x| x.parse().ok())
+        .collect();
     anyhow::ensure!(p.len() == 3, "X,Y,Z");
     wts_trace::init("main");
     let vfs = Arc::new(Vfs::open(game.as_ref()).with_context(|| game.clone())?);
@@ -48,12 +63,18 @@ fn main() -> Result<()> {
     let builder = SectorBuilder::new(vfs, defs, &cook.join("index.wtsi"), &jobs, &map, &scratch)?;
     let store = wts_cook::open(&cook.join("index.wtsi"))?;
     let mut sectors: Vec<Arc<SectorCollision>> = Vec::new();
-    let (lo, hi) = (sector_of(p[0] - half, p[2] - half), sector_of(p[0] + half, p[2] + half));
+    let (lo, hi) = (
+        sector_of(p[0] - half, p[2] - half),
+        sector_of(p[0] + half, p[2] + half),
+    );
     for x in lo.x..=hi.x {
         for z in lo.z..=hi.z {
             let id = wts_stream::SectorId::new(x, z);
             if builder.sectors().any(|s| s == id) {
-                sectors.push(Arc::new(SectorCollision::build(&builder.build_cold(id)?, Some(&store))));
+                sectors.push(Arc::new(SectorCollision::build(
+                    &builder.build_cold(id)?,
+                    Some(&store),
+                )));
             }
         }
     }
@@ -67,7 +88,16 @@ fn main() -> Result<()> {
             let mut hits: Vec<(f64, f32)> = Vec::new();
             let mut y = from[1];
             while y > p[1] - bottom {
-                let best = sectors.iter().filter_map(|s| s.cast([from[0], y, from[2]], [0.0, -1.0, 0.0], (y - (p[1] - bottom)) as f32)).min_by(|a, b| a.distance.total_cmp(&b.distance));
+                let best = sectors
+                    .iter()
+                    .filter_map(|s| {
+                        s.cast(
+                            [from[0], y, from[2]],
+                            [0.0, -1.0, 0.0],
+                            (y - (p[1] - bottom)) as f32,
+                        )
+                    })
+                    .min_by(|a, b| a.distance.total_cmp(&b.distance));
                 let Some(h) = best else { break };
                 hits.push((y - f64::from(h.distance), h.normal[1]));
                 y -= f64::from(h.distance) + 0.01;
@@ -75,7 +105,10 @@ fn main() -> Result<()> {
             let near = hits.iter().map(|h| h.0).fold(f64::MAX, f64::min);
             if hits.len() > 1 || hits.iter().any(|h| (h.0 - near).abs() > gap) {
                 cells += 1;
-                let list: Vec<String> = hits.iter().map(|(y, n)| format!("{y:.2}(n{n:.2})")).collect();
+                let list: Vec<String> = hits
+                    .iter()
+                    .map(|(y, n)| format!("{y:.2}(n{n:.2})"))
+                    .collect();
                 println!("{:.1},{:.1}: {}", p[0] + x, p[2] + z, list.join(" "));
             }
             z += step;

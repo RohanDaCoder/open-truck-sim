@@ -37,7 +37,10 @@ fn read(p: &Path) -> Result<container::Decoded, Error> {
 /// Unescapes a quoted text string (`"..."`, `\"`, `\`, `\xNN`).
 pub fn unquote(s: &str) -> String {
     let s = s.trim();
-    let s = s.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(s);
+    let s = s
+        .strip_prefix('"')
+        .and_then(|x| x.strip_suffix('"'))
+        .unwrap_or(s);
     let mut out = Vec::with_capacity(s.len());
     let b = s.as_bytes();
     let mut i = 0;
@@ -105,14 +108,20 @@ impl Profile {
         let p = dir.join("profile.sii");
         let d = read(&p)?;
         let t = TextDoc::parse(&String::from_utf8_lossy(&d.bytes));
-        let u = t.unit("user_profile").ok_or(Error::Missing(p.clone(), "user_profile"))?;
+        let u = t
+            .unit("user_profile")
+            .ok_or(Error::Missing(p.clone(), "user_profile"))?;
         let get = |k| u.get(k).unwrap_or("");
         let map_path = unquote(get("map_path"));
         Ok(Profile {
             dir: dir.into(),
             name: unquote(get("profile_name")),
             company_name: unquote(get("company_name")),
-            map: if map_path.contains("usa") { "usa".into() } else { "europe".into() },
+            map: if map_path.contains("usa") {
+                "usa".into()
+            } else {
+                "europe".into()
+            },
             face: unquote(get("face")),
             brand: unquote(get("brand")),
             experience: get("cached_experience").parse().unwrap_or(0),
@@ -130,11 +139,17 @@ impl Profile {
             return Err(Error::Exists(new.name.clone()));
         }
         std::fs::create_dir_all(dir.join("save")).map_err(|e| Error::Io(dir.clone(), e))?;
-        write_atomic(&dir.join("profile.sii"), new_profile_text(new, now_unix).as_bytes())?;
+        write_atomic(
+            &dir.join("profile.sii"),
+            new_profile_text(new, now_unix).as_bytes(),
+        )?;
         write_atomic(&dir.join("config.cfg"), NEW_PROFILE_CONFIG.as_bytes())?;
         // A new profile has not been through the Input Wizard (spec new-game.md 10.17).
-        write_atomic(&dir.join("config_local.cfg"), b"uset g_input_configured \"0\"
-")?;
+        write_atomic(
+            &dir.join("config_local.cfg"),
+            b"uset g_input_configured \"0\"
+",
+        )?;
         Profile::open(&dir)
     }
 
@@ -145,7 +160,10 @@ impl Profile {
 
     /// Company Branding confirmed: stores the company name and logo token.
     pub fn set_company(&self, name: &str, logo: &str) -> Result<(), Error> {
-        self.edit_profile(&[("company_name", crate::text::quote_str(name)), ("logo", crate::text::quote_str(logo))])
+        self.edit_profile(&[
+            ("company_name", crate::text::quote_str(name)),
+            ("logo", crate::text::quote_str(logo)),
+        ])
     }
 
     /// Replaces the values of existing `user_profile` fields and writes the file back as text.
@@ -153,7 +171,11 @@ impl Profile {
         let path = self.dir.join("profile.sii");
         let d = read(&path)?;
         let mut t = TextDoc::parse(&String::from_utf8_lossy(&d.bytes));
-        let u = t.units.iter().position(|u| u.kind == "user_profile").ok_or(Error::Missing(path.clone(), "user_profile"))?;
+        let u = t
+            .units
+            .iter()
+            .position(|u| u.kind == "user_profile")
+            .ok_or(Error::Missing(path.clone(), "user_profile"))?;
         for (k, v) in fields {
             if !t.set(u, k, v) {
                 return Err(Error::Missing(path, "profile field"));
@@ -170,15 +192,25 @@ impl Profile {
         let path = self.dir.join("profile.sii");
         let d = read(&path)?;
         let mut t = TextDoc::parse(&String::from_utf8_lossy(&d.bytes));
-        let u = t.units.iter().position(|u| u.kind == "user_profile").ok_or(Error::Missing(path.clone(), "user_profile"))?;
-        let old: u64 = t.units[u].get("customization").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        let u = t
+            .units
+            .iter()
+            .position(|u| u.kind == "user_profile")
+            .ok_or(Error::Missing(path.clone(), "user_profile"))?;
+        let old: u64 = t.units[u]
+            .get("customization")
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0);
         let mut set = |k: String, v: String| {
             // A profile from stock always has these; a hand-made one without them is left as it is.
             t.set(u, &k, &v);
         };
         set("cached_experience".into(), m.experience.to_string());
         set("cached_distance".into(), m.distance.to_string());
-        set("customization".into(), old.max(u64::from(m.game_time)).to_string());
+        set(
+            "customization".into(),
+            old.max(u64::from(m.game_time)).to_string(),
+        );
         for (i, v) in m.relations.iter().enumerate() {
             set(format!("cached_stats[{i}]"), v.to_string());
         }
@@ -202,32 +234,52 @@ impl Profile {
 
     /// Whether the Input Wizard has run for this profile: `g_input_configured` of `config_local.cfg` is "1".
     pub fn input_configured(&self) -> bool {
-        std::fs::read_to_string(self.dir.join("config_local.cfg")).is_ok_and(|t| t.lines().any(|l| l.contains("g_input_configured") && l.contains("\"1\"")))
+        std::fs::read_to_string(self.dir.join("config_local.cfg")).is_ok_and(|t| {
+            t.lines()
+                .any(|l| l.contains("g_input_configured") && l.contains("\"1\""))
+        })
     }
 
     /// Records that the Input Wizard ran (or was skipped).
     pub fn set_input_configured(&self) -> Result<(), Error> {
         let path = self.dir.join("config_local.cfg");
         let old = std::fs::read_to_string(&path).unwrap_or_default();
-        let mut text: String = old.lines().filter(|l| !l.contains("g_input_configured")).map(|l| format!("{l}
-")).collect();
-        text.push_str("uset g_input_configured \"1\"
-");
+        let mut text: String = old
+            .lines()
+            .filter(|l| !l.contains("g_input_configured"))
+            .map(|l| {
+                format!(
+                    "{l}
+"
+                )
+            })
+            .collect();
+        text.push_str(
+            "uset g_input_configured \"1\"
+",
+        );
         write_atomic(&path, text.as_bytes())
     }
 
     /// Every profile folder under `<home>/profiles`.
 
     pub fn list(profiles: &Path) -> Vec<Profile> {
-        let Ok(rd) = std::fs::read_dir(profiles) else { return vec![] };
-        let mut v: Vec<Profile> = rd.flatten().filter_map(|e| Profile::open(&e.path()).ok()).collect();
+        let Ok(rd) = std::fs::read_dir(profiles) else {
+            return vec![];
+        };
+        let mut v: Vec<Profile> = rd
+            .flatten()
+            .filter_map(|e| Profile::open(&e.path()).ok())
+            .collect();
         v.sort_by(|a, b| a.name.cmp(&b.name));
         v
     }
 
     /// Save slots, newest first.
     pub fn saves(&self) -> Vec<SaveSlot> {
-        let Ok(rd) = std::fs::read_dir(self.dir.join("save")) else { return vec![] };
+        let Ok(rd) = std::fs::read_dir(self.dir.join("save")) else {
+            return vec![];
+        };
         let mut v: Vec<SaveSlot> = rd
             .flatten()
             .filter_map(|e| {
@@ -253,7 +305,9 @@ impl Profile {
         let p = self.dir.join("profile.sii");
         let d = read(&p)?;
         let t = TextDoc::parse(&String::from_utf8_lossy(&d.bytes));
-        let u = t.unit("user_profile").ok_or(Error::Missing(p, "user_profile"))?;
+        let u = t
+            .unit("user_profile")
+            .ok_or(Error::Missing(p, "user_profile"))?;
         Ok(u.array("active_mods")
             .into_iter()
             .map(|v| {
@@ -271,7 +325,8 @@ impl Profile {
     pub fn set_active_mods(&self, mods: &[(String, String)]) -> Result<(), Error> {
         let p = self.dir.join("profile.sii");
         let d = read(&p)?;
-        let text = with_active_mods(&String::from_utf8_lossy(&d.bytes), mods).ok_or(Error::Missing(p.clone(), "user_profile"))?;
+        let text = with_active_mods(&String::from_utf8_lossy(&d.bytes), mods)
+            .ok_or(Error::Missing(p.clone(), "user_profile"))?;
         write_atomic(&p, text.as_bytes())
     }
 
@@ -282,18 +337,34 @@ impl Profile {
     /// Writes `game` into `slot` (BSII, or text when it was read from text) with an `info.sii` named
     /// `name`. The info starts from `template`'s (the source save: its dependencies and explored ratio,
     /// save-delivery.md 10.5), else the slot's own; the mirror fields come from `game`.
-    pub fn write_game(&self, slot: &str, template: &str, game: &GameSave, name: &str, now_unix: u64) -> Result<(), Error> {
+    pub fn write_game(
+        &self,
+        slot: &str,
+        template: &str,
+        game: &GameSave,
+        name: &str,
+        now_unix: u64,
+    ) -> Result<(), Error> {
         let dir = self.dir.join("save").join(slot);
         std::fs::create_dir_all(&dir).map_err(|e| Error::Io(dir.clone(), e))?;
-        let src = [self.dir.join("save").join(template).join("info.sii"), dir.join("info.sii")]
-            .into_iter()
-            .find(|p| p.is_file())
-            .ok_or(Error::Missing(dir.join("info.sii"), "info.sii template"))?;
+        let src = [
+            self.dir.join("save").join(template).join("info.sii"),
+            dir.join("info.sii"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or(Error::Missing(dir.join("info.sii"), "info.sii template"))?;
         let d = read(&src)?;
         let mut info = TextDoc::parse(&String::from_utf8_lossy(&d.bytes));
-        let ui = info.units.iter().position(|u| u.kind == "save_container").ok_or(Error::Missing(src.clone(), "save_container"))?;
+        let ui = info
+            .units
+            .iter()
+            .position(|u| u.kind == "save_container")
+            .ok_or(Error::Missing(src.clone(), "save_container"))?;
         // The clock alone: a summary fails on any missing unit or field and would write 0.
-        let game_time = game.game_time().map_err(|e| Error::Game(dir.join("game.sii"), e))?;
+        let game_time = game
+            .game_time()
+            .map_err(|e| Error::Game(dir.join("game.sii"), e))?;
         let sum = game.summary().ok();
         info.set(ui, "name", &crate::text::quote_str(name));
         info.set(ui, "time", &game_time.to_string());
@@ -306,13 +377,24 @@ impl Profile {
             info.set(ui, "info_players_experience", &s.xp.to_string());
         }
         if let Ok(counts) = game.info_counts() {
-            for (f, v) in ["info_visited_cities", "info_unlocked_dealers", "info_unlocked_recruitments"].into_iter().zip(counts) {
+            for (f, v) in [
+                "info_visited_cities",
+                "info_unlocked_dealers",
+                "info_unlocked_recruitments",
+            ]
+            .into_iter()
+            .zip(counts)
+            {
                 if let Some(v) = v {
                     info.set(ui, f, &v.to_string());
                 }
             }
         }
-        let bytes = if game.is_text() { crate::text::to_text(&game.doc).into_bytes() } else { game.doc.to_bytes() };
+        let bytes = if game.is_text() {
+            crate::text::to_text(&game.doc).into_bytes()
+        } else {
+            game.doc.to_bytes()
+        };
         write_atomic(&dir.join("game.sii"), &bytes)?;
         write_atomic(&dir.join("info.sii"), info.to_string().as_bytes())?;
         // A save without the units the mirror reads (a hand-made one) leaves the profile as it was.
@@ -326,12 +408,27 @@ impl Profile {
     /// `autosave_job`): ten folders, `base` and `base_1` to `base_9`; the first with no save,
     /// else the one with the oldest `file_time` (menus-and-autosave.md 4.12).
     pub fn next_rotating_slot(&self, base: &str) -> String {
-        let names = (0..ROTATING_SLOTS).map(|i| if i == 0 { base.to_string() } else { format!("{base}_{i}") });
+        let names = (0..ROTATING_SLOTS).map(|i| {
+            if i == 0 {
+                base.to_string()
+            } else {
+                format!("{base}_{i}")
+            }
+        });
         let mut oldest: Option<(u64, String)> = None;
         for name in names {
             let info = self.dir.join("save").join(&name).join("info.sii");
-            let Some(t) = read(&info).ok().map(|d| TextDoc::parse(&String::from_utf8_lossy(&d.bytes))) else { return name };
-            let ft = t.unit("save_container").and_then(|u| u.get("file_time")).and_then(|x| x.parse().ok()).unwrap_or(0);
+            let Some(t) = read(&info)
+                .ok()
+                .map(|d| TextDoc::parse(&String::from_utf8_lossy(&d.bytes)))
+            else {
+                return name;
+            };
+            let ft = t
+                .unit("save_container")
+                .and_then(|u| u.get("file_time"))
+                .and_then(|x| x.parse().ok())
+                .unwrap_or(0);
             if oldest.as_ref().is_none_or(|o| ft < o.0) {
                 oldest = Some((ft, name));
             }
@@ -347,11 +444,17 @@ pub const ROTATING_SLOTS: usize = 10;
 fn with_active_mods(text: &str, mods: &[(String, String)]) -> Option<String> {
     let ours = |line: &str| {
         let key = line.split_once(':').map_or("", |(k, _)| k.trim());
-        key == "active_mods" || key.strip_prefix("active_mods[").is_some_and(|k| k.ends_with(']'))
+        key == "active_mods"
+            || key
+                .strip_prefix("active_mods[")
+                .is_some_and(|k| k.ends_with(']'))
     };
     let mut array = format!(" active_mods: {}\n", mods.len());
     for (i, (id, name)) in mods.iter().enumerate() {
-        array.push_str(&format!(" active_mods[{i}]: {}\n", crate::text::quote_str(&format!("{id}|{name}"))));
+        array.push_str(&format!(
+            " active_mods[{i}]: {}\n",
+            crate::text::quote_str(&format!("{id}|{name}"))
+        ));
     }
     let mut out = String::with_capacity(text.len() + array.len());
     let (mut inside, mut found, mut written) = (false, false, false);
@@ -380,14 +483,21 @@ fn with_active_mods(text: &str, mods: &[(String, String)]) -> Option<String> {
 
 /// The text of a fresh `profile.sii`, in the order the game writes its fields.
 fn new_profile_text(n: &NewProfile, now_unix: u64) -> String {
-    let mut t = String::from("SiiNunit
+    let mut t = String::from(
+        "SiiNunit
 {
-");
+",
+    );
     // The unit name is a random 64-bit id in stock; the time and face make ours unique per profile.
-    let id = (now_unix << 16 ^ u64::from(n.face) << 1 ^ u64::from(n.male)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    t.push_str(&format!("user_profile : {} {{
-", crate::bsii::nameless_text(id)));
-    t.push_str(&format!(" face: {}
+    let id = (now_unix << 16 ^ u64::from(n.face) << 1 ^ u64::from(n.male))
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    t.push_str(&format!(
+        "user_profile : {} {{
+",
+        crate::bsii::nameless_text(id)
+    ));
+    t.push_str(&format!(
+        " face: {}
  brand: \"\"
  map_path: {}
  logo: \"\"
@@ -395,28 +505,46 @@ fn new_profile_text(n: &NewProfile, now_unix: u64) -> String {
  male: {}
  cached_experience: 0
  cached_distance: 0
-", n.face, crate::text::quote_str(&n.map_path), n.male));
-    t.push_str(" user_data: 22
-");
+",
+        n.face,
+        crate::text::quote_str(&n.map_path),
+        n.male
+    ));
+    t.push_str(
+        " user_data: 22
+",
+    );
     for i in 0..22 {
-        t.push_str(&format!(" user_data[{i}]: {}
-", if i == 20 { "0" } else { "\"\"" }));
+        t.push_str(&format!(
+            " user_data[{i}]: {}
+",
+            if i == 20 { "0" } else { "\"\"" }
+        ));
     }
-    t.push_str(" active_mods: 0
+    t.push_str(
+        " active_mods: 0
  customization: 0
  cached_stats: 20
-");
+",
+    );
     for i in 0..20 {
-        t.push_str(&format!(" cached_stats[{i}]: 0
-"));
+        t.push_str(&format!(
+            " cached_stats[{i}]: 0
+"
+        ));
     }
-    t.push_str(" cached_discovery: 800
-");
+    t.push_str(
+        " cached_discovery: 800
+",
+    );
     for i in 0..800 {
-        t.push_str(&format!(" cached_discovery[{i}]: 0
-"));
+        t.push_str(&format!(
+            " cached_discovery[{i}]: 0
+"
+        ));
     }
-    t.push_str(&format!(" version: 6
+    t.push_str(&format!(
+        " version: 6
  online_user_name: \"\"
  online_password: \"\"
  profile_name: {}
@@ -425,7 +553,9 @@ fn new_profile_text(n: &NewProfile, now_unix: u64) -> String {
 }}
 
 }}
-", crate::text::quote_str(&n.name)));
+",
+        crate::text::quote_str(&n.name)
+    ));
     t
 }
 
@@ -461,23 +591,44 @@ mod tests {
     fn new_profile_reads_back_and_refuses_a_second_one() {
         let dir = std::env::temp_dir().join(format!("wts-save-create-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let new = NewProfile { name: "Test Driver".into(), face: 10, male: false, map_path: "/map/usa.mbd".into() };
+        let new = NewProfile {
+            name: "Test Driver".into(),
+            face: 10,
+            male: false,
+            map_path: "/map/usa.mbd".into(),
+        };
         let p = Profile::create(&dir, &new, 1_796_659_578).unwrap();
-        assert_eq!((p.name.as_str(), p.map.as_str(), p.experience, p.brand.as_str()), ("Test Driver", "usa", 0, ""));
+        assert_eq!(
+            (
+                p.name.as_str(),
+                p.map.as_str(),
+                p.experience,
+                p.brand.as_str()
+            ),
+            ("Test Driver", "usa", 0, "")
+        );
         assert!(p.dir.ends_with(folder_name("Test Driver")));
         assert!(p.saves().is_empty());
         assert_eq!(p.active_mods().unwrap(), vec![]);
         assert!(!p.input_configured());
         p.set_input_configured().unwrap();
         assert!(p.input_configured());
-        assert!(matches!(Profile::create(&dir, &new, 1), Err(Error::Exists(_))));
+        assert!(matches!(
+            Profile::create(&dir, &new, 1),
+            Err(Error::Exists(_))
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn temp_profile(tag: &str) -> (PathBuf, Profile) {
         let dir = std::env::temp_dir().join(format!("wts-save-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let new = NewProfile { name: "Test Driver".into(), face: 10, male: false, map_path: "/map/usa.mbd".into() };
+        let new = NewProfile {
+            name: "Test Driver".into(),
+            face: 10,
+            male: false,
+            map_path: "/map/usa.mbd".into(),
+        };
         let p = Profile::create(&dir, &new, 1_796_659_578).unwrap();
         (dir, p)
     }
@@ -485,10 +636,18 @@ mod tests {
     #[test]
     fn creation_leaves_no_atomic_files_and_writes_the_new_profile_config() {
         let (dir, p) = temp_profile("atomic");
-        let names: Vec<String> = std::fs::read_dir(&p.dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        let names: Vec<String> = std::fs::read_dir(&p.dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
         assert!(names.iter().all(|n| !n.ends_with(".atomic")), "{names:?}");
         let cfg = std::fs::read_to_string(p.dir.join("config.cfg")).unwrap();
-        for line in ["uset g_show_tutorial_hints \"1\"", "uset g_input_configured \"0\"", "uset g_park_brake_init \"0\""] {
+        for line in [
+            "uset g_show_tutorial_hints \"1\"",
+            "uset g_input_configured \"0\"",
+            "uset g_park_brake_init \"0\"",
+        ] {
             assert!(cfg.contains(line), "{line}");
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -500,7 +659,10 @@ mod tests {
         p.set_brand("volvo_vnr_e").unwrap();
         p.set_company("Acme Freight", "logo_3").unwrap();
         let back = Profile::open(&p.dir).unwrap();
-        assert_eq!((back.brand.as_str(), back.company_name.as_str()), ("volvo_vnr_e", "Acme Freight"));
+        assert_eq!(
+            (back.brand.as_str(), back.company_name.as_str()),
+            ("volvo_vnr_e", "Acme Freight")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -508,7 +670,10 @@ mod tests {
     #[test]
     fn a_game_save_refreshes_the_mirror_fields_and_adds_none() {
         let (dir, p) = temp_profile("mirror");
-        let fields_before = std::fs::read_to_string(p.dir.join("profile.sii")).unwrap().lines().count();
+        let fields_before = std::fs::read_to_string(p.dir.join("profile.sii"))
+            .unwrap()
+            .lines()
+            .count();
         let m = crate::game::ProfileMirror {
             experience: 0,
             distance: 0,
@@ -526,24 +691,55 @@ mod tests {
         };
         p.refresh_profile(&m, 1_796_659_828).unwrap();
         let text = std::fs::read_to_string(p.dir.join("profile.sii")).unwrap();
-        assert_eq!(text.lines().count(), fields_before, "no field added or removed");
-        for line in [" user_data[7]: 1", " user_data[9]: 1", " customization: 601", " cached_stats[19]: 62", " save_time: 1796659828", " user_data[20]: 0"] {
+        assert_eq!(
+            text.lines().count(),
+            fields_before,
+            "no field added or removed"
+        );
+        for line in [
+            " user_data[7]: 1",
+            " user_data[9]: 1",
+            " customization: 601",
+            " cached_stats[19]: 62",
+            " save_time: 1796659828",
+            " user_data[20]: 0",
+        ] {
             assert!(text.lines().any(|l| l == line), "missing {line}");
         }
         // customization keeps the largest game time any save had
-        p.refresh_profile(&crate::game::ProfileMirror { game_time: 500, ..m }, 1_796_660_000).unwrap();
-        assert!(std::fs::read_to_string(p.dir.join("profile.sii")).unwrap().contains(" customization: 601"));
+        p.refresh_profile(
+            &crate::game::ProfileMirror {
+                game_time: 500,
+                ..m
+            },
+            1_796_660_000,
+        )
+        .unwrap();
+        assert!(
+            std::fs::read_to_string(p.dir.join("profile.sii"))
+                .unwrap()
+                .contains(" customization: 601")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn active_mods_replaced_in_place() {
-
         let text = "SiiNunit\n{\nuser_profile : _nameless.1 {\n face: empty\n active_mods: 1\n active_mods[0]: \"old|Old\"\n version: 6\n}\n\n}\n";
-        let new = with_active_mods(text, &[("a".into(), "A one".into()), ("b".into(), "B".into())]).unwrap();
+        let new = with_active_mods(
+            text,
+            &[("a".into(), "A one".into()), ("b".into(), "B".into())],
+        )
+        .unwrap();
         assert!(new.contains(" active_mods: 2\n active_mods[0]: \"a|A one\"\n active_mods[1]: \"b|B\"\n version: 6\n"), "{new}");
         assert!(!new.contains("old"));
-        assert_eq!(with_active_mods(&new, &[]).unwrap(), text.replace(" active_mods: 1\n active_mods[0]: \"old|Old\"\n", " active_mods: 0\n"));
+        assert_eq!(
+            with_active_mods(&new, &[]).unwrap(),
+            text.replace(
+                " active_mods: 1\n active_mods[0]: \"old|Old\"\n",
+                " active_mods: 0\n"
+            )
+        );
         assert!(with_active_mods("SiiNunit\n{\n}\n", &[]).is_none());
     }
 }
@@ -553,11 +749,14 @@ pub fn load_game_file(p: &Path) -> Result<GameSave, Error> {
     let d = read(p)?;
     if crate::from_text::is_text(&d.bytes) {
         // g_save_format 2 (save-format.md 2.5): text inside ScsC, written back as text.
-        let doc = crate::from_text::to_document(&String::from_utf8_lossy(&d.bytes)).map_err(|e| Error::Text(p.to_path_buf(), e.to_string()))?;
+        let doc = crate::from_text::to_document(&String::from_utf8_lossy(&d.bytes))
+            .map_err(|e| Error::Text(p.to_path_buf(), e.to_string()))?;
         return Ok(GameSave::from_text(doc));
     }
     if !d.bytes.starts_with(b"BSII") {
         return Err(Error::NotBinary(p.to_path_buf()));
     }
-    Ok(GameSave::new(Document::parse(&d.bytes).map_err(|e| Error::Bsii(p.to_path_buf(), e))?))
+    Ok(GameSave::new(
+        Document::parse(&d.bytes).map_err(|e| Error::Bsii(p.to_path_buf(), e))?,
+    ))
 }

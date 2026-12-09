@@ -31,7 +31,10 @@ impl Character {
     /// From two uniform draws in [0, 1).
     pub fn new(u1: f32, u2: f32, trailer: bool) -> Character {
         let s = shape(u1, k::AI_SAFETY_MODIFIER);
-        let p = shape((u2 + if trailer { 0.2 } else { 0.0 }).min(1.0), k::AI_PATIENCE_MODIFIER);
+        let p = shape(
+            (u2 + if trailer { 0.2 } else { 0.0 }).min(1.0),
+            k::AI_PATIENCE_MODIFIER,
+        );
         Character { s, p }
     }
 
@@ -45,22 +48,42 @@ impl Character {
     }
     /// `ai_deceleration_coef`, reversed: careful drivers plan gentler braking.
     pub fn deceleration_coef(&self) -> f32 {
-        lerp(k::AI_DECELERATION_COEF[1], k::AI_DECELERATION_COEF[0], self.s)
+        lerp(
+            k::AI_DECELERATION_COEF[1],
+            k::AI_DECELERATION_COEF[0],
+            self.s,
+        )
     }
     /// `ai_speed_coef_curvature`, reversed.
     pub fn curvature_coef(&self) -> f32 {
-        lerp(k::AI_SPEED_COEF_CURVATURE[1], k::AI_SPEED_COEF_CURVATURE[0], self.s)
+        lerp(
+            k::AI_SPEED_COEF_CURVATURE[1],
+            k::AI_SPEED_COEF_CURVATURE[0],
+            self.s,
+        )
     }
     /// `ai_speed_coef_dangerous_actor`, reversed.
     pub fn dangerous_actor_coef(&self) -> f32 {
-        lerp(k::AI_SPEED_COEF_DANGEROUS_ACTOR[1], k::AI_SPEED_COEF_DANGEROUS_ACTOR[0], self.s)
+        lerp(
+            k::AI_SPEED_COEF_DANGEROUS_ACTOR[1],
+            k::AI_SPEED_COEF_DANGEROUS_ACTOR[0],
+            self.s,
+        )
     }
     /// `ai_speed_coef_sunlight`, `_wetness`, `_fog`, each reversed.
     pub fn sunlight_coef(&self) -> f32 {
-        lerp(k::AI_SPEED_COEF_SUNLIGHT[1], k::AI_SPEED_COEF_SUNLIGHT[0], self.s)
+        lerp(
+            k::AI_SPEED_COEF_SUNLIGHT[1],
+            k::AI_SPEED_COEF_SUNLIGHT[0],
+            self.s,
+        )
     }
     pub fn wetness_coef(&self) -> f32 {
-        lerp(k::AI_SPEED_COEF_WETNESS[1], k::AI_SPEED_COEF_WETNESS[0], self.s)
+        lerp(
+            k::AI_SPEED_COEF_WETNESS[1],
+            k::AI_SPEED_COEF_WETNESS[0],
+            self.s,
+        )
     }
     pub fn fog_coef(&self) -> f32 {
         lerp(k::AI_SPEED_COEF_FOG[1], k::AI_SPEED_COEF_FOG[0], self.s)
@@ -75,7 +98,11 @@ impl Character {
     }
     /// `ai_speed_coef_preferred`, reversed.
     pub fn preferred_coef(&self) -> f32 {
-        lerp(k::AI_SPEED_COEF_PREFERRED[1], k::AI_SPEED_COEF_PREFERRED[0], self.p)
+        lerp(
+            k::AI_SPEED_COEF_PREFERRED[1],
+            k::AI_SPEED_COEF_PREFERRED[0],
+            self.p,
+        )
     }
 }
 
@@ -111,17 +138,28 @@ mod tests {
     fn lerps_follow_the_measured_ranges_and_directions() {
         let careless = Character { s: 0.0, p: 0.0 };
         let careful = Character { s: 1.0, p: 1.0 };
-        near(careless.spacing_time(), 0.6); near(careful.spacing_time(), 2.0);
-        near(careless.stop_distance(), 0.4); near(careful.stop_distance(), 1.3);
-        near(careless.deceleration_coef(), 0.25); near(careful.deceleration_coef(), 0.1);
-        near(careless.curvature_coef(), 1.1); near(careful.curvature_coef(), 0.9);
-        near(careless.dangerous_actor_coef(), 0.5); near(careful.dangerous_actor_coef(), 0.25);
-        near(careless.sunlight_coef(), 1.0); near(careful.sunlight_coef(), 0.9);
-        near(careless.wetness_coef(), 0.98); near(careful.wetness_coef(), 0.93);
-        near(careless.fog_coef(), 0.95); near(careful.fog_coef(), 0.85);
-        near(careless.patience_time(), 1.0); near(careful.patience_time(), 4.0);
-        near(careless.avoid_speed_coef(), 1.0); near(careful.avoid_speed_coef(), 0.6);
-        near(careless.preferred_coef(), 1.1); near(careful.preferred_coef(), 0.8);
+        near(careless.spacing_time(), 0.6);
+        near(careful.spacing_time(), 2.0);
+        near(careless.stop_distance(), 0.4);
+        near(careful.stop_distance(), 1.3);
+        near(careless.deceleration_coef(), 0.25);
+        near(careful.deceleration_coef(), 0.1);
+        near(careless.curvature_coef(), 1.1);
+        near(careful.curvature_coef(), 0.9);
+        near(careless.dangerous_actor_coef(), 0.5);
+        near(careful.dangerous_actor_coef(), 0.25);
+        near(careless.sunlight_coef(), 1.0);
+        near(careful.sunlight_coef(), 0.9);
+        near(careless.wetness_coef(), 0.98);
+        near(careful.wetness_coef(), 0.93);
+        near(careless.fog_coef(), 0.95);
+        near(careful.fog_coef(), 0.85);
+        near(careless.patience_time(), 1.0);
+        near(careful.patience_time(), 4.0);
+        near(careless.avoid_speed_coef(), 1.0);
+        near(careful.avoid_speed_coef(), 0.6);
+        near(careless.preferred_coef(), 1.1);
+        near(careful.preferred_coef(), 0.8);
     }
 
     #[test]

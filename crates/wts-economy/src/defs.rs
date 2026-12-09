@@ -80,7 +80,11 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn f(&mut self, key: &str) -> f32 {
-        match self.unit.and_then(|u| u.get(key)).and_then(|v| clean(v).parse::<f32>().ok()) {
+        match self
+            .unit
+            .and_then(|u| u.get(key))
+            .and_then(|v| clean(v).parse::<f32>().ok())
+        {
             Some(v) => v,
             None => {
                 self.notes.push(format!("{}: no {key}", self.file));
@@ -89,14 +93,19 @@ impl Reader<'_> {
         }
     }
     fn list(&mut self, key: &str) -> Vec<f32> {
-        let v: Vec<f32> = self.unit.map(|u| u.all(key).filter_map(|v| clean(v).parse().ok()).collect()).unwrap_or_default();
+        let v: Vec<f32> = self
+            .unit
+            .map(|u| u.all(key).filter_map(|v| clean(v).parse().ok()).collect())
+            .unwrap_or_default();
         if v.is_empty() {
             self.notes.push(format!("{}: no {key}[]", self.file));
         }
         v
     }
     fn strings(&mut self, key: &str) -> Vec<String> {
-        self.unit.map(|u| u.all(key).map(|v| clean(v).to_string()).collect()).unwrap_or_default()
+        self.unit
+            .map(|u| u.all(key).map(|v| clean(v).to_string()).collect())
+            .unwrap_or_default()
     }
 }
 
@@ -106,20 +115,33 @@ impl EconomyDefs {
         let mut notes = Vec::new();
         let mut d = EconomyDefs::default();
         {
-            let mut r = Reader { unit: economy.iter().find(|u| u.kind == "economy_data"), file: "economy_data", notes: &mut notes };
+            let mut r = Reader {
+                unit: economy.iter().find(|u| u.kind == "economy_data"),
+                file: "economy_data",
+                notes: &mut notes,
+            };
             d.fixed_revenue = r.f("fixed_revenue");
             d.revenue_coef_per_km = r.f("revenue_coef_per_km");
             d.cargo_market_revenue_coef_per_km = r.f("cargo_market_revenue_coef_per_km");
             d.driver_revenue_coef_per_km = r.f("driver_revenue_coef_per_km");
-            d.driver_cargo_market_revenue_coef_per_km = r.f("driver_cargo_market_revenue_coef_per_km");
+            d.driver_cargo_market_revenue_coef_per_km =
+                r.f("driver_cargo_market_revenue_coef_per_km");
             d.minimal_driver_salary = r.f("minimal_driver_salary");
             d.reward_bonus_level = r.f("reward_bonus_level");
             d.late_delivery_max_overtime = r.list("late_delivery_max_overtime");
             d.cargo_damage_cost = r.f("cargo_damage_cost");
             d.cargo_damage_cost_factor = r.f("cargo_damage_cost_factor");
             d.exp_cargo_delivery = r.f("exp_cargo_delivery");
-            d.exp_park_bonus = [r.f("exp_park_bonus"), r.f("exp_park_bonus_medium"), r.f("exp_park_bonus_hard")];
-            d.exp_park_double_bonus = [r.f("exp_park_double_bonus"), r.f("exp_park_double_bonus_medium"), r.f("exp_park_double_bonus_hard")];
+            d.exp_park_bonus = [
+                r.f("exp_park_bonus"),
+                r.f("exp_park_bonus_medium"),
+                r.f("exp_park_bonus_hard"),
+            ];
+            d.exp_park_double_bonus = [
+                r.f("exp_park_double_bonus"),
+                r.f("exp_park_double_bonus_medium"),
+                r.f("exp_park_double_bonus_hard"),
+            ];
             d.exp_park_load_bonus = r.f("exp_park_load_bonus");
             d.exp_damaged_cargo = r.f("exp_damaged_cargo");
             d.exp_damaged_cargo_factor = r.f("exp_damaged_cargo_factor");
@@ -130,26 +152,52 @@ impl EconomyDefs {
             d.currency_ratio = r.list("currency_ratio");
         }
         {
-            let mut r = Reader { unit: xp.iter().find(|u| u.kind == "xp_level_data"), file: "economy_data_xp", notes: &mut notes };
+            let mut r = Reader {
+                unit: xp.iter().find(|u| u.kind == "xp_level_data"),
+                file: "economy_data_xp",
+                notes: &mut notes,
+            };
             d.level_xp = r.list("level_xp").into_iter().map(|v| v as u32).collect();
         }
         // skills_data -> skill_data -> skill_percentage_increase / additional data, by unit name.
         let root = skills.iter().find(|u| u.kind == "skills_data");
-        let skill = |field: &str| root.and_then(|r| r.get(field)).and_then(|n| named(skills, n));
-        let bonus =|field: &str, notes: &mut Vec<String>| -> (SkillBonus, Option<&Unit>) {
+        let skill = |field: &str| {
+            root.and_then(|r| r.get(field))
+                .and_then(|n| named(skills, n))
+        };
+        let bonus = |field: &str, notes: &mut Vec<String>| -> (SkillBonus, Option<&Unit>) {
             let Some(s) = skill(field) else {
                 notes.push(format!("skill_data: no {field}"));
                 return (SkillBonus::default(), None);
             };
             let table = |k: &str| {
-                s.get(k).and_then(|n| named(skills, n)).map(|u| u.all("percentage_increase_per_rank").filter_map(|v| clean(v).parse().ok()).collect()).unwrap_or_default()
+                s.get(k)
+                    .and_then(|n| named(skills, n))
+                    .map(|u| {
+                        u.all("percentage_increase_per_rank")
+                            .filter_map(|v| clean(v).parse().ok())
+                            .collect()
+                    })
+                    .unwrap_or_default()
             };
             let extra = s.get("additional_data").and_then(|n| named(skills, n));
-            (SkillBonus { xp: table("xp_reward_bonus"), revenue: table("revenue_reward_bonus") }, extra)
+            (
+                SkillBonus {
+                    xp: table("xp_reward_bonus"),
+                    revenue: table("revenue_reward_bonus"),
+                },
+                extra,
+            )
         };
         let (long, long_extra) = bonus("long_distance_skill_data", &mut notes);
         d.long_distance = long;
-        d.long_distance_km = long_extra.map(|u| u.all("max_distance_per_rank").filter_map(|v| clean(v).parse().ok()).collect()).unwrap_or_default();
+        d.long_distance_km = long_extra
+            .map(|u| {
+                u.all("max_distance_per_rank")
+                    .filter_map(|v| clean(v).parse().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
         if d.long_distance_km.is_empty() {
             notes.push("skill_data: no max_distance_per_rank[]".into());
         }
@@ -158,15 +206,30 @@ impl EconomyDefs {
         let (urgent, urgent_extra) = bonus("urgent_job_skill_data", &mut notes);
         d.urgent = urgent;
         {
-            let mut r = Reader { unit: urgent_extra, file: "skill_data urgent", notes: &mut notes };
+            let mut r = Reader {
+                unit: urgent_extra,
+                file: "skill_data urgent",
+                notes: &mut notes,
+            };
             d.important_job_xp_bonus_coef = r.f("important_job_xp_bonus_coef");
             d.important_job_revenue_bonus_coef = r.f("important_job_revenue_bonus_coef");
         }
         d.adr = bonus("adr_skill_data", &mut notes).0;
         let bank_root = bank.iter().find(|u| u.kind == "bank_data");
-        for name in bank_root.map(|b| b.all("loan_offers").collect::<Vec<_>>()).unwrap_or_default() {
-            let mut r = Reader { unit: named(bank, name), file: "bank_data loan", notes: &mut notes };
-            d.loans.push(LoanOffer { amount: r.f("amount") as i64, interest_rate: r.f("interest_rate"), duration_weeks: r.f("duration") as u32 });
+        for name in bank_root
+            .map(|b| b.all("loan_offers").collect::<Vec<_>>())
+            .unwrap_or_default()
+        {
+            let mut r = Reader {
+                unit: named(bank, name),
+                file: "bank_data loan",
+                notes: &mut notes,
+            };
+            d.loans.push(LoanOffer {
+                amount: r.f("amount") as i64,
+                interest_rate: r.f("interest_rate"),
+                duration_weeks: r.f("duration") as u32,
+            });
         }
         if d.loans.is_empty() {
             notes.push("bank_data: no loan_offers[]".into());
@@ -177,7 +240,12 @@ impl EconomyDefs {
 
     pub fn load(vfs: &Vfs) -> Self {
         let u = |name: &str| units(vfs, &format!("/def/{name}.sii"));
-        Self::from_units(&u("economy_data"), &u("economy_data_xp"), &u("skill_data"), &u("bank_data"))
+        Self::from_units(
+            &u("economy_data"),
+            &u("economy_data_xp"),
+            &u("skill_data"),
+            &u("bank_data"),
+        )
     }
 }
 

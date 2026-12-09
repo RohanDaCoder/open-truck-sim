@@ -43,7 +43,11 @@ impl<T> Context<T> for WireResult<T> {
     }
 }
 
-fn section<T: Wire>(r: &mut Reader<'_>, spans: &mut Vec<Span>, label: &'static str) -> ParseResult<T> {
+fn section<T: Wire>(
+    r: &mut Reader<'_>,
+    spans: &mut Vec<Span>,
+    label: &'static str,
+) -> ParseResult<T> {
     spans.push(Span {
         start: r.pos(),
         label,

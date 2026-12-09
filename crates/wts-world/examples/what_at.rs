@@ -50,17 +50,31 @@ fn main() -> Result<()> {
         std::process::exit(3);
     });
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let game = take(&mut args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
-    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| wts_cook::all::DEFAULT_CACHE.into()));
+    let game = take(&mut args, "--game")
+        .or_else(|| std::env::var("WTS_GAME").ok())
+        .unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let cook = PathBuf::from(
+        take(&mut args, "--cook").unwrap_or_else(|| wts_cook::all::DEFAULT_CACHE.into()),
+    );
     let map = take(&mut args, "--map").unwrap_or_else(|| "usa".into());
-    let r: f32 = take(&mut args, "--r").and_then(|a| a.parse().ok()).unwrap_or(2.0);
-    let h: f32 = take(&mut args, "--h").and_then(|a| a.parse().ok()).unwrap_or(3.0);
-    let holes: Option<Vec<f64>> = take(&mut args, "--holes").map(|a| a.split(',').filter_map(|x| x.parse().ok()).collect());
-    let step: f64 = take(&mut args, "--step").and_then(|a| a.parse().ok()).unwrap_or(4.0);
-    let points: Vec<[f64; 3]> = args.iter().filter_map(|a| {
-        let v: Vec<f64> = a.split(',').filter_map(|x| x.parse().ok()).collect();
-        (v.len() == 3).then(|| [v[0], v[1], v[2]])
-    }).collect();
+    let r: f32 = take(&mut args, "--r")
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(2.0);
+    let h: f32 = take(&mut args, "--h")
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(3.0);
+    let holes: Option<Vec<f64>> =
+        take(&mut args, "--holes").map(|a| a.split(',').filter_map(|x| x.parse().ok()).collect());
+    let step: f64 = take(&mut args, "--step")
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(4.0);
+    let points: Vec<[f64; 3]> = args
+        .iter()
+        .filter_map(|a| {
+            let v: Vec<f64> = a.split(',').filter_map(|x| x.parse().ok()).collect();
+            (v.len() == 3).then(|| [v[0], v[1], v[2]])
+        })
+        .collect();
     wts_trace::init("main");
     let vfs = Arc::new(Vfs::open(game.as_ref()).with_context(|| game.clone())?);
     let defs = Arc::new(WorldDefs::load(&vfs));
@@ -74,15 +88,30 @@ fn main() -> Result<()> {
         hole_map(&builder, &store, &known, hv[0], hv[1], hv[2], step)?;
     }
     for p in &points {
-        println!("== {:.1}, {:.1}, {:.1} (box {r} m wide, {h} m high)", p[0], p[1], p[2]);
-        let sec = |x: f64, z: f64| SectorId::new((x / 4000.0).floor() as i32, (z / 4000.0).floor() as i32);
-        let (lo, hi) = (sec(p[0] - 500.0, p[2] - 500.0), sec(p[0] + 500.0, p[2] + 500.0));
-        for id in (lo.x..=hi.x).flat_map(|x| (lo.z..=hi.z).map(move |z| SectorId::new(x, z))).filter(|id| known.contains(id)) {
+        println!(
+            "== {:.1}, {:.1}, {:.1} (box {r} m wide, {h} m high)",
+            p[0], p[1], p[2]
+        );
+        let sec = |x: f64, z: f64| {
+            SectorId::new((x / 4000.0).floor() as i32, (z / 4000.0).floor() as i32)
+        };
+        let (lo, hi) = (
+            sec(p[0] - 500.0, p[2] - 500.0),
+            sec(p[0] + 500.0, p[2] + 500.0),
+        );
+        for id in (lo.x..=hi.x)
+            .flat_map(|x| (lo.z..=hi.z).map(move |z| SectorId::new(x, z)))
+            .filter(|id| known.contains(id))
+        {
             if !packages.contains_key(&id) {
                 packages.insert(id, builder.build_cold(id)?);
             }
             let pkg = &packages[&id];
-            let q = Vec3::new((p[0] - pkg.origin[0]) as f32, (p[1] - pkg.origin[1]) as f32, (p[2] - pkg.origin[2]) as f32);
+            let q = Vec3::new(
+                (p[0] - pkg.origin[0]) as f32,
+                (p[1] - pkg.origin[1]) as f32,
+                (p[2] - pkg.origin[2]) as f32,
+            );
             let (blo, bhi) = (q - Vec3::new(r, h, r), q + Vec3::new(r, h, r));
             let mut dec = Decoder::new()?;
             let mut scratch_mesh = CookedMesh::default();
@@ -98,20 +127,48 @@ fn main() -> Result<()> {
                 at = end;
                 let mut look = |vertices: &[Vertex], indices: &[u32], subs: &[Submesh]| {
                     for d in group {
-                        let (Some(sub), Some(inst)) = (subs.get(d.submesh as usize), pkg.instances.get(d.instance as usize)) else { continue };
+                        let (Some(sub), Some(inst)) = (
+                            subs.get(d.submesh as usize),
+                            pkg.instances.get(d.instance as usize),
+                        ) else {
+                            continue;
+                        };
                         let lod = sub.lods[0];
-                        let Some(idx) = indices.get(lod.first_index as usize..(lod.first_index + lod.index_count) as usize) else { continue };
+                        let Some(idx) = indices.get(
+                            lod.first_index as usize..(lod.first_index + lod.index_count) as usize,
+                        ) else {
+                            continue;
+                        };
                         let local = idx.iter().all(|&i| i < sub.vertex_count);
                         let base = if local { sub.vertex_base as usize } else { 0 };
-                        let (o, bx, by, bz) = (Vec3::from(inst.local), Vec3::from(inst.basis[0]), Vec3::from(inst.basis[1]), Vec3::from(inst.basis[2]));
-                        let place = |i: u32| vertices.get(base + i as usize).map(|v| o + bx * v.pos[0] + by * v.pos[1] + bz * v.pos[2]);
+                        let (o, bx, by, bz) = (
+                            Vec3::from(inst.local),
+                            Vec3::from(inst.basis[0]),
+                            Vec3::from(inst.basis[1]),
+                            Vec3::from(inst.basis[2]),
+                        );
+                        let place = |i: u32| {
+                            vertices
+                                .get(base + i as usize)
+                                .map(|v| o + bx * v.pos[0] + by * v.pos[1] + bz * v.pos[2])
+                        };
                         for t in idx.chunks_exact(3) {
-                            let (Some(a), Some(b), Some(c)) = (place(t[0]), place(t[1]), place(t[2])) else { continue };
+                            let (Some(a), Some(b), Some(c)) =
+                                (place(t[0]), place(t[1]), place(t[2]))
+                            else {
+                                continue;
+                            };
                             let (tlo, thi) = (a.min(b).min(c), a.max(b).max(c));
                             if tlo.cmpgt(bhi).any() || thi.cmplt(blo).any() {
                                 continue;
                             }
-                            let f = found.entry((d.mesh, d.instance, d.material)).or_insert_with(|| Found { min: [f32::MAX; 3], max: [f32::MIN; 3], ..Found::default() });
+                            let f = found
+                                .entry((d.mesh, d.instance, d.material))
+                                .or_insert_with(|| Found {
+                                    min: [f32::MAX; 3],
+                                    max: [f32::MIN; 3],
+                                    ..Found::default()
+                                });
                             f.triangles += 1;
                             for k in 0..3 {
                                 f.min[k] = f.min[k].min(tlo[k]);
@@ -122,37 +179,74 @@ fn main() -> Result<()> {
                             if n.y.abs() > 1e-9 {
                                 let y = a.y - (n.x * (q.x - a.x) + n.z * (q.z - a.z)) / n.y;
                                 let hit = Vec3::new(q.x, y, q.z);
-                                let inside = [(a, b), (b, c), (c, a)].iter().all(|(u, v)| (*v - *u).cross(hit - *u).dot(n) >= -1e-6);
+                                let inside = [(a, b), (b, c), (c, a)]
+                                    .iter()
+                                    .all(|(u, v)| (*v - *u).cross(hit - *u).dot(n) >= -1e-6);
                                 if inside {
-                                    f.crossings.push((y + pkg.origin[1] as f32, n.y / n.length()));
+                                    f.crossings
+                                        .push((y + pkg.origin[1] as f32, n.y / n.length()));
                                 }
                             }
                         }
                     }
                 };
                 if (mesh as usize) < pkg.models.len() {
-                    if let Some(view) = store.mesh(&pkg.models[mesh as usize], &mut dec).and_then(MeshView::new) {
+                    if let Some(view) = store
+                        .mesh(&pkg.models[mesh as usize], &mut dec)
+                        .and_then(MeshView::new)
+                    {
                         look(view.vertices(), view.indices(), view.submeshes());
                     }
                 } else if let Some(i) = pkg.generated_index(mesh) {
                     pkg.decode_mesh(i, &mut scratch_mesh);
-                    look(&scratch_mesh.vertices, &scratch_mesh.indices, &scratch_mesh.submeshes);
+                    look(
+                        &scratch_mesh.vertices,
+                        &scratch_mesh.indices,
+                        &scratch_mesh.submeshes,
+                    );
                 }
             }
             for ((mesh, instance, material), f) in &found {
                 let name = match pkg.models.get(*mesh as usize) {
                     Some(m) => m.clone(),
-                    None => format!("generated {:?}", pkg.generated_index(*mesh).and_then(|i| pkg.mesh_classes.get(i)).copied().unwrap_or_default()),
+                    None => format!(
+                        "generated {:?}",
+                        pkg.generated_index(*mesh)
+                            .and_then(|i| pkg.mesh_classes.get(i))
+                            .copied()
+                            .unwrap_or_default()
+                    ),
                 };
                 let inst = &pkg.instances[*instance as usize];
                 let w = pkg.world(inst);
                 let scale = Vec3::from(inst.basis[0]).length();
-                let cross: String = f.crossings.iter().map(|(y, ny)| format!(" {y:.2}(n.y {ny:+.2})")).collect();
+                let cross: String = f
+                    .crossings
+                    .iter()
+                    .map(|(y, ny)| format!(" {y:.2}(n.y {ny:+.2})"))
+                    .collect();
                 println!(
                     "sec {},{} {name} | {} | instance at {:.1} {:.1} {:.1} scale {scale:.2} | {} tris in the box, x {:.1}..{:.1} y {:.1}..{:.1} z {:.1}..{:.1} | line crosses at:{}",
-                    id.x, id.z, pkg.materials.get(*material as usize).map_or("?", String::as_str), w.x, w.y, w.z, f.triangles,
-                    f64::from(f.min[0]) + pkg.origin[0], f64::from(f.max[0]) + pkg.origin[0], f.min[1], f.max[1], f64::from(f.min[2]) + pkg.origin[2], f64::from(f.max[2]) + pkg.origin[2],
-                    if cross.is_empty() { " nothing".into() } else { cross }
+                    id.x,
+                    id.z,
+                    pkg.materials
+                        .get(*material as usize)
+                        .map_or("?", String::as_str),
+                    w.x,
+                    w.y,
+                    w.z,
+                    f.triangles,
+                    f64::from(f.min[0]) + pkg.origin[0],
+                    f64::from(f.max[0]) + pkg.origin[0],
+                    f.min[1],
+                    f.max[1],
+                    f64::from(f.min[2]) + pkg.origin[2],
+                    f64::from(f.max[2]) + pkg.origin[2],
+                    if cross.is_empty() {
+                        " nothing".into()
+                    } else {
+                        cross
+                    }
                 );
             }
         }
@@ -163,15 +257,30 @@ fn main() -> Result<()> {
 }
 
 /// The `--holes` map: which cells of a square have a surface over or under them.
-fn hole_map(builder: &SectorBuilder, store: &wts_cook::Store, known: &std::collections::BTreeSet<SectorId>, x: f64, z: f64, half: f64, step: f64) -> Result<()> {
+fn hole_map(
+    builder: &SectorBuilder,
+    store: &wts_cook::Store,
+    known: &std::collections::BTreeSet<SectorId>,
+    x: f64,
+    z: f64,
+    half: f64,
+    step: f64,
+) -> Result<()> {
     let n = ((2.0 * half) / step).ceil() as usize;
     let mut hit = vec![false; n * n];
     let (x0, z0) = (x - half, z - half);
-    let sec = |x: f64, z: f64| SectorId::new((x / 4000.0).floor() as i32, (z / 4000.0).floor() as i32);
-    let (lo, hi) = (sec(x0 - 500.0, z0 - 500.0), sec(x + half + 500.0, z + half + 500.0));
+    let sec =
+        |x: f64, z: f64| SectorId::new((x / 4000.0).floor() as i32, (z / 4000.0).floor() as i32);
+    let (lo, hi) = (
+        sec(x0 - 500.0, z0 - 500.0),
+        sec(x + half + 500.0, z + half + 500.0),
+    );
     let mut dec = Decoder::new()?;
     let mut scratch = CookedMesh::default();
-    for id in (lo.x..=hi.x).flat_map(|x| (lo.z..=hi.z).map(move |z| SectorId::new(x, z))).filter(|id| known.contains(id)) {
+    for id in (lo.x..=hi.x)
+        .flat_map(|x| (lo.z..=hi.z).map(move |z| SectorId::new(x, z)))
+        .filter(|id| known.contains(id))
+    {
         let pkg = builder.build_cold(id)?;
         let mut draws: Vec<_> = pkg.draws.iter().collect();
         draws.sort_by_key(|d| (d.mesh, d.instance, d.submesh));
@@ -184,30 +293,66 @@ fn hole_map(builder: &SectorBuilder, store: &wts_cook::Store, known: &std::colle
             at = end;
             let mut look = |vertices: &[Vertex], indices: &[u32], subs: &[Submesh]| {
                 for d in group {
-                    let (Some(sub), Some(inst)) = (subs.get(d.submesh as usize), pkg.instances.get(d.instance as usize)) else { continue };
+                    let (Some(sub), Some(inst)) = (
+                        subs.get(d.submesh as usize),
+                        pkg.instances.get(d.instance as usize),
+                    ) else {
+                        continue;
+                    };
                     let lod = sub.lods[0];
-                    let Some(idx) = indices.get(lod.first_index as usize..(lod.first_index + lod.index_count) as usize) else { continue };
+                    let Some(idx) = indices.get(
+                        lod.first_index as usize..(lod.first_index + lod.index_count) as usize,
+                    ) else {
+                        continue;
+                    };
                     let local = idx.iter().all(|&i| i < sub.vertex_count);
                     let base = if local { sub.vertex_base as usize } else { 0 };
-                    let (o, bx, by, bz) = (Vec3::from(inst.local), Vec3::from(inst.basis[0]), Vec3::from(inst.basis[1]), Vec3::from(inst.basis[2]));
-                    let place = |i: u32| vertices.get(base + i as usize).map(|v| o + bx * v.pos[0] + by * v.pos[1] + bz * v.pos[2]);
+                    let (o, bx, by, bz) = (
+                        Vec3::from(inst.local),
+                        Vec3::from(inst.basis[0]),
+                        Vec3::from(inst.basis[1]),
+                        Vec3::from(inst.basis[2]),
+                    );
+                    let place = |i: u32| {
+                        vertices
+                            .get(base + i as usize)
+                            .map(|v| o + bx * v.pos[0] + by * v.pos[1] + bz * v.pos[2])
+                    };
                     for t in idx.chunks_exact(3) {
-                        let (Some(a), Some(b), Some(c)) = (place(t[0]), place(t[1]), place(t[2])) else { continue };
+                        let (Some(a), Some(b), Some(c)) = (place(t[0]), place(t[1]), place(t[2]))
+                        else {
+                            continue;
+                        };
                         let nrm = (b - a).cross(c - a);
                         if !(nrm.y.abs() > 0.35 * nrm.length()) {
                             continue;
                         }
                         // To map cells.
-                        let w = |p: Vec3| ((f64::from(p.x) + pkg.origin[0] - x0) / step, (f64::from(p.z) + pkg.origin[2] - z0) / step);
+                        let w = |p: Vec3| {
+                            (
+                                (f64::from(p.x) + pkg.origin[0] - x0) / step,
+                                (f64::from(p.z) + pkg.origin[2] - z0) / step,
+                            )
+                        };
                         let (pa, pb, pc) = (w(a), w(b), w(c));
-                        let (ilo, ihi) = (pa.0.min(pb.0).min(pc.0).floor().max(0.0) as usize, pa.0.max(pb.0).max(pc.0).ceil().min(n as f64) as usize);
-                        let (jlo, jhi) = (pa.1.min(pb.1).min(pc.1).floor().max(0.0) as usize, pa.1.max(pb.1).max(pc.1).ceil().min(n as f64) as usize);
+                        let (ilo, ihi) = (
+                            pa.0.min(pb.0).min(pc.0).floor().max(0.0) as usize,
+                            pa.0.max(pb.0).max(pc.0).ceil().min(n as f64) as usize,
+                        );
+                        let (jlo, jhi) = (
+                            pa.1.min(pb.1).min(pc.1).floor().max(0.0) as usize,
+                            pa.1.max(pb.1).max(pc.1).ceil().min(n as f64) as usize,
+                        );
                         for j in jlo..jhi {
                             for i in ilo..ihi {
                                 let q = (i as f64 + 0.5, j as f64 + 0.5);
-                                let e = |u: (f64, f64), v: (f64, f64)| (v.0 - u.0) * (q.1 - u.1) - (v.1 - u.1) * (q.0 - u.0);
+                                let e = |u: (f64, f64), v: (f64, f64)| {
+                                    (v.0 - u.0) * (q.1 - u.1) - (v.1 - u.1) * (q.0 - u.0)
+                                };
                                 let (s1, s2, s3) = (e(pa, pb), e(pb, pc), e(pc, pa));
-                                if (s1 >= 0.0 && s2 >= 0.0 && s3 >= 0.0) || (s1 <= 0.0 && s2 <= 0.0 && s3 <= 0.0) {
+                                if (s1 >= 0.0 && s2 >= 0.0 && s3 >= 0.0)
+                                    || (s1 <= 0.0 && s2 <= 0.0 && s3 <= 0.0)
+                                {
                                     hit[j * n + i] = true;
                                 }
                             }
@@ -216,7 +361,10 @@ fn hole_map(builder: &SectorBuilder, store: &wts_cook::Store, known: &std::colle
                 }
             };
             if (mesh as usize) < pkg.models.len() {
-                if let Some(view) = store.mesh(&pkg.models[mesh as usize], &mut dec).and_then(MeshView::new) {
+                if let Some(view) = store
+                    .mesh(&pkg.models[mesh as usize], &mut dec)
+                    .and_then(MeshView::new)
+                {
                     look(view.vertices(), view.indices(), view.submeshes());
                 }
             } else if let Some(i) = pkg.generated_index(mesh) {
@@ -225,9 +373,16 @@ fn hole_map(builder: &SectorBuilder, store: &wts_cook::Store, known: &std::colle
             }
         }
     }
-    println!("holes around {x:.0}, {z:.0}: {n} x {n} cells of {step} m; top row is z {z0:.0}, left column is x {x0:.0}");
+    println!(
+        "holes around {x:.0}, {z:.0}: {n} x {n} cells of {step} m; top row is z {z0:.0}, left column is x {x0:.0}"
+    );
     for j in 0..n {
-        println!("{}", (0..n).map(|i| if hit[j * n + i] { '#' } else { '.' }).collect::<String>());
+        println!(
+            "{}",
+            (0..n)
+                .map(|i| if hit[j * n + i] { '#' } else { '.' })
+                .collect::<String>()
+        );
     }
     // Groups of empty cells, largest first.
     let mut seen = vec![false; n * n];
@@ -261,7 +416,13 @@ fn hole_map(builder: &SectorBuilder, store: &wts_cook::Store, known: &std::colle
         let cx = cells.iter().map(|c| (c % n) as f64 + 0.5).sum::<f64>() / m * step + x0;
         let cz = cells.iter().map(|c| (c / n) as f64 + 0.5).sum::<f64>() / m * step + z0;
         let one = cells[cells.len() / 2];
-        println!("empty: {:>6.0} m2 centre {cx:.0}, {cz:.0}; a cell of it at {:.0}, {:.0}{}", m * step * step, (one % n) as f64 * step + x0 + step / 2.0, (one / n) as f64 * step + z0 + step / 2.0, if *edge { " (touches the map edge)" } else { "" });
+        println!(
+            "empty: {:>6.0} m2 centre {cx:.0}, {cz:.0}; a cell of it at {:.0}, {:.0}{}",
+            m * step * step,
+            (one % n) as f64 * step + x0 + step / 2.0,
+            (one / n) as f64 * step + z0 + step / 2.0,
+            if *edge { " (touches the map edge)" } else { "" }
+        );
     }
     Ok(())
 }

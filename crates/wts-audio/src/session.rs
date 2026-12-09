@@ -48,7 +48,14 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { mute: false, volume: 1.0, wav: None, pause_unfocused: true, events: true, keys: true }
+        Options {
+            mute: false,
+            volume: 1.0,
+            wav: None,
+            pause_unfocused: true,
+            events: true,
+            keys: true,
+        }
     }
 }
 
@@ -70,7 +77,9 @@ Sound keys when the session reads them itself: M mute, H horn, [ and ] turn sign
             o.mute = true;
         }
         let mut value = |name: &str| -> Result<Option<String>> {
-            let Some(i) = args.iter().position(|a| a == name) else { return Ok(None) };
+            let Some(i) = args.iter().position(|a| a == name) else {
+                return Ok(None);
+            };
             if i + 1 >= args.len() {
                 bail!("{name} needs a value");
             }
@@ -78,7 +87,11 @@ Sound keys when the session reads them itself: M mute, H horn, [ and ] turn sign
             Ok(Some(args.remove(i)))
         };
         if let Some(v) = value("--volume")? {
-            let x: f32 = v.parse().ok().filter(|x: &f32| x.is_finite()).with_context(|| format!("--volume {v}: not a number"))?;
+            let x: f32 = v
+                .parse()
+                .ok()
+                .filter(|x: &f32| x.is_finite())
+                .with_context(|| format!("--volume {v}: not a number"))?;
             o.volume = x.clamp(0.0, 2.0);
         }
         if let Some(mode) = value("--sound")? {
@@ -145,32 +158,49 @@ impl Session {
     /// - `cylinders`: of the engine (6 for every stock truck engine).
     /// - `read`: reads one file of the game's archives by path; used on a
     ///   loader thread to find the real one-shot samples.
-    pub fn start(options: Options, truck: &str, cylinders: u32, read: impl Fn(&str) -> Option<Vec<u8>> + Send + 'static) -> Session {
+    pub fn start(
+        options: Options,
+        truck: &str,
+        cylinders: u32,
+        read: impl Fn(&str) -> Option<Vec<u8>> + Send + 'static,
+    ) -> Session {
         zone();
         let t = std::time::Instant::now();
         let bank = Arc::new(SynthBank::new(cylinders));
         let real: Arc<OnceLock<RealSamples>> = Arc::new(OnceLock::new());
-        let events: Option<Arc<OnceLock<crate::truck_events::LoadedEvents>>> = options.events.then(|| Arc::new(OnceLock::new()));
+        let events: Option<Arc<OnceLock<crate::truck_events::LoadedEvents>>> =
+            options.events.then(|| Arc::new(OnceLock::new()));
         let synth_ms = t.elapsed().as_secs_f64() * 1e3;
         {
             let real = real.clone();
             let events_slot = events.clone();
             let truck_bank = format!("sound/truck/{}.bank", truck.replace('.', "_"));
             let truck_name = truck.to_string();
-            let spawned = std::thread::Builder::new().name("sound-load".into()).spawn(move || {
-                let t = std::time::Instant::now();
-                let samples = RealSamples::load(&read, &truck_bank);
-                println!("sound: {} ({:.0} ms on the loader thread)", samples.summary, t.elapsed().as_secs_f64() * 1e3);
-                let _ = real.set(samples);
-                if let Some(slot) = events_slot {
-                    if let Some(ev) = crate::truck_events::load_event_data(&read, &truck_bank).map(|e| e.with_slots(&read, &truck_name)) {
-                        println!("sound: FMOD events loaded ({:.0} ms total)", t.elapsed().as_secs_f64() * 1e3);
-                        let _ = slot.set(ev);
-                    } else {
-                        println!("sound: FMOD event load failed; keeping synth");
+            let spawned = std::thread::Builder::new()
+                .name("sound-load".into())
+                .spawn(move || {
+                    let t = std::time::Instant::now();
+                    let samples = RealSamples::load(&read, &truck_bank);
+                    println!(
+                        "sound: {} ({:.0} ms on the loader thread)",
+                        samples.summary,
+                        t.elapsed().as_secs_f64() * 1e3
+                    );
+                    let _ = real.set(samples);
+                    if let Some(slot) = events_slot {
+                        if let Some(ev) = crate::truck_events::load_event_data(&read, &truck_bank)
+                            .map(|e| e.with_slots(&read, &truck_name))
+                        {
+                            println!(
+                                "sound: FMOD events loaded ({:.0} ms total)",
+                                t.elapsed().as_secs_f64() * 1e3
+                            );
+                            let _ = slot.set(ev);
+                        } else {
+                            println!("sound: FMOD event load failed; keeping synth");
+                        }
                     }
-                }
-            });
+                });
             if let Err(e) = spawned {
                 eprintln!("sound: no loader thread ({e}); every one-shot is synthesized");
             }
@@ -182,10 +212,25 @@ impl Session {
         #[cfg(feature = "device")]
         let live = match crate::device::open(Config::default()) {
             Ok((mut audio, output)) => {
-                println!("sound: {} at {} Hz, {} channels; truck sound \"{}\" ({cylinders} cylinders, loops made in {synth_ms:.0} ms); volume {:.2}{}", output.device_name, output.rate, output.channels, make().name(), options.volume, if options.mute { ", muted" } else { "" });
+                println!(
+                    "sound: {} at {} Hz, {} channels; truck sound \"{}\" ({cylinders} cylinders, loops made in {synth_ms:.0} ms); volume {:.2}{}",
+                    output.device_name,
+                    output.rate,
+                    output.channels,
+                    make().name(),
+                    options.volume,
+                    if options.mute { ", muted" } else { "" }
+                );
                 // Silent until the first frame says otherwise.
                 audio.master_gain(0.0).ok();
-                Some(Live { sink: Sink { audio, truck: make() }, output, level: 0.0 })
+                Some(Live {
+                    sink: Sink {
+                        audio,
+                        truck: make(),
+                    },
+                    output,
+                    level: 0.0,
+                })
             }
             Err(e) => {
                 println!("sound: no sound card output ({e:#}); the game runs without sound");
@@ -193,8 +238,23 @@ impl Session {
             }
         };
         let tape = options.wav.clone().map(|path| {
-            let (audio, mixer) = mixer::new(Config { rate: RATE, ..Config::default() });
-            Tape { sink: Sink { audio, truck: make() }, mixer, path, pcm: vec![0.0; TAPE_SECONDS * RATE as usize * 2], at: 0, carry: 0.0, rpm: Vec::with_capacity(1 << 20), params: Vec::with_capacity(1 << 18) }
+            let (audio, mixer) = mixer::new(Config {
+                rate: RATE,
+                ..Config::default()
+            });
+            Tape {
+                sink: Sink {
+                    audio,
+                    truck: make(),
+                },
+                mixer,
+                path,
+                pcm: vec![0.0; TAPE_SECONDS * RATE as usize * 2],
+                at: 0,
+                carry: 0.0,
+                rpm: Vec::with_capacity(1 << 20),
+                params: Vec::with_capacity(1 << 18),
+            }
         });
         Session {
             muted: options.mute,
@@ -228,9 +288,16 @@ impl Session {
             if pressed.mute {
                 self.muted = !self.muted;
             }
-            for (hit, side) in [(pressed.left, TurnSignal::Left), (pressed.right, TurnSignal::Right)] {
+            for (hit, side) in [
+                (pressed.left, TurnSignal::Left),
+                (pressed.right, TurnSignal::Right),
+            ] {
                 if hit {
-                    self.signal = if self.signal == side { TurnSignal::Off } else { side };
+                    self.signal = if self.signal == side {
+                        TurnSignal::Off
+                    } else {
+                        side
+                    };
                 }
             }
             state.horn |= self.keys.horn;
@@ -243,7 +310,8 @@ impl Session {
             let quiet = self.muted || (self.options.pause_unfocused && !focused);
             let target = if quiet { 0.0 } else { self.options.volume };
             // 40 ms to most of the way: a mute or a pause does not click.
-            let mut level = live.level + (target - live.level) * (1.0 - (-dt.clamp(0.0, 0.25) / 0.04).exp());
+            let mut level =
+                live.level + (target - live.level) * (1.0 - (-dt.clamp(0.0, 0.25) / 0.04).exp());
             if (target - level).abs() < 1e-3 {
                 level = target;
             }
@@ -259,15 +327,29 @@ impl Session {
                 && tape.params.len() < tape.params.capacity()
             {
                 let t = tape.at as f32 / 2.0 / RATE as f32;
-                tape.params.push([t, state.torque_x, state.torque_zero, p[0], p[1], p[2], p[3], p[4], p[5]]);
+                tape.params.push([
+                    t,
+                    state.torque_x,
+                    state.torque_zero,
+                    p[0],
+                    p[1],
+                    p[2],
+                    p[3],
+                    p[4],
+                    p[5],
+                ]);
             }
             if tape.rpm.len() < tape.rpm.capacity() {
-                tape.rpm.push(RpmPoint { frame: (tape.at / 2) as u64, rpm: state.rpm });
+                tape.rpm.push(RpmPoint {
+                    frame: (tape.at / 2) as u64,
+                    rpm: state.rpm,
+                });
             }
             tape.carry += f64::from(dt.clamp(0.0, 0.25)) * f64::from(RATE);
             let frames = (tape.carry as usize).min((tape.pcm.len() - tape.at) / 2);
             tape.carry -= tape.carry.floor();
-            tape.mixer.render(&mut tape.pcm[tape.at..tape.at + frames * 2]);
+            tape.mixer
+                .render(&mut tape.pcm[tape.at..tape.at + frames * 2]);
             tape.at += frames * 2;
             tape.sink.audio.collect();
         }
@@ -282,7 +364,13 @@ impl Session {
             let stats = live.sink.audio.stats().clone();
             println!("sound thread: {}", live.output.timing);
             println!("sound thread: {}", live.output.timing.stall_report());
-            println!("sound thread: {:.1} s rendered, {} commands applied, {} voices at the end, {}", stats.frames() as f64 / f64::from(live.output.rate), stats.commands(), stats.voices(), live.sink.truck.report());
+            println!(
+                "sound thread: {:.1} s rendered, {} commands applied, {} voices at the end, {}",
+                stats.frames() as f64 / f64::from(live.output.rate),
+                stats.commands(),
+                stats.voices(),
+                live.sink.truck.report()
+            );
             live.sink.truck.stop(&mut live.sink.audio);
             std::thread::sleep(std::time::Duration::from_millis(80));
         }
@@ -298,21 +386,46 @@ impl Session {
             // The pitch rows test the synth's rule (loudest partial at the firing rate). Recorded engine samples put
             // their loudest partial elsewhere (stock idle in the cab peaks near 122 Hz), so the events mode has none;
             // its pitch follows the bank's auto-pitch numbers, which `fev_engine` checks.
-            let checks = if tape.sink.truck.name() == "synth" { 5 } else { 0 };
-            Ok(measure::analyze(&back.data, back.rate, &tape.rpm, self.firings, tape.mixer.latency_frames(), checks))
+            let checks = if tape.sink.truck.name() == "synth" {
+                5
+            } else {
+                0
+            };
+            Ok(measure::analyze(
+                &back.data,
+                back.rate,
+                &tape.rpm,
+                self.firings,
+                tape.mixer.latency_frames(),
+                checks,
+            ))
         })();
         match result {
             Ok(report) => {
-                println!("sound: wrote {} ({})", tape.path.display(), tape.sink.truck.report());
+                println!(
+                    "sound: wrote {} ({})",
+                    tape.path.display(),
+                    tape.sink.truck.report()
+                );
                 if !tape.params.is_empty() {
-                    let mut csv = String::from("seconds,torque_x,torque_zero,rpm,load,brake,turbo,play,cab\n");
+                    let mut csv = String::from(
+                        "seconds,torque_x,torque_zero,rpm,load,brake,turbo,play,cab\n",
+                    );
                     for r in &tape.params {
-                        csv.push_str(&r.iter().map(|v| format!("{v:.4}")).collect::<Vec<_>>().join(","));
+                        csv.push_str(
+                            &r.iter()
+                                .map(|v| format!("{v:.4}"))
+                                .collect::<Vec<_>>()
+                                .join(","),
+                        );
                         csv.push('\n');
                     }
                     let path = tape.path.with_extension("params.csv");
                     match std::fs::write(&path, csv) {
-                        Ok(()) => println!("sound: engine event parameters per frame in {}", path.display()),
+                        Ok(()) => println!(
+                            "sound: engine event parameters per frame in {}",
+                            path.display()
+                        ),
                         Err(e) => println!("sound: {} not written: {e}", path.display()),
                     }
                 }
@@ -356,10 +469,18 @@ mod keys {
             let down = |key: i32| unsafe { GetAsyncKeyState(key) } < 0;
             // M, [ and ] on a US layout.
             let now = [down(0x4D), down(0xDB), down(0xDD)];
-            let hit = [now[0] && !self.down[0], now[1] && !self.down[1], now[2] && !self.down[2]];
+            let hit = [
+                now[0] && !self.down[0],
+                now[1] && !self.down[1],
+                now[2] && !self.down[2],
+            ];
             self.down = now;
             self.horn = down(0x48);
-            Pressed { mute: hit[0], left: hit[1], right: hit[2] }
+            Pressed {
+                mute: hit[0],
+                left: hit[1],
+                right: hit[2],
+            }
         }
 
         #[cfg(not(windows))]

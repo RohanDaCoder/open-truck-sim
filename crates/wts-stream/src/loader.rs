@@ -56,7 +56,13 @@ pub struct FakeLoader {
 impl FakeLoader {
     /// `capacity` is the most loads and unloads that can be pending at once
     /// without the loader allocating.
-    pub fn new(load_delay: f64, unload_delay: f64, size_min: u64, size_spread: u64, capacity: usize) -> Self {
+    pub fn new(
+        load_delay: f64,
+        unload_delay: f64,
+        size_min: u64,
+        size_spread: u64,
+        capacity: usize,
+    ) -> Self {
         FakeLoader {
             load_delay,
             unload_delay,
@@ -88,14 +94,22 @@ impl SectorLoader for FakeLoader {
     }
 
     fn begin_load(&mut self, id: SectorId) {
-        let e = if self.failing.contains(&id) { LoaderEvent::Failed { id } } else { LoaderEvent::Loaded { id, bytes: self.size_of(id) } };
+        let e = if self.failing.contains(&id) {
+            LoaderEvent::Failed { id }
+        } else {
+            LoaderEvent::Loaded {
+                id,
+                bytes: self.size_of(id),
+            }
+        };
         self.pending.push((self.now + self.load_delay, e));
         self.in_flight += 1;
         self.peak_in_flight = self.peak_in_flight.max(self.in_flight);
     }
 
     fn begin_unload(&mut self, id: SectorId) {
-        self.pending.push((self.now + self.unload_delay, LoaderEvent::Unloaded { id }));
+        self.pending
+            .push((self.now + self.unload_delay, LoaderEvent::Unloaded { id }));
     }
 
     fn poll(&mut self, now: f64, sink: &mut dyn FnMut(LoaderEvent)) {

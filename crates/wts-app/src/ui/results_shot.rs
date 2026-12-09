@@ -4,21 +4,33 @@
 use anyhow::{Context, Result};
 use std::sync::Arc;
 use wts_economy::defs::EconomyDefs;
-use wts_economy::delivery::{deliver, Delivered, Parked};
+use wts_economy::delivery::{Delivered, Parked, deliver};
 use wts_economy::pay::{CargoPay, JobInputs, JobKind, Skills};
 use wts_formats::vfs::Vfs;
-use wts_render::overlay::{system_font, Overlay};
+use wts_render::overlay::{Overlay, system_font};
 use wts_render::{Camera, Options, Renderer};
 
 use super::menu_results::{Results, View};
-use crate::{take, Common};
+use crate::{Common, take};
 
 pub fn results_shot(c: &Common, mut args: Vec<String>) -> Result<()> {
-    let size = take(&mut args, "--size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))).unwrap_or((1920u32, 1080u32));
+    let size = take(&mut args, "--size")
+        .and_then(|s| {
+            s.split_once('x')
+                .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+        })
+        .unwrap_or((1920u32, 1080u32));
     let parked = args.iter().any(|a| a == "--parked");
-    let damage: f32 = take(&mut args, "--damage").and_then(|d| d.parse().ok()).unwrap_or(0.0);
+    let damage: f32 = take(&mut args, "--damage")
+        .and_then(|d| d.parse().ok())
+        .unwrap_or(0.0);
     let cat = take(&mut args, "--cat");
-    let out = args.iter().find(|a| !a.starts_with("--")).cloned().or_else(|| cat.clone()).context("ots results-shot OUT.png")?;
+    let out = args
+        .iter()
+        .find(|a| !a.starts_with("--"))
+        .cloned()
+        .or_else(|| cat.clone())
+        .context("ots results-shot OUT.png")?;
     let vfs = Arc::new(Vfs::open(&c.game)?);
     if let Some(p) = cat {
         println!("{}", String::from_utf8_lossy(&vfs.read(&p)?));
@@ -26,7 +38,17 @@ pub fn results_shot(c: &Common, mut args: Vec<String>) -> Result<()> {
     }
     let defs = EconomyDefs::load(&vfs);
     let job = Delivered {
-        job: JobInputs { kind: JobKind::Quick, units: 7, distance_km: 41, urgency: 0, ferry_price: 0, cargo: CargoPay { unit_reward_per_km: 1.0, ..Default::default() } },
+        job: JobInputs {
+            kind: JobKind::Quick,
+            units: 7,
+            distance_km: 41,
+            urgency: 0,
+            ferry_price: 0,
+            cargo: CargoPay {
+                unit_reward_per_km: 1.0,
+                ..Default::default()
+            },
+        },
         distance_xp_km: 41.0,
         minutes_late: 0.0,
         cargo_damage_pct: damage,
@@ -52,10 +74,22 @@ pub fn results_shot(c: &Common, mut args: Vec<String>) -> Result<()> {
         next_level_name: "",
         skills: Skills::default(),
     };
-    let mut r = Renderer::new(Options { width: size.0, height: size.1, supersample: 1, mesh_shaders: None, lod_pixels: 1.0 })?;
+    let mut r = Renderer::new(Options {
+        width: size.0,
+        height: size.1,
+        supersample: 1,
+        mesh_shaders: None,
+        lod_pixels: 1.0,
+    })?;
     let mut o = Overlay::new(&mut r, &system_font()?, &[16.0])?;
     let screen = Results::new(&vfs, &mut o, &mut r, &view)?;
-    r.render(&Camera { position: [0.0, 0.0, 0.0], yaw: 0.0, pitch: 0.0, fov_y: 60.0, near: 0.1 })?;
+    r.render(&Camera {
+        position: [0.0, 0.0, 0.0],
+        yaw: 0.0,
+        pitch: 0.0,
+        fov_y: 60.0,
+        near: 0.1,
+    })?;
     o.begin(size.0 as f32, size.1 as f32);
     o.rect(0.0, 0.0, size.0 as f32, size.1 as f32, [40, 60, 90, 255]);
     screen.draw(&mut o, size, None);

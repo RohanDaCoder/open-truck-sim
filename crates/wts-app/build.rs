@@ -4,7 +4,9 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/ots.ico");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") && std::path::Path::new("assets/ots.ico").exists() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::path::Path::new("assets/ots.ico").exists()
+    {
         let mut resource = winresource::WindowsResource::new();
         resource.set_icon("assets/ots.ico");
         resource.set_manifest(MANIFEST);

@@ -2,7 +2,7 @@
 
 use std::io::Read;
 
-use aes::cipher::{block_padding::NoPadding, BlockDecryptMut, KeyIvInit};
+use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::NoPadding};
 
 /// The save-file key as published by SII_Decrypt.
 const KEY: [u8; 32] = [
@@ -73,7 +73,11 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, Error> {
             Inner::Text => Encoding::Text,
             Inner::Binary => Encoding::Binary,
         };
-        return Ok(Decoded { encoding, bytes: bytes.to_vec(), scsc_header: None });
+        return Ok(Decoded {
+            encoding,
+            bytes: bytes.to_vec(),
+            scsc_header: None,
+        });
     }
     if !bytes.starts_with(b"ScsC") {
         return Err(Error::Unknown(bytes.iter().take(8).copied().collect()));
@@ -96,9 +100,13 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, Error> {
         .read_to_end(&mut out)
         .map_err(Error::Inflate)?;
     if out.len() != want {
-        return Err(Error::Size { got: out.len(), want });
+        return Err(Error::Size {
+            got: out.len(),
+            want,
+        });
     }
-    let inner = inner_of(&out).ok_or_else(|| Error::Unknown(out.iter().take(8).copied().collect()))?;
+    let inner =
+        inner_of(&out).ok_or_else(|| Error::Unknown(out.iter().take(8).copied().collect()))?;
     Ok(Decoded {
         encoding: Encoding::Encrypted(inner),
         bytes: out,
@@ -110,7 +118,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, Error> {
 /// HMAC is copied, not recomputed, because its key is not public. Pads the deflate stream
 /// to whole AES blocks with PKCS#7 (matches game-written files).
 pub fn encode_scsc(inner: &[u8], header: &[u8; DATA_AT], level: u32) -> Vec<u8> {
-    use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut};
+    use aes::cipher::{BlockEncryptMut, block_padding::Pkcs7};
     use std::io::Write;
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(level));
     z.write_all(inner).unwrap();

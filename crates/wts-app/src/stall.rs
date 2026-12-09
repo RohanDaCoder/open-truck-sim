@@ -49,10 +49,15 @@ impl Stall {
     /// Prints the summary lines and adds the failure when the limit was passed.
     pub fn report(&self, failures: &mut Vec<String>) {
         let (off, [x, y, z], t, lane) = self.off;
-        println!("lane: furthest from the centre {off:.2} m at {t:.1} s, at {x:.1}, {y:.1}, {z:.1}, following lane {lane}");
+        println!(
+            "lane: furthest from the centre {off:.2} m at {t:.1} s, at {x:.1}, {y:.1}, {z:.1}, following lane {lane}"
+        );
         let ([x, y, z], t) = self.worst;
         if self.worst_s > 0.0 {
-            println!("progress: longest stand under throttle {:.1} s, from {t:.1} s at {x:.1}, {y:.1}, {z:.1}", self.worst_s);
+            println!(
+                "progress: longest stand under throttle {:.1} s, from {t:.1} s at {x:.1}, {y:.1}, {z:.1}",
+                self.worst_s
+            );
         } else {
             println!("progress: the truck never stood under throttle");
         }
@@ -65,7 +70,13 @@ impl Stall {
 /// Seconds between the scripted run's log lines: `OTS_LOG_EVERY`, else 5.
 pub fn log_every() -> f64 {
     static EVERY: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *EVERY.get_or_init(|| std::env::var("OTS_LOG_EVERY").ok().and_then(|v| v.parse().ok()).filter(|v| *v > 0.0).unwrap_or(5.0))
+    *EVERY.get_or_init(|| {
+        std::env::var("OTS_LOG_EVERY")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|v| *v > 0.0)
+            .unwrap_or(5.0)
+    })
 }
 
 #[cfg(test)]
@@ -73,7 +84,11 @@ mod tests {
     use super::*;
 
     fn state(throttle: f32, speed: f32) -> TruckState {
-        TruckState { throttle, speed, ..TruckState::default() }
+        TruckState {
+            throttle,
+            speed,
+            ..TruckState::default()
+        }
     }
 
     #[test]
@@ -83,7 +98,13 @@ mod tests {
         let mut parked = Stall::default();
         for i in 0..600 {
             let t = f64::from(i) / 60.0;
-            driving.frame(&state(0.8, if i < 60 { 0.1 } else { 10.0 }), 1.0 / 60.0, t, 0.0, 0);
+            driving.frame(
+                &state(0.8, if i < 60 { 0.1 } else { 10.0 }),
+                1.0 / 60.0,
+                t,
+                0.0,
+                0,
+            );
             stuck.frame(&state(1.0, 0.02), 1.0 / 60.0, t, 0.0, 0);
             parked.frame(&state(0.0, 0.0), 1.0 / 60.0, t, 0.0, 0);
         }

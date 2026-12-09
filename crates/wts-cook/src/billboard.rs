@@ -38,17 +38,43 @@ pub const REV: u32 = 2;
 /// with a second texture set (lamp and decal layers), and spreading those drew shards
 /// around them and made their boxes tens of metres too big (2026-12-06).
 pub fn expand_model(model: &mut Model, leaf: &dyn Fn(&str) -> bool) -> usize {
-    let leafy: Vec<bool> = (0..model.desc.materials.iter().map(Vec::len).max().unwrap_or(0)).map(|i| model.desc.materials.iter().filter_map(|look| look.get(i)).any(|m| leaf(m))).collect();
+    let leafy: Vec<bool> = (0..model.desc.materials.iter().map(Vec::len).max().unwrap_or(0))
+        .map(|i| {
+            model
+                .desc
+                .materials
+                .iter()
+                .filter_map(|look| look.get(i))
+                .any(|m| leaf(m))
+        })
+        .collect();
     // `WTS_CLUMP_CENSUS=1`: name the materials whose squeezed triangles are now left alone.
     if std::env::var_os("WTS_CLUMP_CENSUS").is_some() {
-        for p in model.pieces.iter().filter(|p| !leafy.get(p.material).copied().unwrap_or(false)) {
+        for p in model
+            .pieces
+            .iter()
+            .filter(|p| !leafy.get(p.material).copied().unwrap_or(false))
+        {
             let n = expand(&mut p.clone());
             if n > 0 {
-                eprintln!("CLUMPS-LEFT {n} {}", model.desc.materials.first().and_then(|l| l.get(p.material)).map_or("", String::as_str));
+                eprintln!(
+                    "CLUMPS-LEFT {n} {}",
+                    model
+                        .desc
+                        .materials
+                        .first()
+                        .and_then(|l| l.get(p.material))
+                        .map_or("", String::as_str)
+                );
             }
         }
     }
-    model.pieces.iter_mut().filter(|p| leafy.get(p.material).copied().unwrap_or(false)).map(expand).sum()
+    model
+        .pieces
+        .iter_mut()
+        .filter(|p| leafy.get(p.material).copied().unwrap_or(false))
+        .map(expand)
+        .sum()
 }
 
 /// The test both cooks use: the material file's effect names leaves (`eut2.leaves.shadow`).
@@ -70,7 +96,8 @@ pub fn expand(p: &mut Piece) -> usize {
     if p.uv1.len() != n || n == 0 {
         return 0;
     }
-    let corner = |i: u32| p.uv1[i as usize][0].abs() > MIN_OFFSET || p.uv1[i as usize][1].abs() > MIN_OFFSET;
+    let corner =
+        |i: u32| p.uv1[i as usize][0].abs() > MIN_OFFSET || p.uv1[i as usize][1].abs() > MIN_OFFSET;
     let level = |a: u32, b: u32| {
         let (a, b) = (p.positions[a as usize], p.positions[b as usize]);
         (a[0] - b[0]).hypot(a[2] - b[2])
@@ -98,13 +125,16 @@ pub fn expand(p: &mut Piece) -> usize {
         for t in &clumps {
             let at = p.positions[t[0] as usize];
             // An angle from where the clump sits: the same model always cooks the same.
-            let h = ((at[0] * 64.0) as i32 as u32).wrapping_mul(0x9e37_79b1) ^ ((at[2] * 64.0) as i32 as u32).wrapping_mul(0x85eb_ca6b) ^ ((at[1] * 64.0) as i32 as u32).wrapping_mul(0xc2b2_ae35);
+            let h = ((at[0] * 64.0) as i32 as u32).wrapping_mul(0x9e37_79b1)
+                ^ ((at[2] * 64.0) as i32 as u32).wrapping_mul(0x85eb_ca6b)
+                ^ ((at[1] * 64.0) as i32 as u32).wrapping_mul(0xc2b2_ae35);
             let turn = (h.wrapping_mul(0x27d4_eb2f) >> 16) as f32 / 65536.0 * std::f32::consts::PI;
             let (sin, cos) = (turn + f32::from(card) * std::f32::consts::FRAC_PI_2).sin_cos();
             for &i in t {
                 let id = *made.entry((i, card)).or_insert_with(|| {
                     let (q, o) = (p.positions[i as usize], p.uv1[i as usize]);
-                    p.positions.push([q[0] + cos * o[0], q[1] + o[1], q[2] + sin * o[0]]);
+                    p.positions
+                        .push([q[0] + cos * o[0], q[1] + o[1], q[2] + sin * o[0]]);
                     let copy = |v: &mut Vec<[f32; 2]>| {
                         if v.len() >= n {
                             v.push(v[i as usize]);
@@ -132,7 +162,6 @@ pub fn expand(p: &mut Piece) -> usize {
     clumps.len()
 }
 
-
 /// Prints what [`expand`] sees in each piece of `model` (`WTS_PROBE_CLUMPS=<part of the path>`).
 pub fn describe(pmd: &str, model: &Model) {
     for (pi, p) in model.pieces.iter().enumerate() {
@@ -147,18 +176,43 @@ pub fn describe(pmd: &str, model: &Model) {
         };
         let (mut squeezed, mut shown) = (0, 0);
         for t in p.indices.chunks_exact(3) {
-            let size = level(t[0], t[1]).max(level(t[1], t[2])).max(level(t[2], t[0]));
-            let tall = t.iter().map(|&i| p.positions[i as usize][1]).fold(f32::MIN, f32::max) - t.iter().map(|&i| p.positions[i as usize][1]).fold(f32::MAX, f32::min);
+            let size = level(t[0], t[1])
+                .max(level(t[1], t[2]))
+                .max(level(t[2], t[0]));
+            let tall = t
+                .iter()
+                .map(|&i| p.positions[i as usize][1])
+                .fold(f32::MIN, f32::max)
+                - t.iter()
+                    .map(|&i| p.positions[i as usize][1])
+                    .fold(f32::MAX, f32::min);
             if size < SQUEEZED {
                 squeezed += 1;
             }
             if shown < 24 && (size < SQUEEZED || shown < 8) {
                 shown += 1;
-                let c = |i: u32| format!("p {:.2?} uv0 {:.2?} uv1 {:.2?} uv2 {:.2?} col {:?}", p.positions[i as usize], p.uvs.get(i as usize), p.uv1[i as usize], p.uv2.get(i as usize), p.colors.get(i as usize));
-                eprintln!("clumps {pmd} piece {pi} tri level {size:.3} tall {tall:.3}\n   {}\n   {}\n   {}", c(t[0]), c(t[1]), c(t[2]));
+                let c = |i: u32| {
+                    format!(
+                        "p {:.2?} uv0 {:.2?} uv1 {:.2?} uv2 {:.2?} col {:?}",
+                        p.positions[i as usize],
+                        p.uvs.get(i as usize),
+                        p.uv1[i as usize],
+                        p.uv2.get(i as usize),
+                        p.colors.get(i as usize)
+                    )
+                };
+                eprintln!(
+                    "clumps {pmd} piece {pi} tri level {size:.3} tall {tall:.3}\n   {}\n   {}\n   {}",
+                    c(t[0]),
+                    c(t[1]),
+                    c(t[2])
+                );
             }
         }
-        eprintln!("clumps {pmd} piece {pi}: {} triangles, {squeezed} squeezed", p.indices.len() / 3);
+        eprintln!(
+            "clumps {pmd} piece {pi}: {} triangles, {squeezed} squeezed",
+            p.indices.len() / 3
+        );
     }
 }
 
@@ -212,10 +266,18 @@ mod tests {
             let wide = (c[0][0] - c[1][0]).hypot(c[0][2] - c[1][2]);
             assert!((wide - 4.0).abs() < 1e-4, "{wide}");
             assert!((c[2][1] - c[0][1] - 1.5).abs() < 1e-5);
-            assert!(((c[0][0] + c[1][0]) / 2.0 - 1.0).abs() < 1e-4 && ((c[0][2] + c[1][2]) / 2.0 - 3.0).abs() < 1e-4);
+            assert!(
+                ((c[0][0] + c[1][0]) / 2.0 - 1.0).abs() < 1e-4
+                    && ((c[0][2] + c[1][2]) / 2.0 - 3.0).abs() < 1e-4
+            );
         }
         // The two cards stand square to each other.
-        let d = |a: usize, b: usize| [p.positions[b][0] - p.positions[a][0], p.positions[b][2] - p.positions[a][2]];
+        let d = |a: usize, b: usize| {
+            [
+                p.positions[b][0] - p.positions[a][0],
+                p.positions[b][2] - p.positions[a][2],
+            ]
+        };
         let (u, v) = (d(7, 8), d(11, 12));
         assert!((u[0] * v[0] + u[1] * v[1]).abs() < 1e-3);
     }
@@ -226,7 +288,10 @@ mod tests {
         p.indices.truncate(3);
         let before = p.clone();
         assert_eq!(expand(&mut p), 0);
-        assert_eq!((&p.positions, &p.indices), (&before.positions, &before.indices));
+        assert_eq!(
+            (&p.positions, &p.indices),
+            (&before.positions, &before.indices)
+        );
         // A real quad with a second texture coordinate set is not a clump.
         let mut q = piece();
         q.positions[3] = [0.0, 2.0, 3.0];

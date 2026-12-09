@@ -37,7 +37,15 @@ pub const MODS: i32 = 1029;
 pub const QUIT: i32 = 20;
 
 impl MainMenu {
-    pub fn new(vfs: &Vfs, assets: &mut Assets, locale: &Locale, templates: &Templates, o: &mut Overlay, r: &mut Renderer, fresh_profile: bool) -> anyhow::Result<MainMenu> {
+    pub fn new(
+        vfs: &Vfs,
+        assets: &mut Assets,
+        locale: &Locale,
+        templates: &Templates,
+        o: &mut Overlay,
+        r: &mut Renderer,
+        fresh_profile: bool,
+    ) -> anyhow::Result<MainMenu> {
         let mut screen = Screen::load(vfs, "/ui/launchpad.sii", assets, locale, templates, o, r)?;
         // The extras list opens from its button; it starts closed.
         screen.show_under("_nameless._.extras.menu", false);

@@ -139,7 +139,10 @@ fn roundtrip_file(path: &Path) -> Result<Passed, Failure> {
 /// Every map file in `names`, each read through `read` (an archive tree, for
 /// example), parsed, written back and compared. A `.data` file also reads the
 /// `.base` file of the same stem.
-pub fn roundtrip_with(names: &[String], read: &(dyn Fn(&str) -> io::Result<Vec<u8>> + Sync)) -> Summary {
+pub fn roundtrip_with(
+    names: &[String],
+    read: &(dyn Fn(&str) -> io::Result<Vec<u8>> + Sync),
+) -> Summary {
     let get = |name: &str| read(name).map_err(|e| failure(0, "file", format!("{name}: {e}")));
     let results: Vec<Result<Passed, Failure>> = names
         .par_iter()
@@ -153,7 +156,10 @@ pub fn roundtrip_with(names: &[String], read: &(dyn Fn(&str) -> io::Result<Vec<u
     summarize(results)
 }
 
-fn roundtrip_named(name: &str, read: &dyn Fn(&str) -> Result<Vec<u8>, Failure>) -> Result<Passed, Failure> {
+fn roundtrip_named(
+    name: &str,
+    read: &dyn Fn(&str) -> Result<Vec<u8>, Failure>,
+) -> Result<Passed, Failure> {
     let path = Path::new(name);
     let data = read(name)?;
     let extension = path
@@ -172,9 +178,8 @@ fn roundtrip_named(name: &str, read: &dyn Fn(&str) -> Result<Vec<u8>, Failure>) 
         }
         "data" => {
             let base_path = path.with_extension("base");
-            let base = Sector::parse(&read(&base_path.to_string_lossy())?).map_err(|e| {
-                failure(0, "base file", format!("matching .base file failed: {e}"))
-            })?;
+            let base = Sector::parse(&read(&base_path.to_string_lossy())?)
+                .map_err(|e| failure(0, "base file", format!("matching .base file failed: {e}")))?;
             let kinds = data_kinds(&base);
             let file = DataFile::parse_with_spans(&data, &kinds, &mut spans)?;
             let present: HashSet<u64> = file.entries.iter().map(|(uid, _)| *uid).collect();

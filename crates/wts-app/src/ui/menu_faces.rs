@@ -25,7 +25,11 @@ pub struct Faces {
 impl Faces {
     pub fn load(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer) -> Faces {
         let (files, _) = vfs.list("/material/ui/driver");
-        let mut ids: Vec<u32> = files.iter().filter_map(|f| f.strip_suffix(".mat")).filter_map(|n| n.parse().ok()).collect();
+        let mut ids: Vec<u32> = files
+            .iter()
+            .filter_map(|f| f.strip_suffix(".mat"))
+            .filter_map(|n| n.parse().ok())
+            .collect();
         // Plain string order of the file names ("10" < "100" < "11"), as stock sorts them (spec P4.2).
         ids.sort_unstable_by_key(|i| i.to_string());
         ids.dedup();
@@ -39,14 +43,22 @@ impl Faces {
         for (n, id) in ids.iter().enumerate() {
             let n = n as u32;
             let (cx, cy) = (n % COLUMNS * TILE, n / COLUMNS * TILE);
-            let tile = vfs.texture(&format!("/material/ui/driver/{id}.tobj"), 256).ok().and_then(|t| decode(&t));
+            let tile = vfs
+                .texture(&format!("/material/ui/driver/{id}.tobj"), 256)
+                .ok()
+                .and_then(|t| decode(&t));
             for y in 0..TILE {
                 for x in 0..TILE {
                     let to = (((cy + y) * w + cx + x) * 4) as usize;
                     let px = match &tile {
                         Some((pixels, iw, ih)) => {
                             let from = (((y * ih / TILE) * iw + x * iw / TILE) * 4) as usize;
-                            [pixels[from], pixels[from + 1], pixels[from + 2], pixels[from + 3]]
+                            [
+                                pixels[from],
+                                pixels[from + 1],
+                                pixels[from + 2],
+                                pixels[from + 3],
+                            ]
                         }
                         None => [90, 90, 90, 255],
                     };
@@ -55,7 +67,12 @@ impl Faces {
             }
         }
         let atlas = o.add_atlas(r, &rgba, w, h).ok();
-        Faces { ids, female, atlas, rows }
+        Faces {
+            ids,
+            female,
+            atlas,
+            rows,
+        }
     }
 
     /// Draws face number `index` (position in `ids`) into a window rectangle.
@@ -63,7 +80,12 @@ impl Faces {
         let Some(atlas) = self.atlas else { return };
         let n = index as u32;
         let (cx, cy) = ((n % COLUMNS) as f32, (n / COLUMNS) as f32);
-        let uv = [cx / COLUMNS as f32, cy / self.rows as f32, (cx + 1.0) / COLUMNS as f32, (cy + 1.0) / self.rows as f32];
+        let uv = [
+            cx / COLUMNS as f32,
+            cy / self.rows as f32,
+            (cx + 1.0) / COLUMNS as f32,
+            (cy + 1.0) / self.rows as f32,
+        ];
         o.image(atlas, rect[0], rect[1], rect[2], rect[3], uv, [255; 4]);
     }
 }
@@ -107,17 +129,38 @@ fn decode(t: &wts_formats::texture::Texture) -> Option<(Vec<u8>, u32, u32)> {
 fn bc1_block(b: &[u8]) -> [[u8; 4]; 16] {
     let c0 = u16::from_le_bytes([b[0], b[1]]);
     let c1 = u16::from_le_bytes([b[2], b[3]]);
-    let rgb = |c: u16| [((c >> 11) & 31) as u32 * 255 / 31, ((c >> 5) & 63) as u32 * 255 / 63, (c & 31) as u32 * 255 / 31];
+    let rgb = |c: u16| {
+        [
+            ((c >> 11) & 31) as u32 * 255 / 31,
+            ((c >> 5) & 63) as u32 * 255 / 63,
+            (c & 31) as u32 * 255 / 31,
+        ]
+    };
     let (a, b2) = (rgb(c0), rgb(c1));
     let mix = |x: u32, y: u32, wx: u32, wy: u32, d: u32| ((x * wx + y * wy) / d) as u8;
     let mut table = [[0u8; 4]; 4];
     table[0] = [a[0] as u8, a[1] as u8, a[2] as u8, 255];
     table[1] = [b2[0] as u8, b2[1] as u8, b2[2] as u8, 255];
     if c0 > c1 {
-        table[2] = [mix(a[0], b2[0], 2, 1, 3), mix(a[1], b2[1], 2, 1, 3), mix(a[2], b2[2], 2, 1, 3), 255];
-        table[3] = [mix(a[0], b2[0], 1, 2, 3), mix(a[1], b2[1], 1, 2, 3), mix(a[2], b2[2], 1, 2, 3), 255];
+        table[2] = [
+            mix(a[0], b2[0], 2, 1, 3),
+            mix(a[1], b2[1], 2, 1, 3),
+            mix(a[2], b2[2], 2, 1, 3),
+            255,
+        ];
+        table[3] = [
+            mix(a[0], b2[0], 1, 2, 3),
+            mix(a[1], b2[1], 1, 2, 3),
+            mix(a[2], b2[2], 1, 2, 3),
+            255,
+        ];
     } else {
-        table[2] = [mix(a[0], b2[0], 1, 1, 2), mix(a[1], b2[1], 1, 1, 2), mix(a[2], b2[2], 1, 1, 2), 255];
+        table[2] = [
+            mix(a[0], b2[0], 1, 1, 2),
+            mix(a[1], b2[1], 1, 1, 2),
+            mix(a[2], b2[2], 1, 1, 2),
+            255,
+        ];
         table[3] = [0, 0, 0, 0];
     }
     let bits = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
@@ -135,7 +178,16 @@ mod tests {
     #[test]
     fn bc1_block_endpoints_and_blend() {
         // red (565 0xF800) and blue (0x001F), four-color mode (c0 > c1), indices 0,1,2,3 repeating.
-        let b = [0x00, 0xF8, 0x1F, 0x00, 0b1110_0100, 0b1110_0100, 0b1110_0100, 0b1110_0100];
+        let b = [
+            0x00,
+            0xF8,
+            0x1F,
+            0x00,
+            0b1110_0100,
+            0b1110_0100,
+            0b1110_0100,
+            0b1110_0100,
+        ];
         let px = bc1_block(&b);
         assert_eq!(px[0], [255, 0, 0, 255]);
         assert_eq!(px[1], [0, 0, 255, 255]);
@@ -147,11 +199,18 @@ mod tests {
 /// Face number -> is a woman, from `/locale/<language>/driver_names.sii` (`en_gb` when the language has none):
 /// entries `name[N]: "+Sophie I."`, female names start with "+".
 fn driver_table(vfs: &Vfs) -> std::collections::HashMap<u32, bool> {
-    let text = vfs.read("/locale/en_gb/driver_names.sii").map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    let text = vfs
+        .read("/locale/en_gb/driver_names.sii")
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
     let mut out = std::collections::HashMap::new();
     for line in text.lines() {
-        let Some(rest) = line.trim().strip_prefix("name[") else { continue };
-        let Some((n, value)) = rest.split_once("]:") else { continue };
+        let Some(rest) = line.trim().strip_prefix("name[") else {
+            continue;
+        };
+        let Some((n, value)) = rest.split_once("]:") else {
+            continue;
+        };
         if let Ok(n) = n.parse::<u32>() {
             out.insert(n, value.trim().trim_start_matches('"').starts_with('+'));
         }

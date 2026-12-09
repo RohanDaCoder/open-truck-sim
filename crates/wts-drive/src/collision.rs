@@ -50,7 +50,9 @@ pub const GROUND_MODEL_WORDS: [&str; 5] = ["/prefab", "bridge", "overpass", "tun
 pub fn is_ground_model(path: &str) -> bool {
     // `/prefab/tollgate/` models are props with their own collision file, no ground: the yard gate at the re_train gate
     // (-102306, 17527) has bases 1.2 m over the lane that were ground and launched the truck.
-    GROUND_MODEL_WORDS.iter().any(|w| path.contains(w)) && !path.contains("decal") && !path.contains("/tollgate/")
+    GROUND_MODEL_WORDS.iter().any(|w| path.contains(w))
+        && !path.contains("decal")
+        && !path.contains("/tollgate/")
 }
 
 /// Triangles whose normal is further than this from vertical are not ground
@@ -60,7 +62,11 @@ pub const MAX_SLOPE_COS: f32 = 0.35;
 /// The one place that reads a generated mesh out of a package. The mesh is
 /// the package's shared decode (`SectorPackage::shared_mesh`): when the
 /// drawing chunk of the same sector holds it, it is not decoded again.
-fn with_generated_mesh(pkg: &SectorPackage, mesh: u32, f: &mut dyn FnMut(&[Vertex], &[u32], &[Submesh])) -> Option<Arc<CookedMesh>> {
+fn with_generated_mesh(
+    pkg: &SectorPackage,
+    mesh: u32,
+    f: &mut dyn FnMut(&[Vertex], &[u32], &[Submesh]),
+) -> Option<Arc<CookedMesh>> {
     let m = pkg.shared_mesh(pkg.generated_index(mesh)?);
     f(&m.vertices, &m.indices, &m.submeshes);
     Some(m)
@@ -138,18 +144,47 @@ fn cell_of(x: f32, z: f32) -> u16 {
 
 impl Soup {
     /// Adds the top-level triangles of one submesh placed at an instance.
-    fn add(&mut self, vertices: &[Vertex], indices: &[u32], sub: &Submesh, local: [f32; 3], basis: [[f32; 3]; 3]) {
+    fn add(
+        &mut self,
+        vertices: &[Vertex],
+        indices: &[u32],
+        sub: &Submesh,
+        local: [f32; 3],
+        basis: [[f32; 3]; 3],
+    ) {
         let lod = sub.lods[0];
-        let Some(idx) = indices.get(lod.first_index as usize..(lod.first_index + lod.index_count) as usize) else { return };
+        let Some(idx) =
+            indices.get(lod.first_index as usize..(lod.first_index + lod.index_count) as usize)
+        else {
+            return;
+        };
         // Indices count from the submesh's first vertex; a mesh that counts
         // from the start of the vertex array is told apart by its range.
         let local_indices = idx.iter().all(|&i| i < sub.vertex_count);
-        let base = if local_indices { sub.vertex_base as usize } else { 0 };
-        let count = if local_indices { sub.vertex_count as usize } else { vertices.len() };
-        let Some(verts) = vertices.get(base..base + count) else { return };
-        let (bx, by, bz) = (Vector::from(basis[0]), Vector::from(basis[1]), Vector::from(basis[2]));
+        let base = if local_indices {
+            sub.vertex_base as usize
+        } else {
+            0
+        };
+        let count = if local_indices {
+            sub.vertex_count as usize
+        } else {
+            vertices.len()
+        };
+        let Some(verts) = vertices.get(base..base + count) else {
+            return;
+        };
+        let (bx, by, bz) = (
+            Vector::from(basis[0]),
+            Vector::from(basis[1]),
+            Vector::from(basis[2]),
+        );
         let first = self.vertices.len() as u32;
-        self.vertices.extend(verts.iter().map(|v| Vector::from(local) + bx * v.pos[0] + by * v.pos[1] + bz * v.pos[2]));
+        self.vertices.extend(
+            verts
+                .iter()
+                .map(|v| Vector::from(local) + bx * v.pos[0] + by * v.pos[1] + bz * v.pos[2]),
+        );
         for t in idx.chunks_exact(3) {
             if t.iter().any(|&i| i as usize >= count) {
                 continue;
@@ -161,7 +196,8 @@ impl Soup {
             let n = (b - a).cross(c - a);
             let len = n.length();
             if len > 1e-6 && n.y.abs() >= MAX_SLOPE_COS * len {
-                self.indices.push([first + t[0], first + t[1], first + t[2]]);
+                self.indices
+                    .push([first + t[0], first + t[1], first + t[2]]);
             }
         }
     }
@@ -170,7 +206,14 @@ impl Soup {
     /// tiles (the check in `examples/ground_par.rs` compares rays against it).
     /// With `jobs` the tiles' trees are built on the workers; the result is
     /// the same either way.
-    fn finish(self, id: SectorId, origin: [f64; 3], started: Instant, jobs: Option<&Jobs>, whole: bool) -> SectorCollision {
+    fn finish(
+        self,
+        id: SectorId,
+        origin: [f64; 3],
+        started: Instant,
+        jobs: Option<&Jobs>,
+        whole: bool,
+    ) -> SectorCollision {
         let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
         for t in &self.indices {
             for &i in t {
@@ -182,12 +225,31 @@ impl Soup {
             }
         }
         let triangles = self.indices.len() as u32;
-        let done = |tiles: Vec<Tile>, cells: Vec<u16>, pad: f32| SectorCollision { id, origin, tiles, cells, pad, min, max, triangles, build_ms: started.elapsed().as_secs_f32() * 1000.0 };
+        let done = |tiles: Vec<Tile>, cells: Vec<u16>, pad: f32| SectorCollision {
+            id,
+            origin,
+            tiles,
+            cells,
+            pad,
+            min,
+            max,
+            triangles,
+            build_ms: started.elapsed().as_secs_f32() * 1000.0,
+        };
         if self.indices.is_empty() {
             return done(Vec::new(), Vec::new(), 0.0);
         }
         if whole {
-            let tiles = TriMesh::new(self.vertices, self.indices).ok().map(|mesh| Tile { mesh, min, max, cell: 0 }).into_iter().collect();
+            let tiles = TriMesh::new(self.vertices, self.indices)
+                .ok()
+                .map(|mesh| Tile {
+                    mesh,
+                    min,
+                    max,
+                    cell: 0,
+                })
+                .into_iter()
+                .collect();
             return done(tiles, Vec::new(), 0.0);
         }
         // Triangles sorted by cell, in the order they came within a cell.
@@ -196,7 +258,9 @@ impl Soup {
         let keys: Vec<u16> = indices
             .iter()
             .map(|t| {
-                let c = (vertices[t[0] as usize] + vertices[t[1] as usize] + vertices[t[2] as usize]) / 3.0;
+                let c =
+                    (vertices[t[0] as usize] + vertices[t[1] as usize] + vertices[t[2] as usize])
+                        / 3.0;
                 cell_of(c.x, c.z)
             })
             .collect();
@@ -213,14 +277,23 @@ impl Soup {
             order[at[k as usize] as usize] = i as u32;
             at[k as usize] += 1;
         }
-        let used: Vec<u16> = (0..cells_n).filter(|&c| start[c + 1] > start[c]).map(|c| c as u16).collect();
+        let used: Vec<u16> = (0..cells_n)
+            .filter(|&c| start[c + 1] > start[c])
+            .map(|c| c as u16)
+            .collect();
         let tile_of = |cell: u16| -> Option<Tile> {
             let tris = &order[start[cell as usize] as usize..start[cell as usize + 1] as usize];
             let mut ids: Vec<u32> = tris.iter().flat_map(|&t| indices[t as usize]).collect();
             ids.sort_unstable();
             ids.dedup();
             let verts: Vec<Vector> = ids.iter().map(|&i| vertices[i as usize]).collect();
-            let idx: Vec<[u32; 3]> = tris.iter().map(|&t| indices[t as usize].map(|i| ids.binary_search(&i).expect("a vertex of the tile") as u32)).collect();
+            let idx: Vec<[u32; 3]> = tris
+                .iter()
+                .map(|&t| {
+                    indices[t as usize]
+                        .map(|i| ids.binary_search(&i).expect("a vertex of the tile") as u32)
+                })
+                .collect();
             let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
             for v in &verts {
                 let p = v.to_array();
@@ -229,18 +302,33 @@ impl Soup {
                     hi[k] = hi[k].max(p[k]);
                 }
             }
-            TriMesh::new(verts, idx).ok().map(|mesh| Tile { mesh, min: lo, max: hi, cell })
+            TriMesh::new(verts, idx).ok().map(|mesh| Tile {
+                mesh,
+                min: lo,
+                max: hi,
+                cell,
+            })
         };
         let made: Vec<Option<Tile>> = match jobs {
             Some(jobs) if used.len() > 1 => {
-                let slots: Vec<std::sync::Mutex<Option<Tile>>> = used.iter().map(|_| std::sync::Mutex::new(None)).collect();
-                jobs.par_for_at(wts_jobs::Priority::Streaming, "ground tiles", 0..used.len(), 1, |r| {
-                    for i in r {
-                        wts_trace::span!("ground tile");
-                        *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = tile_of(used[i]);
-                    }
-                });
-                slots.into_iter().map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
+                let slots: Vec<std::sync::Mutex<Option<Tile>>> =
+                    used.iter().map(|_| std::sync::Mutex::new(None)).collect();
+                jobs.par_for_at(
+                    wts_jobs::Priority::Streaming,
+                    "ground tiles",
+                    0..used.len(),
+                    1,
+                    |r| {
+                        for i in r {
+                            wts_trace::span!("ground tile");
+                            *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = tile_of(used[i]);
+                        }
+                    },
+                );
+                slots
+                    .into_iter()
+                    .map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner()))
+                    .collect()
             }
             _ => used.iter().map(|&c| tile_of(c)).collect(),
         };
@@ -251,7 +339,11 @@ impl Soup {
             cells[t.cell as usize] = n as u16;
             let (cx, cz) = (i32::from(t.cell) % GRID, i32::from(t.cell) / GRID);
             let (x0, z0) = ((cx - GRID_LOW) as f32 * TILE, (cz - GRID_LOW) as f32 * TILE);
-            pad = pad.max(x0 - t.min[0]).max(t.max[0] - (x0 + TILE)).max(z0 - t.min[2]).max(t.max[2] - (z0 + TILE));
+            pad = pad
+                .max(x0 - t.min[0])
+                .max(t.max[0] - (x0 + TILE))
+                .max(z0 - t.min[2])
+                .max(t.max[2] - (z0 + TILE));
         }
         done(tiles, cells, pad)
     }
@@ -270,7 +362,11 @@ impl SectorCollision {
     /// `jobs` (streaming class), many at a time. The triangles come out in
     /// the same order as on one thread: each mesh's part is made on its own,
     /// then the parts are joined in the package's order.
-    pub fn build_on(pkg: &SectorPackage, store: Option<&Store>, jobs: Option<&Jobs>) -> SectorCollision {
+    pub fn build_on(
+        pkg: &SectorPackage,
+        store: Option<&Store>,
+        jobs: Option<&Jobs>,
+    ) -> SectorCollision {
         Self::build_with(pkg, store, jobs, false)
     }
 
@@ -280,7 +376,12 @@ impl SectorCollision {
         Self::build_with(pkg, store, None, true)
     }
 
-    fn build_with(pkg: &SectorPackage, store: Option<&Store>, jobs: Option<&Jobs>, whole: bool) -> SectorCollision {
+    fn build_with(
+        pkg: &SectorPackage,
+        store: Option<&Store>,
+        jobs: Option<&Jobs>,
+        whole: bool,
+    ) -> SectorCollision {
         wts_trace::span!("collision_build");
         let started = Instant::now();
         let ground_model: Vec<bool> = pkg.models.iter().map(|m| is_ground_model(m)).collect();
@@ -290,8 +391,21 @@ impl SectorCollision {
         // A water canal (`/model/railing/water_canal_curve.pmd`, no collision file) scaled 1.5 under the street at -102549,
         // 17355 has its bank crest 2.1 m over the street's 8.0 m; as ground it was a ledge across the lanes that stopped a
         // truck there (job 4 seed 1 and job 35 seed 1 in the Barstow matrix).
-        let solid = |mesh: u32| pkg.generated_index(mesh).is_some_and(|i| matches!(pkg.mesh_classes.get(i), Some(wts_world::MeshClass::Item | wts_world::MeshClass::Decor)));
-        let mut draws: Vec<&SectorDraw> = pkg.draws.iter().filter(|d| ground_model.get(d.mesh as usize).copied().unwrap_or(true) && !solid(d.mesh)).collect();
+        let solid = |mesh: u32| {
+            pkg.generated_index(mesh).is_some_and(|i| {
+                matches!(
+                    pkg.mesh_classes.get(i),
+                    Some(wts_world::MeshClass::Item | wts_world::MeshClass::Decor)
+                )
+            })
+        };
+        let mut draws: Vec<&SectorDraw> = pkg
+            .draws
+            .iter()
+            .filter(|d| {
+                ground_model.get(d.mesh as usize).copied().unwrap_or(true) && !solid(d.mesh)
+            })
+            .collect();
         draws.sort_by_key(|d| (d.mesh, d.submesh, d.instance));
         // One group per mesh.
         let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
@@ -311,7 +425,11 @@ impl SectorCollision {
                 let group = &draws[g.clone()];
                 let mesh = group[0].mesh;
                 let mut part = Soup::default();
-                if pkg.models.get(mesh as usize).is_some_and(|m| m.contains("/prefab/depots/")) {
+                if pkg
+                    .models
+                    .get(mesh as usize)
+                    .is_some_and(|m| m.contains("/prefab/depots/"))
+                {
                     part.roof_y = DEPOT_ROOF_Y;
                 }
                 let mut done = BTreeSet::new();
@@ -322,7 +440,10 @@ impl SectorCollision {
                         if !done.insert((d.mesh, d.submesh, d.instance)) {
                             continue;
                         }
-                        if let (Some(sub), Some(inst)) = (subs.get(d.submesh as usize), pkg.instances.get(d.instance as usize)) {
+                        if let (Some(sub), Some(inst)) = (
+                            subs.get(d.submesh as usize),
+                            pkg.instances.get(d.instance as usize),
+                        ) {
                             part.add(vertices, indices, sub, inst.local, inst.basis);
                         }
                     }
@@ -330,7 +451,9 @@ impl SectorCollision {
                 let mut shared = None;
                 if (mesh as usize) < pkg.models.len() {
                     if let (Some(store), Some(dec)) = (store, decoder.as_mut())
-                        && let Some(view) = store.mesh(&pkg.models[mesh as usize], dec).and_then(MeshView::new)
+                        && let Some(view) = store
+                            .mesh(&pkg.models[mesh as usize], dec)
+                            .and_then(MeshView::new)
                     {
                         place(view.vertices(), view.indices(), view.submeshes());
                     }
@@ -346,26 +469,41 @@ impl SectorCollision {
         for window in groups.chunks(256) {
             let parts: Vec<(Soup, Option<Arc<CookedMesh>>)> = match jobs {
                 Some(jobs) if window.len() > 1 => {
-                    let slots: Vec<std::sync::Mutex<(Soup, Option<Arc<CookedMesh>>)>> = window.iter().map(|_| std::sync::Mutex::new((Soup::default(), None))).collect();
-                    jobs.par_for_at(wts_jobs::Priority::Streaming, "ground meshes", 0..window.len(), 1, |r| {
-                        for i in r {
-                            // From the far end: the drawing job of the same sector decodes
-                            // the same meshes from the near end, and each takes what the
-                            // other has decoded.
-                            let g = window.len() - 1 - i;
-                            *slots[g].lock().unwrap_or_else(|e| e.into_inner()) = part_of(&window[g]);
-                        }
-                    });
-                    slots.into_iter().map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
+                    let slots: Vec<std::sync::Mutex<(Soup, Option<Arc<CookedMesh>>)>> = window
+                        .iter()
+                        .map(|_| std::sync::Mutex::new((Soup::default(), None)))
+                        .collect();
+                    jobs.par_for_at(
+                        wts_jobs::Priority::Streaming,
+                        "ground meshes",
+                        0..window.len(),
+                        1,
+                        |r| {
+                            for i in r {
+                                // From the far end: the drawing job of the same sector decodes
+                                // the same meshes from the near end, and each takes what the
+                                // other has decoded.
+                                let g = window.len() - 1 - i;
+                                *slots[g].lock().unwrap_or_else(|e| e.into_inner()) =
+                                    part_of(&window[g]);
+                            }
+                        },
+                    );
+                    slots
+                        .into_iter()
+                        .map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner()))
+                        .collect()
                 }
                 _ => window.iter().map(part_of).collect(),
             };
             for (part, shared) in parts {
                 let base = soup.vertices.len() as u32;
                 soup.vertices.extend(part.vertices);
-                soup.indices.extend(part.indices.iter().map(|t| t.map(|i| i + base)));
+                soup.indices
+                    .extend(part.indices.iter().map(|t| t.map(|i| i + base)));
                 if let Some(m) = shared.filter(|_| held_bytes < HOLD_BYTES) {
-                    held_bytes += std::mem::size_of_val(&m.vertices[..]) + std::mem::size_of_val(&m.indices[..]);
+                    held_bytes += std::mem::size_of_val(&m.vertices[..])
+                        + std::mem::size_of_val(&m.indices[..]);
                     held.push(m);
                 }
             }
@@ -382,7 +520,9 @@ impl SectorCollision {
         for tile in &self.tiles {
             eat(u64::from(tile.cell));
             for v in tile.mesh.vertices() {
-                [v.x, v.y, v.z].iter().for_each(|c| eat(u64::from(c.to_bits())));
+                [v.x, v.y, v.z]
+                    .iter()
+                    .for_each(|c| eat(u64::from(c.to_bits())));
             }
             for t in tile.mesh.indices() {
                 t.iter().for_each(|&i| eat(u64::from(i)));
@@ -403,8 +543,17 @@ impl SectorCollision {
     }
 
     /// Collision from plain triangles in sector-local coordinates (test pads).
-    pub fn from_triangles(id: SectorId, origin: [f64; 3], vertices: &[[f32; 3]], indices: &[[u32; 3]]) -> SectorCollision {
-        let soup = Soup { vertices: vertices.iter().map(|&v| Vector::from(v)).collect(), indices: indices.to_vec(), roof_y: 0.0 };
+    pub fn from_triangles(
+        id: SectorId,
+        origin: [f64; 3],
+        vertices: &[[f32; 3]],
+        indices: &[[u32; 3]],
+    ) -> SectorCollision {
+        let soup = Soup {
+            vertices: vertices.iter().map(|&v| Vector::from(v)).collect(),
+            indices: indices.to_vec(),
+            roof_y: 0.0,
+        };
         soup.finish(id, origin, Instant::now(), None, false)
     }
 
@@ -435,8 +584,15 @@ impl SectorCollision {
             if let Some(hit) = t.mesh.cast_local_ray_and_get_normal(&ray, reach, false)
                 && best.is_none_or(|b| hit.time_of_impact < b.distance)
             {
-                let n = if hit.normal.dot(d) > 0.0 { -hit.normal } else { hit.normal };
-                best = Some(Hit { distance: hit.time_of_impact, normal: n.to_array() });
+                let n = if hit.normal.dot(d) > 0.0 {
+                    -hit.normal
+                } else {
+                    hit.normal
+                };
+                best = Some(Hit {
+                    distance: hit.time_of_impact,
+                    normal: n.to_array(),
+                });
             }
         };
         if self.cells.is_empty() {
@@ -444,8 +600,14 @@ impl SectorCollision {
         } else {
             // The cells the ray's box touches, widened by how far a tile reaches out of its cell.
             let c = |v: f32| ((v / TILE).floor() as i32 + GRID_LOW).clamp(0, GRID - 1);
-            let (x0, x1) = (c(o[0].min(end[0]) - self.pad), c(o[0].max(end[0]) + self.pad));
-            let (z0, z1) = (c(o[2].min(end[2]) - self.pad), c(o[2].max(end[2]) + self.pad));
+            let (x0, x1) = (
+                c(o[0].min(end[0]) - self.pad),
+                c(o[0].max(end[0]) + self.pad),
+            );
+            let (z0, z1) = (
+                c(o[2].min(end[2]) - self.pad),
+                c(o[2].max(end[2]) + self.pad),
+            );
             for z in z0..=z1 {
                 for x in x0..=x1 {
                     let t = self.cells[(z * GRID + x) as usize];
@@ -461,15 +623,23 @@ impl SectorCollision {
 
 /// The sector a world position is in.
 pub fn sector_of(x: f64, z: f64) -> SectorId {
-    SectorId::new((x / SECTOR_SIZE).floor() as i32, (z / SECTOR_SIZE).floor() as i32)
+    SectorId::new(
+        (x / SECTOR_SIZE).floor() as i32,
+        (z / SECTOR_SIZE).floor() as i32,
+    )
 }
 
 /// The sectors a tick at `pos` needs, in a fixed order (those of the map only
 /// when `known` is given).
-fn needed(pos: [f64; 3], known: Option<&BTreeSet<SectorId>>) -> impl Iterator<Item = SectorId> + '_ {
+fn needed(
+    pos: [f64; 3],
+    known: Option<&BTreeSet<SectorId>>,
+) -> impl Iterator<Item = SectorId> + '_ {
     let lo = sector_of(pos[0] - REACH, pos[2] - REACH);
     let hi = sector_of(pos[0] + REACH, pos[2] + REACH);
-    (lo.x..=hi.x).flat_map(move |x| (lo.z..=hi.z).map(move |z| SectorId::new(x, z))).filter(move |id| known.is_none_or(|k| k.contains(id)))
+    (lo.x..=hi.x)
+        .flat_map(move |x| (lo.z..=hi.z).map(move |z| SectorId::new(x, z)))
+        .filter(move |id| known.is_none_or(|k| k.contains(id)))
 }
 
 /// The collision a tick may look at: up to four sectors (`REACH` is far less
@@ -494,7 +664,9 @@ impl CollisionView {
             }
         }
         for s in self.floors.iter().flatten() {
-            if let Some((distance, normal)) = s.cast_ground(from, dir, best.map_or(max, |b| b.distance)) {
+            if let Some((distance, normal)) =
+                s.cast_ground(from, dir, best.map_or(max, |b| b.distance))
+            {
                 if best.is_none_or(|b| distance < b.distance) {
                     best = Some(Hit { distance, normal });
                 }
@@ -504,8 +676,14 @@ impl CollisionView {
     }
 
     /// This view with the `coll` floors of `obstacles` as ground too. No allocation.
-    pub fn with_floors<'a>(&self, obstacles: impl IntoIterator<Item = &'a Arc<wts_world::collide::SectorCollide>>) -> CollisionView {
-        let mut v = CollisionView { sectors: self.sectors.clone(), floors: Default::default() };
+    pub fn with_floors<'a>(
+        &self,
+        obstacles: impl IntoIterator<Item = &'a Arc<wts_world::collide::SectorCollide>>,
+    ) -> CollisionView {
+        let mut v = CollisionView {
+            sectors: self.sectors.clone(),
+            floors: Default::default(),
+        };
         for (slot, s) in v.floors.iter_mut().zip(obstacles) {
             *slot = Some(s.clone());
         }
@@ -544,15 +722,28 @@ impl CollisionWorld {
     /// Starts building a sector's collision on a job. `source` produces the
     /// package (from a loader's cache or a build); it runs on the job too.
     /// Does nothing when the sector is loaded or already being built.
-    pub fn submit(&mut self, jobs: &Jobs, id: SectorId, store: Option<Arc<Store>>, source: impl FnOnce() -> Result<Arc<SectorPackage>> + Send + 'static) {
-        if self.sectors.contains_key(&id) || self.pending.iter().any(|p| p.0 == id) || self.failed.contains(&id) {
+    pub fn submit(
+        &mut self,
+        jobs: &Jobs,
+        id: SectorId,
+        store: Option<Arc<Store>>,
+        source: impl FnOnce() -> Result<Arc<SectorPackage>> + Send + 'static,
+    ) {
+        if self.sectors.contains_key(&id)
+            || self.pending.iter().any(|p| p.0 == id)
+            || self.failed.contains(&id)
+        {
             return;
         }
         // Streaming class: a build takes up to a second, and a job spawned from the frame thread
         // without a class is frame-critical (docs/threads.md).
         let pool = jobs.clone();
         let handle = jobs.spawn_in(wts_jobs::Priority::Streaming, move || match source() {
-            Ok(pkg) => Some(SectorCollision::build_on(&pkg, store.as_deref(), Some(&pool))),
+            Ok(pkg) => Some(SectorCollision::build_on(
+                &pkg,
+                store.as_deref(),
+                Some(&pool),
+            )),
             Err(e) => {
                 eprintln!("collision for sector {} {}: {e:#}", id.x, id.z);
                 None
@@ -587,7 +778,10 @@ impl CollisionWorld {
     /// Takes over a build started elsewhere (the head start of a drive), as if
     /// [`Self::submit`] had started it. Ignored when the sector is here or on its way.
     pub fn adopt(&mut self, id: SectorId, handle: Handle<Option<SectorCollision>>) {
-        if !(self.sectors.contains_key(&id) || self.pending.iter().any(|p| p.0 == id) || self.failed.contains(&id)) {
+        if !(self.sectors.contains_key(&id)
+            || self.pending.iter().any(|p| p.0 == id)
+            || self.failed.contains(&id))
+        {
             self.pending.push((id, handle));
         }
     }
@@ -620,7 +814,8 @@ impl CollisionWorld {
 
     /// Sectors a tick at `pos` needs and does not have (and has not failed).
     pub fn missing(&self, pos: [f64; 3]) -> impl Iterator<Item = SectorId> + '_ {
-        self.needed(pos).filter(|id| !self.sectors.contains_key(id) && !self.failed.contains(id))
+        self.needed(pos)
+            .filter(|id| !self.sectors.contains_key(id) && !self.failed.contains(id))
     }
 
     /// The collision for a tick at `pos`, or None while a needed sector is

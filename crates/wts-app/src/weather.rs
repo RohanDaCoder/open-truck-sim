@@ -33,7 +33,8 @@ pub struct Weather {
 }
 
 impl Weather {
-    pub const HELP: &'static str = "--weather MODE   weather: clear (default) or rain (def/climate/default/bad.sii)\n";
+    pub const HELP: &'static str =
+        "--weather MODE   weather: clear (default) or rain (def/climate/default/bad.sii)\n";
 
     pub fn mode_name(&self) -> &'static str {
         match self.mode {
@@ -48,7 +49,11 @@ impl Weather {
     }
 
     /// Like [`Weather::take`], falling back to `default_mode` when `--weather` is omitted.
-    pub fn take_with_default(vfs: &Vfs, args: &mut Vec<String>, default_mode: Option<&str>) -> Result<Self> {
+    pub fn take_with_default(
+        vfs: &Vfs,
+        args: &mut Vec<String>,
+        default_mode: Option<&str>,
+    ) -> Result<Self> {
         let cli = take(args, "--weather");
         let chosen = cli.as_deref().or(default_mode);
         let mode = match chosen {
@@ -57,19 +62,40 @@ impl Weather {
             Some(other) => bail!("unknown --weather {other}: want clear or rain"),
         };
         if mode == WeatherMode::Clear {
-            return Ok(Self { mode, bad: None, rain_tex: NO_TEXTURE, time_s: 0.0, last_hours: None, intensity: 0.0 });
+            return Ok(Self {
+                mode,
+                bad: None,
+                rain_tex: NO_TEXTURE,
+                time_s: 0.0,
+                last_hours: None,
+                intensity: 0.0,
+            });
         }
         let bad = BadWeather::load(vfs, "default", lamps_on_elevation(vfs));
         if bad.is_empty() {
-            eprintln!("ots: def/climate/default/bad.sii not found or empty: --weather rain uses clear light");
+            eprintln!(
+                "ots: def/climate/default/bad.sii not found or empty: --weather rain uses clear light"
+            );
         } else {
             let (_, sample) = bad.at(13.0, 0.0, NO_TEXTURE);
             println!(
                 "weather: rain (bad.sii variant {}, intensity {:.2}, wetness {:.2}, shadow_strength {:.2}, spec {:.2}, env {:.2})",
-                bad.variant, sample.rain_intensity, sample.wetness, sample.shadow_strength, bad.rain.specular_strength, bad.rain.cube_strength
+                bad.variant,
+                sample.rain_intensity,
+                sample.wetness,
+                sample.shadow_strength,
+                bad.rain.specular_strength,
+                bad.rain.cube_strength
             );
         }
-        Ok(Self { mode, bad: Some(bad), rain_tex: NO_TEXTURE, time_s: 0.0, last_hours: None, intensity: 0.0 })
+        Ok(Self {
+            mode,
+            bad: Some(bad),
+            rain_tex: NO_TEXTURE,
+            time_s: 0.0,
+            last_hours: None,
+            intensity: 0.0,
+        })
     }
 
     pub fn is_rain(&self) -> bool {
@@ -120,7 +146,11 @@ impl Weather {
         self.intensity = state.rain_intensity;
         // Also when the clear light was set this frame (daynight.rs does that every frame while a sky picture loads).
         let overwritten = crate::daynight::take_clear_light_set();
-        if overwritten || self.last_hours.is_none_or(|prev| (prev - h).abs() > 1.0 / 3600.0) {
+        if overwritten
+            || self
+                .last_hours
+                .is_none_or(|prev| (prev - h).abs() > 1.0 / 3600.0)
+        {
             self.last_hours = Some(h);
             r.set_daylight(Some(day));
         }

@@ -25,14 +25,18 @@ fn main() -> Result<()> {
         args.remove(i);
         (i < args.len()).then(|| args.remove(i))
     };
-    let game = take("--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let game = take("--game")
+        .or_else(|| std::env::var("WTS_GAME").ok())
+        .unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
     let name = take("--map").unwrap_or_else(|| "usa".into());
     let vfs = Arc::new(Vfs::open(game.as_ref()).with_context(|| game.clone())?);
     let jobs = Jobs::new(0);
     let index = MapIndex::open(&vfs, &name);
     let all: Vec<&SectorName> = index.sectors.iter().collect();
     let loaded = map::load(&vfs, &jobs, &name, &all)?;
-    let barstow = |p: [f64; 3]| (-110_000.0..-90_000.0).contains(&p[0]) && (10_000.0..20_000.0).contains(&p[2]);
+    let barstow = |p: [f64; 3]| {
+        (-110_000.0..-90_000.0).contains(&p[0]) && (10_000.0..20_000.0).contains(&p[2])
+    };
     // [curves all, curves rolled, roads all, roads rolled] for the whole map and for Barstow.
     let mut n = [[0usize; 4]; 2];
     let mut shown = 0;
@@ -46,7 +50,9 @@ fn main() -> Result<()> {
             ItemData::Road(r) => (2, r.node0_uid, r.node1_uid),
             _ => continue,
         };
-        let (Some(a), Some(b)) = (loaded.node(a), loaded.node(b)) else { continue };
+        let (Some(a), Some(b)) = (loaded.node(a), loaded.node(b)) else {
+            continue;
+        };
         let rolled = node_roll(a).abs().max(node_roll(b).abs()).to_degrees() > 1.0;
         let at = node_position(a);
         for (row, on) in [(0, true), (1, barstow(at))] {
@@ -55,17 +61,49 @@ fn main() -> Result<()> {
                 n[row][kind + 1] += usize::from(rolled);
             }
         }
-        if kind == 2 && barstow(at) && node_roll(a).abs().min(node_roll(b).abs()).to_degrees() > 3.0 && dpos_len(a, b) > 40.0 && shown_roads < 12 {
+        if kind == 2
+            && barstow(at)
+            && node_roll(a).abs().min(node_roll(b).abs()).to_degrees() > 3.0
+            && dpos_len(a, b) > 40.0
+            && shown_roads < 12
+        {
             shown_roads += 1;
-            println!("road at ({:.1}, {:.1}, {:.1}) to ({:.1}, {:.1}, {:.1}) roll {:.1} -> {:.1} deg", at[0], at[1], at[2], node_position(b)[0], node_position(b)[1], node_position(b)[2], node_roll(a).to_degrees(), node_roll(b).to_degrees());
+            println!(
+                "road at ({:.1}, {:.1}, {:.1}) to ({:.1}, {:.1}, {:.1}) roll {:.1} -> {:.1} deg",
+                at[0],
+                at[1],
+                at[2],
+                node_position(b)[0],
+                node_position(b)[1],
+                node_position(b)[2],
+                node_roll(a).to_degrees(),
+                node_roll(b).to_degrees()
+            );
         }
         if rolled && kind == 0 && barstow(at) && shown < 12 {
             shown += 1;
-            println!("curve at ({:.0}, {:.0}, {:.0}) roll {:.1} -> {:.1} deg, {} subcurves", at[0], at[1], at[2], node_roll(a).to_degrees(), node_roll(b).to_degrees(), match &item.data { ItemData::Curve(c) => match &**c { Curve::Multi(m) => m.subcurves.len(), _ => 0 }, _ => 0 });
+            println!(
+                "curve at ({:.0}, {:.0}, {:.0}) roll {:.1} -> {:.1} deg, {} subcurves",
+                at[0],
+                at[1],
+                at[2],
+                node_roll(a).to_degrees(),
+                node_roll(b).to_degrees(),
+                match &item.data {
+                    ItemData::Curve(c) => match &**c {
+                        Curve::Multi(m) => m.subcurves.len(),
+                        _ => 0,
+                    },
+                    _ => 0,
+                }
+            );
         }
     }
     for (row, label) in ["whole map", "Barstow slice"].iter().enumerate() {
-        println!("{label}: curve items {} with roll {}; road items {} with roll {}", n[row][0], n[row][1], n[row][2], n[row][3]);
+        println!(
+            "{label}: curve items {} with roll {}; road items {} with roll {}",
+            n[row][0], n[row][1], n[row][2], n[row][3]
+        );
     }
     Ok(())
 }

@@ -47,11 +47,27 @@ pub struct Entry {
 /// The entries of a found path (6): entry 0 the start state (own values 0, the first edge's item and tc), then one
 /// entry per path edge at the state it reaches. Suffix sums filled.
 pub fn entries(graph: &super::GpsGraph, path: &[super::GEdge]) -> Vec<Entry> {
-    let Some(first) = path.first() else { return Vec::new() };
+    let Some(first) = path.first() else {
+        return Vec::new();
+    };
     let at = |state: u32| graph.node_pos(super::GpsGraph::node_of(state));
     let mut out = Vec::with_capacity(path.len() + 1);
-    out.push(Entry { state: first.from, item: first.item, pos: at(first.from), tc: f64::from(first.tc), ..Entry::default() });
-    out.extend(path.iter().map(|e| Entry { state: e.to, item: e.item, pos: at(e.to), tc: f64::from(e.tc), own: [e.dist, e.time], ferry: e.ferry, ..Entry::default() }));
+    out.push(Entry {
+        state: first.from,
+        item: first.item,
+        pos: at(first.from),
+        tc: f64::from(first.tc),
+        ..Entry::default()
+    });
+    out.extend(path.iter().map(|e| Entry {
+        state: e.to,
+        item: e.item,
+        pos: at(e.to),
+        tc: f64::from(e.tc),
+        own: [e.dist, e.time],
+        ferry: e.ferry,
+        ..Entry::default()
+    }));
     fill_suffix(&mut out);
     out
 }
@@ -104,7 +120,11 @@ pub fn road_fraction(t: f64, along_curve: bool) -> f64 {
 /// The value of entry `i`: what is left from its node, the suffix pair (full or no-ferry).
 fn value(entries: &[Entry], i: usize, no_ferry: bool) -> [f64; 2] {
     let e = &entries[i];
-    if no_ferry { e.suffix_no_ferry } else { e.suffix }
+    if no_ferry {
+        e.suffix_no_ferry
+    } else {
+        e.suffix
+    }
 }
 
 /// Entry `i`'s value plus the offset of `d` metres to its node: tc x d for distance, tc x d / 17.2 for time.
@@ -127,7 +147,10 @@ pub fn shown(entries: &[Entry], arm: Arm, no_ferry: bool) -> [f64; 2] {
         Arm::B { prev, f } => {
             let prev = prev.min(entries.len() - 1);
             let next = (prev + 1).min(entries.len() - 1);
-            let (p, n) = (value(entries, prev, no_ferry), value(entries, next, no_ferry));
+            let (p, n) = (
+                value(entries, prev, no_ferry),
+                value(entries, next, no_ferry),
+            );
             let f = f.clamp(0.0, 1.0);
             [n[0] + (p[0] - n[0]) * f, n[1] + (p[1] - n[1]) * f]
         }
@@ -135,7 +158,12 @@ pub fn shown(entries: &[Entry], arm: Arm, no_ferry: bool) -> [f64; 2] {
 }
 
 /// The checkpoint pair: max(0, shown - the suffix pair at the checkpoint entry) (8.2).
-pub fn checkpoint(entries: &[Entry], shown: [f64; 2], checkpoint: usize, no_ferry: bool) -> [f64; 2] {
+pub fn checkpoint(
+    entries: &[Entry],
+    shown: [f64; 2],
+    checkpoint: usize,
+    no_ferry: bool,
+) -> [f64; 2] {
     if shown[0] < 0.0 || entries.is_empty() {
         return shown;
     }
@@ -156,7 +184,11 @@ pub fn minutes(seconds: f64) -> u64 {
 /// The HUD strip's distance number: km half up first, then times the unit scale, then truncated (8.3).
 pub fn strip_distance(metres: f64, miles: bool) -> u64 {
     let km = (metres.max(0.0) * 0.001 + 0.5).floor();
-    if miles { (km * MILES_PER_KM) as u64 } else { km as u64 }
+    if miles {
+        (km * MILES_PER_KM) as u64
+    } else {
+        km as u64
+    }
 }
 
 /// Unit of a map panel distance.
@@ -182,7 +214,12 @@ pub fn panel_distance(metres: f64, miles: bool) -> (u64, PanelUnit) {
 
 /// The per-frame match (7.3): the entry whose item is under the truck, looked for from `last - 5` to `last + 10`
 /// (inclusive, clipped to the list) in list order. `None`: no match in the window.
-pub fn rematch<T: PartialEq>(items: impl Fn(usize) -> T, len: usize, last: usize, truck_item: T) -> Option<usize> {
+pub fn rematch<T: PartialEq>(
+    items: impl Fn(usize) -> T,
+    len: usize,
+    last: usize,
+    truck_item: T,
+) -> Option<usize> {
     if len == 0 {
         return None;
     }
@@ -233,12 +270,20 @@ mod tests {
     use super::*;
 
     fn entry(own: [f64; 2], tc: f64) -> Entry {
-        Entry { own, tc, ..Entry::default() }
+        Entry {
+            own,
+            tc,
+            ..Entry::default()
+        }
     }
 
     /// Spec 11.1 / 8.4 numbers: the first two entries of the Barstow route (entries.tsv) and the rest as one entry.
     fn barstow() -> Vec<Entry> {
-        let mut v = vec![entry([0.0, 0.0], 20.0), entry([3383.436, 152.8996], 20.0), entry([330_243.875, 15_684.8389], 20.0)];
+        let mut v = vec![
+            entry([0.0, 0.0], 20.0),
+            entry([3383.436, 152.8996], 20.0),
+            entry([330_243.875, 15_684.8389], 20.0),
+        ];
         fill_suffix(&mut v);
         v
     }
@@ -246,14 +291,24 @@ mod tests {
     #[test]
     fn s6_suffix_is_the_sum_after_each_entry() {
         let v = barstow();
-        assert!((v[0].suffix[0] - 333_627.311).abs() < 1e-3 && (v[0].suffix[1] - 15_837.7385).abs() < 1e-3);
+        assert!(
+            (v[0].suffix[0] - 333_627.311).abs() < 1e-3
+                && (v[0].suffix[1] - 15_837.7385).abs() < 1e-3
+        );
         assert!((v[1].suffix[1] - 15_684.8389).abs() < 1e-6);
         assert_eq!(v[2].suffix, [0.0, 0.0]);
     }
 
     #[test]
     fn s6_no_ferry_pair_skips_ferry_entries() {
-        let mut v = vec![entry([0.0, 0.0], 20.0), Entry { ferry: true, ..entry([20_000.0, 2100.0], 20.0) }, entry([500.0, 30.0], 20.0)];
+        let mut v = vec![
+            entry([0.0, 0.0], 20.0),
+            Entry {
+                ferry: true,
+                ..entry([20_000.0, 2100.0], 20.0)
+            },
+            entry([500.0, 30.0], 20.0),
+        ];
         fill_suffix(&mut v);
         assert_eq!(v[0].suffix, [20_500.0, 2130.0]);
         assert_eq!(v[0].suffix_no_ferry, [500.0, 30.0]);
@@ -264,7 +319,10 @@ mod tests {
     fn s8_2_arm_a_at_the_start_is_the_sum_of_entries() {
         // 8.4 row 1: truck on the start node, 333,627.0 m / 15,837.7 s.
         let p = shown(&barstow(), Arm::A { next: 0, d: 0.0 }, false);
-        assert!((p[0] - 333_627.3).abs() < 0.5 && (p[1] - 15_837.7).abs() < 0.05, "{p:?}");
+        assert!(
+            (p[0] - 333_627.3).abs() < 0.5 && (p[1] - 15_837.7).abs() < 0.05,
+            "{p:?}"
+        );
     }
 
     #[test]
@@ -272,7 +330,11 @@ mod tests {
         // 6 / 8.2: entry 0 has own values 0 and suffix 333,627.31 / 15,837.74; the start shows suffix(0).
         let v = barstow();
         assert_eq!(v[0].own, [0.0, 0.0]);
-        assert!((v[0].suffix[0] - 333_627.31).abs() < 0.01 && (v[0].suffix[1] - 15_837.74).abs() < 0.01, "{:?}", v[0].suffix);
+        assert!(
+            (v[0].suffix[0] - 333_627.31).abs() < 0.01 && (v[0].suffix[1] - 15_837.74).abs() < 0.01,
+            "{:?}",
+            v[0].suffix
+        );
         assert_eq!(shown(&v, Arm::A { next: 0, d: 0.0 }, false), v[0].suffix);
     }
 
@@ -287,7 +349,10 @@ mod tests {
     fn s8_2_arm_a_rises_by_tc_per_metre_driving_away() {
         // 8.4: distance rises about 20 x the distance driven away from the first entry, time by that / 17.2.
         let v = barstow();
-        let (a, b) = (shown(&v, Arm::A { next: 0, d: 0.0 }, false), shown(&v, Arm::A { next: 0, d: 10.0 }, false));
+        let (a, b) = (
+            shown(&v, Arm::A { next: 0, d: 0.0 }, false),
+            shown(&v, Arm::A { next: 0, d: 10.0 }, false),
+        );
         assert!((b[0] - a[0] - 200.0).abs() < 1e-9 && (b[1] - a[1] - 200.0 / 17.2).abs() < 1e-9);
     }
 
@@ -296,8 +361,18 @@ mod tests {
         // 8.4: along edge 1 (D 3,383.44, time 152.90) distance fell 185.75 and time 8.40 at f = 0.0549 travelled.
         let v = barstow();
         let start = shown(&v, Arm::B { prev: 0, f: 1.0 }, false);
-        let moved = shown(&v, Arm::B { prev: 0, f: 1.0 - 0.0549 }, false);
-        assert!((start[0] - moved[0] - 185.75).abs() < 0.1 && (start[1] - moved[1] - 8.39).abs() < 0.02, "{start:?} {moved:?}");
+        let moved = shown(
+            &v,
+            Arm::B {
+                prev: 0,
+                f: 1.0 - 0.0549,
+            },
+            false,
+        );
+        assert!(
+            (start[0] - moved[0] - 185.75).abs() < 0.1 && (start[1] - moved[1] - 8.39).abs() < 0.02,
+            "{start:?} {moved:?}"
+        );
         // No offset term: at f = 0 the pair is the next entry's value.
         assert_eq!(shown(&v, Arm::B { prev: 0, f: 0.0 }, false), v[1].suffix);
     }
@@ -305,7 +380,10 @@ mod tests {
     #[test]
     fn s8_2_arm_c_previous_only() {
         let v = barstow();
-        assert_eq!(shown(&v, Arm::C { prev: 2, d: 3.0 }, false), [60.0, 60.0 / 17.2]);
+        assert_eq!(
+            shown(&v, Arm::C { prev: 2, d: 3.0 }, false),
+            [60.0, 60.0 / 17.2]
+        );
     }
 
     #[test]
@@ -319,15 +397,29 @@ mod tests {
     fn s8_2_fractions() {
         assert!((fraction(3.0, 1.0) - 0.25).abs() < 1e-12);
         assert!((fraction(0.0, 0.0) - 0.5).abs() < 1e-12); // both clamped to 1e-5
-        assert!((road_fraction(0.25, true) - 0.75).abs() < 1e-12 && (road_fraction(0.25, false) - 0.25).abs() < 1e-12);
+        assert!(
+            (road_fraction(0.25, true) - 0.75).abs() < 1e-12
+                && (road_fraction(0.25, false) - 0.25).abs() < 1e-12
+        );
     }
 
     #[test]
     fn s8_2_checkpoint_pair() {
         // 8.4: one waypoint; checkpoint 8,037.7 m = the shown trip 336,701.7 minus the suffix at the checkpoint.
-        let mut v = vec![entry([0.0, 0.0], 20.0), entry([7251.5, 400.0], 20.0), entry([328_664.0, 15_585.1], 20.0)];
+        let mut v = vec![
+            entry([0.0, 0.0], 20.0),
+            entry([7251.5, 400.0], 20.0),
+            entry([328_664.0, 15_585.1], 20.0),
+        ];
         fill_suffix(&mut v);
-        let trip = shown(&v, Arm::A { next: 0, d: 786.2 / 20.0 }, false);
+        let trip = shown(
+            &v,
+            Arm::A {
+                next: 0,
+                d: 786.2 / 20.0,
+            },
+            false,
+        );
         let c = checkpoint(&v, trip, 1, false);
         assert!((c[0] - 8037.7).abs() < 0.01, "{c:?}");
         assert_eq!(checkpoint(&v, [5.0, 5.0], 1, false), [0.0, 0.0]);
@@ -341,7 +433,10 @@ mod tests {
         assert_eq!(strip_distance(333_627.0, false), 334);
         assert_eq!(minutes(15_837.7), 264);
         // One waypoint: 336,701.7 -> 337 km -> 209.40 -> 209; 15,986.9 s -> 266.45 -> 266 min.
-        assert_eq!((strip_distance(336_701.7, true), minutes(15_986.9)), (209, 266));
+        assert_eq!(
+            (strip_distance(336_701.7, true), minutes(15_986.9)),
+            (209, 266)
+        );
         // a_pickup: 256.21 m -> 0 km -> 0 mi; 14.9 s -> 0 min.
         assert_eq!((strip_distance(256.21, true), minutes(14.9)), (0, 0));
         assert_eq!(minutes(30.0), 1);
@@ -395,6 +490,13 @@ mod tests {
 
     #[test]
     fn s7_6_direction_gate() {
-        assert_eq!([truck_direction(6.0), truck_direction(-6.0), truck_direction(4.9)], [Some(true), Some(false), None]);
+        assert_eq!(
+            [
+                truck_direction(6.0),
+                truck_direction(-6.0),
+                truck_direction(4.9)
+            ],
+            [Some(true), Some(false), None]
+        );
     }
 }

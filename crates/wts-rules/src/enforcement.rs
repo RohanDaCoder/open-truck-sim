@@ -8,7 +8,11 @@ use crate::fines::OffenceKind;
 
 /// A check value `speed` of a map trigger: forward speed in km/h, 0 below 0.06 m/s (spec 1.1).
 pub fn trigger_speed_kmh(speed_mps: f32) -> f32 {
-    if speed_mps.abs() < 0.06 { 0.0 } else { speed_mps * 3.6 }
+    if speed_mps.abs() < 0.06 {
+        0.0
+    } else {
+        speed_mps * 3.6
+    }
 }
 
 /// `speed > n`: passes when the value is at least `n + 0.01` (km/h).
@@ -35,9 +39,19 @@ pub fn trigger_speed_check(values: &[f32], speed_mps: f32) -> bool {
 /// A `pole_sc` hookup camera (spec 1.2): fires from 1.1 x the lane limit `limit_mps` for the vehicle's
 /// class, up to `max_speed_mps` if the camera has one, when the heading matches. Returns the overspeed
 /// `| |v| - L |` the offence report carries; `limit_mps <= 0` means no limit was found, so never.
-pub fn pole_camera(limit_mps: f32, truck_limit_mps: f32, speed_mps: f32, max_speed_mps: Option<f32>, heading_matches: bool) -> Option<f32> {
+pub fn pole_camera(
+    limit_mps: f32,
+    truck_limit_mps: f32,
+    speed_mps: f32,
+    max_speed_mps: Option<f32>,
+    heading_matches: bool,
+) -> Option<f32> {
     let v = speed_mps.abs();
-    if limit_mps <= 0.0 || !heading_matches || v < 1.1 * limit_mps || max_speed_mps.is_some_and(|m| v > m) {
+    if limit_mps <= 0.0
+        || !heading_matches
+        || v < 1.1 * limit_mps
+        || max_speed_mps.is_some_and(|m| v > m)
+    {
         return None;
     }
     Some((v - truck_limit_mps).abs())
@@ -45,16 +59,29 @@ pub fn pole_camera(limit_mps: f32, truck_limit_mps: f32, speed_mps: f32, max_spe
 
 /// The hookup trigger circle: inside below `trigger_distance`, outside again above it plus 2 m.
 pub fn in_trigger_circle(was_inside: bool, distance_m: f32, trigger_distance_m: f32) -> bool {
-    if was_inside { distance_m <= trigger_distance_m + 2.0 } else { distance_m < trigger_distance_m }
+    if was_inside {
+        distance_m <= trigger_distance_m + 2.0
+    } else {
+        distance_m < trigger_distance_m
+    }
 }
 
 /// One police car's view of the player (spec 2.2): within 55 m (leaves above 57 m), under 5 m apart in
 /// height, closing slower than 140 km/h, and inside the car's forward cone of +/- fov/2 (fov 60).
 /// `forward_dot` is the player's offset from the car, normalized, dotted with the car's forward vector.
-pub fn police_near(was_near: bool, distance_m: f32, height_diff_m: f32, rel_speed_mps: f32, forward_dot: f32) -> bool {
+pub fn police_near(
+    was_near: bool,
+    distance_m: f32,
+    height_diff_m: f32,
+    rel_speed_mps: f32,
+    forward_dot: f32,
+) -> bool {
     let range = if was_near { 57.0 } else { 55.0 };
-    (if was_near { distance_m <= range } else { distance_m < range })
-        && height_diff_m.abs() < 5.0
+    (if was_near {
+        distance_m <= range
+    } else {
+        distance_m < range
+    }) && height_diff_m.abs() < 5.0
         && rel_speed_mps < 140.0 / 3.6
         && forward_dot >= (30.0f32).to_radians().cos()
 }
@@ -92,13 +119,32 @@ pub const ESCORT_MAX_SPEED_MPS: f32 = 88.0 / 3.6;
 /// for none. `max_limit` is the country table's `max_limit` for the class (0 or less for none). With the option
 /// at Hide the lane is not read, so L is 0 (or -1 on a no-limit lane) and police speeding fines stop. With a
 /// special transport route active, L = 0 becomes the cap and L > 0 becomes min(L, cap).
-pub fn enforced_limit(lane_limit: f32, max_limit: f32, hud: HudLimit, special_transport: bool) -> f32 {
+pub fn enforced_limit(
+    lane_limit: f32,
+    max_limit: f32,
+    hud: HudLimit,
+    special_transport: bool,
+) -> f32 {
     let mut l = match hud {
-        HudLimit::Hide => if lane_limit == -1.0 { -1.0 } else { 0.0 },
+        HudLimit::Hide => {
+            if lane_limit == -1.0 {
+                -1.0
+            } else {
+                0.0
+            }
+        }
         _ if lane_limit == -1.0 => -1.0,
         _ => {
-            let s = if lane_limit <= 0.0 || lane_limit >= f32::MAX { f32::MAX } else { lane_limit };
-            let m = if max_limit <= 0.0 || max_limit >= f32::MAX { f32::MAX } else { max_limit };
+            let s = if lane_limit <= 0.0 || lane_limit >= f32::MAX {
+                f32::MAX
+            } else {
+                lane_limit
+            };
+            let m = if max_limit <= 0.0 || max_limit >= f32::MAX {
+                f32::MAX
+            } else {
+                max_limit
+            };
             let s = s.min(m);
             if s == f32::MAX { 0.0 } else { s }
         }
@@ -121,7 +167,9 @@ pub struct RedLights {
 
 impl Default for RedLights {
     fn default() -> Self {
-        RedLights { pending: Vec::with_capacity(8) }
+        RedLights {
+            pending: Vec::with_capacity(8),
+        }
     }
 }
 
@@ -133,15 +181,21 @@ impl RedLights {
     /// extents, rules.md 2.4.1). A trailer changes nothing.
     pub fn frame(&mut self, gates: &[Gate], speed_mps: f32, lz: f32) -> bool {
         let line = |g: &Gate| g.d + STOP_LINE_PAST_CURVE_M;
-        self.pending.retain_mut(|(light, d)| match gates.iter().find(|g| g.light == *light) {
-            Some(g) if g.state == RED => {
-                *d = line(g);
-                true
-            }
-            _ => false,
-        });
+        self.pending.retain_mut(
+            |(light, d)| match gates.iter().find(|g| g.light == *light) {
+                Some(g) if g.state == RED => {
+                    *d = line(g);
+                    true
+                }
+                _ => false,
+            },
+        );
         for g in gates {
-            if g.state == RED && speed_mps > 0.0 && line(g) > 0.0 && !self.pending.iter().any(|(l, _)| *l == g.light) {
+            if g.state == RED
+                && speed_mps > 0.0
+                && line(g) > 0.0
+                && !self.pending.iter().any(|(l, _)| *l == g.light)
+            {
                 self.pending.push((g.light, line(g)));
             }
         }
@@ -155,8 +209,13 @@ impl RedLights {
 
 /// A `park_check` trigger (national parks, enforcement.md 9.7, 9.12): in truck mode, with a trailer coupled (that is
 /// the qualify test) and no special transport job, offence 13. A bobtail is never fined.
-pub fn park_check(truck_mode: bool, trailer_coupled: bool, special_transport: bool) -> Option<OffenceKind> {
-    (truck_mode && trailer_coupled && !special_transport).then_some(OffenceKind::IllegalTrailerAtScale)
+pub fn park_check(
+    truck_mode: bool,
+    trailer_coupled: bool,
+    special_transport: bool,
+) -> Option<OffenceKind> {
+    (truck_mode && trailer_coupled && !special_transport)
+        .then_some(OffenceKind::IllegalTrailerAtScale)
 }
 
 /// What a `park_toll` trigger does.
@@ -169,7 +228,11 @@ pub enum ParkToll {
 }
 
 pub fn park_toll(truck_mode: bool, trailer_coupled: bool, toll: i64) -> ParkToll {
-    if truck_mode && trailer_coupled { ParkToll::Prohibited } else { ParkToll::Pay(toll) }
+    if truck_mode && trailer_coupled {
+        ParkToll::Prohibited
+    } else {
+        ParkToll::Pay(toll)
+    }
 }
 
 /// The agri-inspection booth (enforcement.md 9.11): its gate trigger adds the state `agri_check` when the player
@@ -187,7 +250,11 @@ impl AgriCheck {
 
     /// One frame near a booth: `distance_m` to its hookup point. Adds 1 once per entry that is slow enough.
     pub fn booth(&mut self, distance_m: f32, speed_mps: f32) {
-        let inside = if self.inside { distance_m <= Self::TRIGGER_DISTANCE_M + 2.0 } else { distance_m < Self::TRIGGER_DISTANCE_M };
+        let inside = if self.inside {
+            distance_m <= Self::TRIGGER_DISTANCE_M + 2.0
+        } else {
+            distance_m < Self::TRIGGER_DISTANCE_M
+        };
         if inside && !self.inside && speed_mps.abs() <= Self::MAX_SPEED_MPS {
             self.count += 1;
         }
@@ -235,7 +302,11 @@ pub struct DamageThresholds {
 
 impl Default for DamageThresholds {
     fn default() -> Self {
-        DamageThresholds { fine_core: 0.2, fine_wheels: 0.6, warning_core: 0.1 }
+        DamageThresholds {
+            fine_core: 0.2,
+            fine_wheels: 0.6,
+            warning_core: 0.1,
+        }
     }
 }
 
@@ -254,7 +325,9 @@ impl VehicleDamage {
     }
 
     pub fn wheel_value(&self) -> f32 {
-        (self.wheels_mean + self.wheels_unfixable_mean).clamp(0.0, 1.0).max(self.chassis_value())
+        (self.wheels_mean + self.wheels_unfixable_mean)
+            .clamp(0.0, 1.0)
+            .max(self.chassis_value())
     }
 }
 
@@ -264,9 +337,16 @@ pub fn damage_values(truck: &VehicleDamage, trailers: &[VehicleDamage]) -> (f32,
         return (truck.chassis_value(), truck.wheel_value());
     }
     let n = trailers.len() as f32;
-    let core = trailers.iter().map(VehicleDamage::chassis_value).sum::<f32>() / n;
+    let core = trailers
+        .iter()
+        .map(VehicleDamage::chassis_value)
+        .sum::<f32>()
+        / n;
     let wheels = trailers.iter().map(VehicleDamage::wheel_value).sum::<f32>() / n;
-    (truck.chassis_value().max(core), truck.wheel_value().max(wheels))
+    (
+        truck.chassis_value().max(core),
+        truck.wheel_value().max(wheels),
+    )
 }
 
 impl WeighStation {
@@ -279,7 +359,13 @@ impl WeighStation {
     }
 
     /// The scale's result step. `trailer_result`: 0 legal, 1 illegal, 2 illegal in California's rule.
-    pub fn scale(&mut self, trailer_result: u8, truck: &VehicleDamage, trailers: &[VehicleDamage], t: &DamageThresholds) -> WeighResult {
+    pub fn scale(
+        &mut self,
+        trailer_result: u8,
+        truck: &VehicleDamage,
+        trailers: &[VehicleDamage],
+        t: &DamageThresholds,
+    ) -> WeighResult {
         self.required = false;
         match trailer_result {
             1 => return WeighResult::IllegalTrailer { california: false },
@@ -352,7 +438,13 @@ mod tests {
         assert!(!police_near(false, 40.0, 6.0, 10.0, 1.0));
         assert!(!police_near(false, 40.0, 1.0, 40.0, 1.0));
         assert!(police_near(false, 50.0, 1.0, 10.0, c30 + 0.001));
-        assert!(!police_near(false, 50.0, 1.0, 10.0, (40.0f32).to_radians().cos()));
+        assert!(!police_near(
+            false,
+            50.0,
+            1.0,
+            10.0,
+            (40.0f32).to_radians().cos()
+        ));
     }
 
     #[test]
@@ -367,18 +459,32 @@ mod tests {
     fn the_enforced_limit_follows_the_option_the_country_cap_and_special_transport() {
         let mph = |m: f32| m * 0.44704;
         // California freeway: a truck rule of 65 is cut to the country max of 55. The car class has no max: 70.
-        assert!((enforced_limit(mph(65.0), mph(55.0), HudLimit::Automatic, false) - mph(55.0)).abs() < 1e-4);
-        assert!((enforced_limit(mph(70.0), 0.0, HudLimit::Generic, false) - mph(70.0)).abs() < 1e-4);
+        assert!(
+            (enforced_limit(mph(65.0), mph(55.0), HudLimit::Automatic, false) - mph(55.0)).abs()
+                < 1e-4
+        );
+        assert!(
+            (enforced_limit(mph(70.0), 0.0, HudLimit::Generic, false) - mph(70.0)).abs() < 1e-4
+        );
         // Hidden: the lane is not read, so no police speeding fine; a no-limit lane stays -1.
-        assert_eq!(enforced_limit(mph(55.0), mph(55.0), HudLimit::Hide, false), 0.0);
+        assert_eq!(
+            enforced_limit(mph(55.0), mph(55.0), HudLimit::Hide, false),
+            0.0
+        );
         assert_eq!(enforced_limit(-1.0, 0.0, HudLimit::Automatic, false), -1.0);
         // No limit anywhere is 0. Special transport: 0 becomes the cap and a higher limit is cut to it.
         assert_eq!(enforced_limit(0.0, 0.0, HudLimit::Automatic, false), 0.0);
         assert!((enforced_limit(0.0, 0.0, HudLimit::Automatic, true) - 24.444).abs() < 1e-3);
-        assert!((enforced_limit(mph(70.0), 0.0, HudLimit::Automatic, true) - ESCORT_MAX_SPEED_MPS).abs() < 1e-4);
+        assert!(
+            (enforced_limit(mph(70.0), 0.0, HudLimit::Automatic, true) - ESCORT_MAX_SPEED_MPS)
+                .abs()
+                < 1e-4
+        );
         assert_eq!(enforced_limit(10.0, 0.0, HudLimit::Automatic, true), 10.0);
         // The fine starts above max(1.1 cap, cap + 5 mph) = 60.15 mph.
-        assert!((crate::fines::speeding_threshold(ESCORT_MAX_SPEED_MPS) / 0.44704 - 60.15).abs() < 0.01);
+        assert!(
+            (crate::fines::speeding_threshold(ESCORT_MAX_SPEED_MPS) / 0.44704 - 60.15).abs() < 0.01
+        );
     }
 
     #[test]
@@ -387,15 +493,26 @@ mod tests {
         // The gate's `d` for a reference `past` the start of the signalled curve:
         const FRONT: f32 = 4.186;
         const LZ: f32 = 8.545;
-        let gate = |state, past: f32| [Gate { light: 7, state, d: -(past + FRONT) }];
+        let gate = |state, past: f32| {
+            [Gate {
+                light: 7,
+                state,
+                d: -(past + FRONT),
+            }]
+        };
         // Drives the reference from 20 m before the curve start and returns where the fine came.
         let drive = |speed: f32| {
             let mut r = RedLights::default();
-            (0..3000).map(|k| -20.0 + k as f32 * 0.01).find(|past| r.frame(&gate(RED, *past), speed, LZ))
+            (0..3000)
+                .map(|k| -20.0 + k as f32 * 0.01)
+                .find(|past| r.frame(&gate(RED, *past), speed, LZ))
         };
         for speed in [2.2, 5.6, 6.4] {
             let at = drive(speed).expect("fined");
-            assert!((at - 4.75).abs() < 0.03, "fined {at} m past the curve start at {speed} m/s");
+            assert!(
+                (at - 4.75).abs() < 0.03,
+                "fined {at} m past the curve start at {speed} m/s"
+            );
         }
         // No trailer input: the same tractor fines at the same place with or without one.
         assert_eq!(drive(5.6), drive(5.6));
@@ -412,12 +529,18 @@ mod tests {
         r.frame(&gate(RED, -9.0), 10.0, LZ);
         assert!(!r.frame(&gate(1, 4.80), 10.0, LZ));
         assert!(!r.frame(&gate(RED, -9.0), 0.0, LZ));
-        assert!(!r.frame(&gate(RED, 4.80), 10.0, LZ), "added after the line was passed");
+        assert!(
+            !r.frame(&gate(RED, 4.80), 10.0, LZ),
+            "added after the line was passed"
+        );
     }
 
     #[test]
     fn national_parks_fine_trucks_and_toll_the_rest() {
-        assert_eq!(park_check(true, true, false), Some(OffenceKind::IllegalTrailerAtScale));
+        assert_eq!(
+            park_check(true, true, false),
+            Some(OffenceKind::IllegalTrailerAtScale)
+        );
         assert_eq!(park_check(true, true, true), None);
         assert_eq!(park_check(true, false, false), None);
         assert_eq!(park_toll(true, true, 20), ParkToll::Prohibited);
@@ -429,7 +552,11 @@ mod tests {
         let mut a = AgriCheck::default();
         assert_eq!(a.inspect(), Some(OffenceKind::SkippedInspection));
         a.booth(2.0, 5.0);
-        assert_eq!(a.inspect(), Some(OffenceKind::SkippedInspection), "too fast past it");
+        assert_eq!(
+            a.inspect(),
+            Some(OffenceKind::SkippedInspection),
+            "too fast past it"
+        );
         a.booth(10.0, 1.0);
         a.booth(2.0, 1.0);
         assert_eq!(a.inspect(), None);
@@ -448,16 +575,42 @@ mod tests {
         assert_eq!(s.exit(), None);
         // Weighing clears 7, a damaged chassis is 12, heavier trailer errors are 13 and skip the damage test.
         s.approach(0.1, 0.6, true);
-        let hurt = VehicleDamage { chassis: 0.25, ..Default::default() };
+        let hurt = VehicleDamage {
+            chassis: 0.25,
+            ..Default::default()
+        };
         assert_eq!(s.scale(0, &hurt, &[], &t), WeighResult::DamagedHeavy);
         assert_eq!(s.exit(), None);
-        assert_eq!(s.scale(1, &hurt, &[], &t).offence(), Some(OffenceKind::IllegalTrailerAtScale));
-        assert_eq!(s.scale(0, &VehicleDamage { chassis: 0.15, ..Default::default() }, &[], &t), WeighResult::DamagedWarning);
-        assert_eq!(s.scale(0, &VehicleDamage::default(), &[], &t), WeighResult::Plain);
+        assert_eq!(
+            s.scale(1, &hurt, &[], &t).offence(),
+            Some(OffenceKind::IllegalTrailerAtScale)
+        );
+        assert_eq!(
+            s.scale(
+                0,
+                &VehicleDamage {
+                    chassis: 0.15,
+                    ..Default::default()
+                },
+                &[],
+                &t
+            ),
+            WeighResult::DamagedWarning
+        );
+        assert_eq!(
+            s.scale(0, &VehicleDamage::default(), &[], &t),
+            WeighResult::Plain
+        );
         // Wheels over 60 % alone fine it; trailer wheels average.
-        let wheels = VehicleDamage { wheels_mean: 0.7, ..Default::default() };
+        let wheels = VehicleDamage {
+            wheels_mean: 0.7,
+            ..Default::default()
+        };
         assert_eq!(s.scale(0, &wheels, &[], &t), WeighResult::DamagedHeavy);
-        let (core, w) = damage_values(&VehicleDamage::default(), &[wheels, VehicleDamage::default()]);
+        let (core, w) = damage_values(
+            &VehicleDamage::default(),
+            &[wheels, VehicleDamage::default()],
+        );
         assert!((core - 0.0).abs() < 1e-6 && (w - 0.35).abs() < 1e-6);
     }
 }

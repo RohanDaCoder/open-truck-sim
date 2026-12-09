@@ -42,7 +42,11 @@ impl Command {
         let mut value = MaybeUninit::<C>::uninit();
         // SAFETY: registration checked size_of::<C>() <= 64; a Record is valid for any bits.
         unsafe {
-            std::ptr::copy_nonoverlapping(self.words.as_ptr() as *const u8, value.as_mut_ptr() as *mut u8, size_of::<C>());
+            std::ptr::copy_nonoverlapping(
+                self.words.as_ptr() as *const u8,
+                value.as_mut_ptr() as *mut u8,
+                size_of::<C>(),
+            );
             Some(value.assume_init())
         }
     }
@@ -100,7 +104,12 @@ impl Queue {
     fn new(capacity: usize) -> Self {
         let cap = capacity.max(2).next_power_of_two();
         Queue {
-            cells: (0..cap as u64).map(|i| Cell { seq: AtomicU64::new(i), value: UnsafeCell::new(MaybeUninit::uninit()) }).collect(),
+            cells: (0..cap as u64)
+                .map(|i| Cell {
+                    seq: AtomicU64::new(i),
+                    value: UnsafeCell::new(MaybeUninit::uninit()),
+                })
+                .collect(),
             mask: cap as u64 - 1,
             tail: AtomicU64::new(0),
             head: AtomicU64::new(0),
@@ -113,7 +122,12 @@ impl Queue {
             let cell = &self.cells[(pos & self.mask) as usize];
             let seq = cell.seq.load(Ordering::Acquire);
             if seq == pos {
-                match self.tail.compare_exchange_weak(pos, pos + 1, Ordering::Relaxed, Ordering::Relaxed) {
+                match self.tail.compare_exchange_weak(
+                    pos,
+                    pos + 1,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
                     Ok(_) => {
                         // SAFETY: the CAS gave this thread the cell.
                         unsafe { (*cell.value.get()).write(command) };
@@ -136,7 +150,12 @@ impl Queue {
             let cell = &self.cells[(pos & self.mask) as usize];
             let seq = cell.seq.load(Ordering::Acquire);
             if seq == pos + 1 {
-                match self.head.compare_exchange_weak(pos, pos + 1, Ordering::Relaxed, Ordering::Relaxed) {
+                match self.head.compare_exchange_weak(
+                    pos,
+                    pos + 1,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
                     Ok(_) => {
                         // SAFETY: the CAS gave this thread the cell, and a push filled it.
                         let command = unsafe { (*cell.value.get()).assume_init_read() };
@@ -164,7 +183,12 @@ pub struct CommandHub {
 
 impl CommandHub {
     pub(crate) fn new(capacity: usize) -> Self {
-        CommandHub { queue: Queue::new(capacity), capacity, types: RwLock::new(Vec::new()), sources: Mutex::new(Vec::new()) }
+        CommandHub {
+            queue: Queue::new(capacity),
+            capacity,
+            types: RwLock::new(Vec::new()),
+            sources: Mutex::new(Vec::new()),
+        }
     }
 
     /// Registers a command type. The system that handles it does this once at
@@ -177,24 +201,45 @@ impl CommandHub {
         if types.iter().any(|t| t.name == name) {
             return Err(BusError::Duplicate(name.into()));
         }
-        types.push(CommandType { name: name.into(), fields: C::FIELDS, type_id: TypeId::of::<C>() });
-        Ok(CommandId { id: types.len() as u32 - 1, _c: PhantomData })
+        types.push(CommandType {
+            name: name.into(),
+            fields: C::FIELDS,
+            type_id: TypeId::of::<C>(),
+        });
+        Ok(CommandId {
+            id: types.len() as u32 - 1,
+            _c: PhantomData,
+        })
     }
 
     /// Looks a command type up by name, as a mod would.
     pub fn lookup<C: Record>(&self, name: &str) -> Result<CommandId<C>, BusError> {
         let types = self.types.read().unwrap();
-        let id = types.iter().position(|t| t.name == name).ok_or_else(|| BusError::Unknown(name.into()))?;
+        let id = types
+            .iter()
+            .position(|t| t.name == name)
+            .ok_or_else(|| BusError::Unknown(name.into()))?;
         if types[id].type_id != TypeId::of::<C>() {
             return Err(BusError::TypeMismatch(name.into()));
         }
-        Ok(CommandId { id: id as u32, _c: PhantomData })
+        Ok(CommandId {
+            id: id as u32,
+            _c: PhantomData,
+        })
     }
 
     /// Every command type, in id order.
     pub fn list(&self) -> Vec<CommandInfo> {
         let types = self.types.read().unwrap();
-        types.iter().enumerate().map(|(id, t)| CommandInfo { id: id as u32, name: t.name.clone(), fields: t.fields }).collect()
+        types
+            .iter()
+            .enumerate()
+            .map(|(id, t)| CommandInfo {
+                id: id as u32,
+                name: t.name.clone(),
+                fields: t.fields,
+            })
+            .collect()
     }
 
     /// Registers a command source (the local player, a mod, the API server)
@@ -207,7 +252,11 @@ impl CommandHub {
             return Err(BusError::Duplicate(source_name.into()));
         }
         sources.push(source_name.into());
-        Ok(CommandSender { hub: self.clone(), source: sources.len() as u32 - 1, next_seq: 0 })
+        Ok(CommandSender {
+            hub: self.clone(),
+            source: sources.len() as u32 - 1,
+            next_seq: 0,
+        })
     }
 
     /// Source names, indexed by source id.
@@ -218,7 +267,10 @@ impl CommandHub {
     /// Creates the drain. The simulation owns exactly one; it allocates its
     /// buffer here and never again.
     pub fn drain(self: &Arc<Self>) -> CommandDrain {
-        CommandDrain { hub: self.clone(), pending: Vec::with_capacity(self.capacity * 2) }
+        CommandDrain {
+            hub: self.clone(),
+            pending: Vec::with_capacity(self.capacity * 2),
+        }
     }
 }
 
@@ -235,11 +287,28 @@ impl CommandSender {
     }
 
     /// Queues a command for the boundary of `at_tick` (0: the next boundary).
-    pub fn send<C: Record>(&mut self, id: CommandId<C>, at_tick: u64, value: &C) -> Result<(), BusError> {
+    pub fn send<C: Record>(
+        &mut self,
+        id: CommandId<C>,
+        at_tick: u64,
+        value: &C,
+    ) -> Result<(), BusError> {
         let mut words = [0u64; COMMAND_WORDS];
         // SAFETY: registration checked the size; a Record has no padding.
-        unsafe { std::ptr::copy_nonoverlapping(value as *const C as *const u8, words.as_mut_ptr() as *mut u8, size_of::<C>()) };
-        let command = Command { at_tick, source: self.source, seq: self.next_seq, id: id.id, words };
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                value as *const C as *const u8,
+                words.as_mut_ptr() as *mut u8,
+                size_of::<C>(),
+            )
+        };
+        let command = Command {
+            at_tick,
+            source: self.source,
+            seq: self.next_seq,
+            id: id.id,
+            words,
+        };
         if !self.hub.queue.push(command) {
             return Err(BusError::QueueFull);
         }
@@ -268,7 +337,8 @@ impl CommandDrain {
                 None => break,
             }
         }
-        self.pending.sort_unstable_by_key(|c| (c.at_tick, c.source, c.seq));
+        self.pending
+            .sort_unstable_by_key(|c| (c.at_tick, c.source, c.seq));
         let due = self.pending.partition_point(|c| c.at_tick <= tick);
         for command in &self.pending[..due] {
             apply(command);
@@ -297,10 +367,16 @@ mod tests {
         let bus = Bus::new();
         let hub = bus.commands();
         let set_fov = hub.register::<SetFov>("camera.set_fov").unwrap();
-        assert_eq!(hub.lookup::<SetFov>("camera.set_fov").unwrap().raw(), set_fov.raw());
+        assert_eq!(
+            hub.lookup::<SetFov>("camera.set_fov").unwrap().raw(),
+            set_fov.raw()
+        );
         let mut a = hub.sender("player").unwrap();
         let mut b = hub.sender("mod").unwrap();
-        let cmd = |f: f32| SetFov { fov_y: f, _spare: 0 };
+        let cmd = |f: f32| SetFov {
+            fov_y: f,
+            _spare: 0,
+        };
         // Sent in an order that differs from the apply order.
         b.send(set_fov, 0, &cmd(3.0)).unwrap();
         a.send(set_fov, 5, &cmd(9.0)).unwrap();
@@ -308,10 +384,16 @@ mod tests {
         a.send(set_fov, 0, &cmd(2.0)).unwrap();
         let mut drain = hub.drain();
         let mut seen = Vec::new();
-        assert_eq!(drain.apply(1, |c| seen.push(c.decode(set_fov).unwrap().fov_y)), 3);
+        assert_eq!(
+            drain.apply(1, |c| seen.push(c.decode(set_fov).unwrap().fov_y)),
+            3
+        );
         assert_eq!(seen, [1.0, 2.0, 3.0]);
         assert_eq!(drain.apply(4, |_| panic!("not due")), 0);
-        assert_eq!(drain.apply(5, |c| seen.push(c.decode(set_fov).unwrap().fov_y)), 1);
+        assert_eq!(
+            drain.apply(5, |c| seen.push(c.decode(set_fov).unwrap().fov_y)),
+            1
+        );
         assert_eq!(seen, [1.0, 2.0, 3.0, 9.0]);
     }
 }

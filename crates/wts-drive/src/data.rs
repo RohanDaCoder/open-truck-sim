@@ -93,7 +93,9 @@ impl EngineSpec {
     /// Full-throttle torque at `rpm`, N m (linear between curve points).
     pub fn torque_at(&self, rpm: f32) -> f32 {
         let c = &self.curve;
-        let Some(first) = c.first() else { return self.torque_nm };
+        let Some(first) = c.first() else {
+            return self.torque_nm;
+        };
         if rpm <= first.0 {
             return first.1 * self.torque_nm;
         }
@@ -256,27 +258,47 @@ pub struct TrailerSpec {
 }
 
 fn unit(vfs: &Vfs, path: &str, kind: &str) -> Result<Unit> {
-    units(vfs, path).into_iter().find(|u| u.kind == kind).with_context(|| format!("{path}: no {kind} unit"))
+    units(vfs, path)
+        .into_iter()
+        .find(|u| u.kind == kind)
+        .with_context(|| format!("{path}: no {kind} unit"))
 }
 
 fn num(u: &Unit, key: &str) -> Result<f32> {
-    let v = u.get(key).with_context(|| format!("{}: no '{key}'", u.name))?;
-    v.trim().parse::<f32>().with_context(|| format!("{}: {key} = '{v}'", u.name))
+    let v = u
+        .get(key)
+        .with_context(|| format!("{}: no '{key}'", u.name))?;
+    v.trim()
+        .parse::<f32>()
+        .with_context(|| format!("{}: {key} = '{v}'", u.name))
 }
 
 fn pair(text: &str) -> Option<(f32, f32)> {
-    let (a, b) = text.trim().trim_start_matches('(').trim_end_matches(')').split_once(',')?;
+    let (a, b) = text
+        .trim()
+        .trim_start_matches('(')
+        .trim_end_matches(')')
+        .split_once(',')?;
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
 }
 
 fn triple(text: &str) -> Option<[f32; 3]> {
-    let mut it = text.trim().trim_start_matches('(').trim_end_matches(')').split(',').map(|v| v.trim().parse::<f32>());
+    let mut it = text
+        .trim()
+        .trim_start_matches('(')
+        .trim_end_matches(')')
+        .split(',')
+        .map(|v| v.trim().parse::<f32>());
     let v = [it.next()?.ok()?, it.next()?.ok()?, it.next()?.ok()?];
     it.next().is_none().then_some(v)
 }
 
 fn suspension_class(chassis: &Unit) -> SuspensionClass {
-    match chassis.get("suspension_class").map_or("heavy", str::trim).trim_matches('"') {
+    match chassis
+        .get("suspension_class")
+        .map_or("heavy", str::trim)
+        .trim_matches('"')
+    {
         "bus" => SuspensionClass::Bus,
         "standard" => SuspensionClass::Standard,
         "sport" => SuspensionClass::Sport,
@@ -287,7 +309,10 @@ fn suspension_class(chassis: &Unit) -> SuspensionClass {
 /// Radius and width of a tire, from its model's box.
 fn tire_size(vfs: &Vfs, model: &str) -> Result<(f32, f32)> {
     let (min, max) = model_box(vfs, model)?;
-    Ok(((max[1] - min[1]).max(max[2] - min[2]) * 0.5, max[0] - min[0]))
+    Ok((
+        (max[1] - min[1]).max(max[2] - min[2]) * 0.5,
+        max[0] - min[0],
+    ))
 }
 
 fn nums(u: &Unit, key: &str) -> Vec<f32> {
@@ -307,7 +332,10 @@ const PMG_MAGIC: usize = u32::from_le_bytes([0x15, b'g', b'm', b'P']) as usize;
 
 /// Box of a model, from its `.pmg` header.
 fn model_box(vfs: &Vfs, pmd: &str) -> Result<([f32; 3], [f32; 3])> {
-    let pmg = vfs.read(&format!("{}.pmg", pmd.trim_start_matches('/').trim_end_matches(".pmd")))?;
+    let pmg = vfs.read(&format!(
+        "{}.pmg",
+        pmd.trim_start_matches('/').trim_end_matches(".pmd")
+    ))?;
     ensure!(u32_at(&pmg, 0)? == PMG_MAGIC, "{pmd}: not a 0x15 pmg");
     Ok((f32x3(&pmg, 0x30)?, f32x3(&pmg, 0x3c)?))
 }
@@ -326,7 +354,10 @@ fn locators(vfs: &Vfs, pmd_path: &str, variant: &str) -> Result<Vec<Locator>> {
     let pmg = vfs.read(&format!("{stem}.pmg"))?;
     ensure!(u32_at(&pmg, 0)? == PMG_MAGIC, "{pmd_path}: not a 0x15 pmg");
     let desc = Descriptor::parse(&pmd)?;
-    let variant_index = desc.variants.iter().position(|&v| v == wts_formats::token(variant));
+    let variant_index = desc
+        .variants
+        .iter()
+        .position(|&v| v == wts_formats::token(variant));
     let (part_count, locator_count) = (u32_at(&pmg, 8)?, u32_at(&pmg, 0x14)?);
     let (part_off, locator_off) = (u32_at(&pmg, 0x4c)?, u32_at(&pmg, 0x50)?);
     let mut shown = vec![variant_index.is_none(); locator_count];
@@ -334,7 +365,13 @@ fn locators(vfs: &Vfs, pmd_path: &str, variant: &str) -> Result<Vec<Locator>> {
         for part in 0..part_count {
             let p = part_off + part * 24;
             let (n, first) = (u32_at(&pmg, p + 16)?, u32_at(&pmg, p + 20)?);
-            if desc.visible.get(vi).and_then(|v| v.get(part)).copied().unwrap_or(true) {
+            if desc
+                .visible
+                .get(vi)
+                .and_then(|v| v.get(part))
+                .copied()
+                .unwrap_or(true)
+            {
                 for s in shown.iter_mut().skip(first).take(n) {
                     *s = true;
                 }
@@ -344,8 +381,14 @@ fn locators(vfs: &Vfs, pmd_path: &str, variant: &str) -> Result<Vec<Locator>> {
     let mut out = Vec::with_capacity(locator_count);
     for (i, &shown) in shown.iter().enumerate() {
         let o = locator_off + i * 44;
-        let name = wts_formats::token_text(u64::from_le_bytes(pmg.get(o..o + 8).context("pmg cut short")?.try_into()?));
-        out.push(Locator { name, pos: f32x3(&pmg, o + 8)?, shown });
+        let name = wts_formats::token_text(u64::from_le_bytes(
+            pmg.get(o..o + 8).context("pmg cut short")?.try_into()?,
+        ));
+        out.push(Locator {
+            name,
+            pos: f32x3(&pmg, o + 8)?,
+            shown,
+        });
     }
     Ok(out)
 }
@@ -357,13 +400,20 @@ fn pick(vfs: &Vfs, base: &str, data: &Unit, slot: &str, want: Option<&str>) -> R
     if let Some(w) = want {
         return Ok(format!("{dir}/{w}.sii"));
     }
-    if let Some(f) = data.all("fallback").filter_map(|f| f.split_once('|')).find(|(s, _)| *s == slot) {
+    if let Some(f) = data
+        .all("fallback")
+        .filter_map(|f| f.split_once('|'))
+        .find(|(s, _)| *s == slot)
+    {
         return Ok(format!("{dir}/{}", f.1));
     }
     let (mut files, _) = vfs.list(&dir);
     files.retain(|f| f.ends_with(".sii"));
     files.sort();
-    files.first().map(|f| format!("{dir}/{f}")).with_context(|| format!("{dir}: no definitions"))
+    files
+        .first()
+        .map(|f| format!("{dir}/{f}"))
+        .with_context(|| format!("{dir}: no definitions"))
 }
 
 /// Which parts to load. `None` takes the truck's own fallback part.
@@ -387,26 +437,41 @@ impl TruckSpec {
         let chassis = unit(vfs, &chassis_path, "accessory_chassis_data")?;
         let kerb = nums(&chassis, "kerb_weight");
         let residual = nums(&chassis, "residual_travel");
-        let powered: Vec<bool> = chassis.all("powered_axle").map(|v| v.trim() == "true").collect();
-        ensure!(kerb.len() >= 2, "{chassis_path}: {} kerb weights", kerb.len());
+        let powered: Vec<bool> = chassis
+            .all("powered_axle")
+            .map(|v| v.trim() == "true")
+            .collect();
+        ensure!(
+            kerb.len() >= 2,
+            "{chassis_path}: {} kerb weights",
+            kerb.len()
+        );
         // ETS2 chassis files of trucks that ship one model for every distance name it `detail_model` only.
-        let model = chassis.get("model").or_else(|| chassis.get("detail_model")).with_context(|| format!("{chassis_path}: no model"))?;
+        let model = chassis
+            .get("model")
+            .or_else(|| chassis.get("detail_model"))
+            .with_context(|| format!("{chassis_path}: no model"))?;
         let variant = chassis.get("variant").unwrap_or("default");
         let (body_min, body_max) = model_box(vfs, model)?;
 
         // Wheel locators are `wheel_f_<n>` / `wheel_r_<n>` with an optional
         // `_<k>` that tells apart the wheel sets of chassis variants sharing
         // one model. Even n is left, odd is right.
-        let mut sets: std::collections::BTreeMap<u32, Vec<(bool, u32, [f32; 3], bool)>> = Default::default();
+        let mut sets: std::collections::BTreeMap<u32, Vec<(bool, u32, [f32; 3], bool)>> =
+            Default::default();
         for l in locators(vfs, model, variant)? {
-            let Some(rest) = l.name.strip_prefix("wheel_") else { continue };
+            let Some(rest) = l.name.strip_prefix("wheel_") else {
+                continue;
+            };
             let mut it = rest.split('_');
             let front = match it.next() {
                 Some("f") => true,
                 Some("r") => false,
                 _ => continue,
             };
-            let Some(n) = it.next().and_then(|s| s.parse::<u32>().ok()) else { continue };
+            let Some(n) = it.next().and_then(|s| s.parse::<u32>().ok()) else {
+                continue;
+            };
             let k = it.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
             sets.entry(k).or_default().push((front, n, l.pos, l.shown));
         }
@@ -424,15 +489,32 @@ impl TruckSpec {
             shown
         } else {
             notes.push(format!("wheel set not decided by variant '{variant}' ({} wheels shown): took the first set with {} axles", shown.len(), kerb.len()));
-            sets.values().find(|s| s.len() == kerb.len() * 2).cloned().with_context(|| format!("{model}: no wheel locator set with {} axles", kerb.len()))?
+            sets.values()
+                .find(|s| s.len() == kerb.len() * 2)
+                .cloned()
+                .with_context(|| {
+                    format!("{model}: no wheel locator set with {} axles", kerb.len())
+                })?
         };
 
         let tire = |slot: &str| -> Result<(f32, f32, [f32; 3])> {
             let path = pick(vfs, "def/vehicle", &data, slot, None)?;
             let u = unit(vfs, &path, "accessory_wheel_data")?;
-            let (min, max) = model_box(vfs, u.get("model").with_context(|| format!("{path}: no model"))?)?;
-            let label = [num(&u, "roll_resistance").unwrap_or(5.5), num(&u, "grip_factor").unwrap_or(1.0), num(&u, "wet_grip").unwrap_or(1.0)];
-            Ok(((max[1] - min[1]).max(max[2] - min[2]) * 0.5, max[0] - min[0], label))
+            let (min, max) = model_box(
+                vfs,
+                u.get("model")
+                    .with_context(|| format!("{path}: no model"))?,
+            )?;
+            let label = [
+                num(&u, "roll_resistance").unwrap_or(5.5),
+                num(&u, "grip_factor").unwrap_or(1.0),
+                num(&u, "wet_grip").unwrap_or(1.0),
+            ];
+            Ok((
+                (max[1] - min[1]).max(max[2] - min[2]) * 0.5,
+                max[0] - min[0],
+                label,
+            ))
         };
         let (front_tire, rear_tire) = (tire("f_tire")?, tire("r_tire")?);
         let tires = TireSpec {
@@ -472,14 +554,24 @@ impl TruckSpec {
         }
         axles.sort_by(|a, b| a.z.total_cmp(&b.z));
         // `steerable_axle[]`: anything but `false` steers; with no array the first axle does (spec 7.6).
-        let steerable: Vec<bool> = chassis.all("steerable_axle").map(|v| v.trim() != "false").collect();
+        let steerable: Vec<bool> = chassis
+            .all("steerable_axle")
+            .map(|v| v.trim() != "false")
+            .collect();
         let damping = nums(&chassis, "suspension_damping_factor");
         let rotors = nums(&chassis, "brake_rotor_diameter");
-        let discs: Vec<bool> = chassis.all("disc_brake").map(|v| matches!(v.trim(), "true" | "1")).collect();
+        let discs: Vec<bool> = chassis
+            .all("disc_brake")
+            .map(|v| matches!(v.trim(), "true" | "1"))
+            .collect();
         for (i, a) in axles.iter_mut().enumerate() {
             a.kerb_load_kg = kerb[i];
             a.powered = powered.get(i).copied().unwrap_or(i > 0);
-            a.steered = if steerable.is_empty() { i == 0 } else { steerable.get(i).copied().unwrap_or(false) };
+            a.steered = if steerable.is_empty() {
+                i == 0
+            } else {
+                steerable.get(i).copied().unwrap_or(false)
+            };
             a.residual_travel = residual.get(i).copied().unwrap_or(0.1);
             a.damping_factor = damping.get(i).copied();
             a.brake_rotor_diameter = rotors.get(i).copied().filter(|d| *d > 0.0);
@@ -492,9 +584,21 @@ impl TruckSpec {
         curve.sort_by(|a, b| a.0.total_cmp(&b.0));
         if curve.is_empty() {
             notes.push("engine has no torque_curve: the built-in curve is used".into());
-            curve = vec![(0.0, 0.0), (440.0, 0.5), (1000.0, 1.0), (1300.0, 1.0), (1900.0, 0.77), (2400.0, 0.4), (2600.0, 0.0)];
+            curve = vec![
+                (0.0, 0.0),
+                (440.0, 0.5),
+                (1000.0, 1.0),
+                (1300.0, 1.0),
+                (1900.0, 0.77),
+                (2400.0, 0.4),
+                (2600.0, 0.0),
+            ];
         }
-        let kind = e.get("type").map_or("diesel", str::trim).trim_matches('"').to_string();
+        let kind = e
+            .get("type")
+            .map_or("diesel", str::trim)
+            .trim_matches('"')
+            .to_string();
         let electric = kind == "electric";
         if electric {
             notes.push("electric engine: simulated with the diesel path".into());
@@ -537,7 +641,9 @@ impl TruckSpec {
             rpm_limit,
             rpm_limit_hysteresis: num(&e, "rpm_limit_hysteresis").unwrap_or(0.0).max(0.0),
             rpm_limit_neutral: band(num(&e, "rpm_limit_neutral").unwrap_or(2500.0)),
-            rpm_limit_neutral_hysteresis: num(&e, "rpm_limit_neutral_hysteresis").unwrap_or(0.0).max(0.0),
+            rpm_limit_neutral_hysteresis: num(&e, "rpm_limit_neutral_hysteresis")
+                .unwrap_or(0.0)
+                .max(0.0),
             rpm_range_low_gear: range("rpm_range_low_gear", (700.0, 1500.0)),
             rpm_range_high_gear: range("rpm_range_high_gear", (1000.0, 1350.0)),
             rpm_range_power: range("rpm_range_power", (1400.0, 1900.0)),
@@ -546,7 +652,9 @@ impl TruckSpec {
             engine_brake_positions: num(&e, "engine_brake_positions").map_or(3, |v| v as u32),
             flywheel_inertia,
             drivetrain_loss,
-            turbo: e.get("engine_aspiration").is_none_or(|v| v.trim().trim_matches('"') == "turbocharger"),
+            turbo: e
+                .get("engine_aspiration")
+                .is_none_or(|v| v.trim().trim_matches('"') == "turbocharger"),
             electric,
         };
 
@@ -559,10 +667,15 @@ impl TruckSpec {
             final_drive: num(&t, "differential_ratio").unwrap_or(1.0),
             shift_time: num(&t, "shift_time").unwrap_or(1.0),
             retarder: num(&t, "retarder").map_or(0, |v| v as u32),
-            standard_class: t.get("transmission_class").is_some_and(|v| v.trim().trim_matches('"') == "standard"),
+            standard_class: t
+                .get("transmission_class")
+                .is_some_and(|v| v.trim().trim_matches('"') == "standard"),
             stall_torque_ratio: num(&t, "stall_torque_ratio").unwrap_or(-1.0),
         };
-        ensure!(!gearbox.forward.is_empty(), "{gearbox_path}: no forward gears");
+        ensure!(
+            !gearbox.forward.is_empty(),
+            "{gearbox_path}: no forward gears"
+        );
         if gearbox.stall_torque_ratio > 0.0 {
             notes.push("torque converter gearbox: simulated as an automatic clutch".into());
         }
@@ -594,18 +707,33 @@ impl TruckSpec {
             fifth_wheel_pitch: f("fifth_wheel_pitch", 20.0),
             fifth_wheel_roll: f("fifth_wheel_roll", 3.0),
             sway_bar_stiffness_factor: f("sway_bar_stiffness_factor", 2.0),
-            thrust_characteristic_viscosity_factor: f("thrust_characteristic_viscosity_factor", 1.0),
+            thrust_characteristic_viscosity_factor: f(
+                "thrust_characteristic_viscosity_factor",
+                1.0,
+            ),
             transmission_viscosity_factor: f("transmission_viscosity_factor", 1.0),
-            transmission_viscosity_retarder_factor: f("transmission_viscosity_retarder_factor", 1.0),
+            transmission_viscosity_retarder_factor: f(
+                "transmission_viscosity_retarder_factor",
+                1.0,
+            ),
             wheel_viscosity_factor: f("wheel_viscosity_factor", 1.0),
             clutch_viscosity_factor: f("clutch_viscosity_factor", 1.0),
             clutch_connected_viscosity_factor: f("clutch_connected_viscosity_factor", 10.0),
             inertia_scaling_const: f("inertia_scaling_const", 1.0),
             transmission_rel_flywheel_inertia: f("transmission_rel_flywheel_inertia", 0.5),
             air_resistance: f("air_resistance", 3.0),
-            bristle_stiffness: [f("bristle_stiffness_longitudinal_factor", 1.0), f("bristle_stiffness_lateral_factor", 1.0)],
-            bristle_damping: [f("bristle_damping_longitudinal_factor", 1.0), f("bristle_damping_lateral_factor", 1.0)],
-            slip: [f("slip_longitudinal_factor", 1.0), f("slip_lateral_factor", 1.0)],
+            bristle_stiffness: [
+                f("bristle_stiffness_longitudinal_factor", 1.0),
+                f("bristle_stiffness_lateral_factor", 1.0),
+            ],
+            bristle_damping: [
+                f("bristle_damping_longitudinal_factor", 1.0),
+                f("bristle_damping_lateral_factor", 1.0),
+            ],
+            slip: [
+                f("slip_longitudinal_factor", 1.0),
+                f("slip_lateral_factor", 1.0),
+            ],
         };
 
         let cog = num(&chassis, "cog_height").unwrap_or(-1.0);
@@ -614,34 +742,61 @@ impl TruckSpec {
         // The truck-side coupling point: the spec leaves the locator's name
         // open (8.3, section 9 row 20). The stock chassis models carry
         // `hook_t<n>` locators over the rear axles; the first one is taken.
-        let mut hooks: Vec<(String, [f32; 3])> = locators(vfs, model, variant)?.into_iter().filter(|l| l.name.starts_with("hook_t")).map(|l| (l.name, l.pos)).collect();
+        let mut hooks: Vec<(String, [f32; 3])> = locators(vfs, model, variant)?
+            .into_iter()
+            .filter(|l| l.name.starts_with("hook_t"))
+            .map(|l| (l.name, l.pos))
+            .collect();
         hooks.sort_by(|a, b| a.0.cmp(&b.0));
         let fifth_wheel = match hooks.first() {
             Some(h) => h.1,
             None => {
                 let rear: Vec<f32> = axles.iter().filter(|a| !a.steered).map(|a| a.z).collect();
                 notes.push("chassis model has no hook_t locator: fifth wheel put over the middle of the rear axles, 1.0 m up".into());
-                [0.0, 1.0, rear.iter().sum::<f32>() / rear.len().max(1) as f32]
+                [
+                    0.0,
+                    1.0,
+                    rear.iter().sum::<f32>() / rear.len().max(1) as f32,
+                ]
             }
         };
         // The cabin joint (`mass-and-centre` 9.1, 9.2). The reference point is the chassis
         // model's `cabin` locator. For `hinge2air` the hinge is at the front end of the cabin's
         // bounds; the cabin model's own box stands in for its collision bounds here, taken as
         // sitting on the locator.
-        let cabin_at = locators(vfs, model, variant)?.into_iter().find(|l| l.name == "cabin").map(|l| l.pos);
-        let cabin_unit = pick(vfs, &base, &data, "cabin", None).and_then(|p| unit(vfs, &p, "accessory_cabin_data"));
+        let cabin_at = locators(vfs, model, variant)?
+            .into_iter()
+            .find(|l| l.name == "cabin")
+            .map(|l| l.pos);
+        let cabin_unit = pick(vfs, &base, &data, "cabin", None)
+            .and_then(|p| unit(vfs, &p, "accessory_cabin_data"));
         // A cabin with `suspension: false` is part of the chassis: no cabin body, no joint, and its `cabin_mass` is not added (`tire-slip` sixth pass 3, the Volvo VNL).
-        if cabin_unit.as_ref().is_ok_and(|cab| cab.get("suspension").is_some_and(|v| v.trim() == "false")) {
+        if cabin_unit
+            .as_ref()
+            .is_ok_and(|cab| cab.get("suspension").is_some_and(|v| v.trim() == "false"))
+        {
             physics.cabin_mass = 0.0;
         }
         let cabin_joint = match (cabin_at, cabin_unit) {
             (Some(at), Ok(cab)) => {
-                let hinge = cab.get("suspension_type").is_some_and(|v| v.trim().trim_matches('"') == "hinge2air");
-                let front = cab.get("model").or_else(|| cab.get("detail_model")).and_then(|m| model_box(vfs, m).ok()).map(|(lo, _)| lo[2]);
+                let hinge = cab
+                    .get("suspension_type")
+                    .is_some_and(|v| v.trim().trim_matches('"') == "hinge2air");
+                let front = cab
+                    .get("model")
+                    .or_else(|| cab.get("detail_model"))
+                    .and_then(|m| model_box(vfs, m).ok())
+                    .map(|(lo, _)| lo[2]);
                 match (hinge, front) {
-                    (true, Some(front)) => [0.0, at[1] + 0.15 + physics.cabin_suspension_travel, at[2] + front],
+                    (true, Some(front)) => [
+                        0.0,
+                        at[1] + 0.15 + physics.cabin_suspension_travel,
+                        at[2] + front,
+                    ],
                     (true, None) => {
-                        notes.push("cabin model not read: cabin hinge put over the cabin locator".into());
+                        notes.push(
+                            "cabin model not read: cabin hinge put over the cabin locator".into(),
+                        );
                         [0.0, at[1] + 0.15 + physics.cabin_suspension_travel, at[2]]
                     }
                     (false, _) => at,
@@ -653,7 +808,11 @@ impl TruckSpec {
             }
             (None, _) => {
                 notes.push("chassis model has no cabin locator: cabin joint put at the centre of mass height over the front axle".into());
-                [0.0, 0.5 * if cog < 0.0 { 0.9 } else { cog }, axles.first().map_or(0.0, |a| a.z)]
+                [
+                    0.0,
+                    0.5 * if cog < 0.0 { 0.9 } else { cog },
+                    axles.first().map_or(0.0, |a| a.z),
+                ]
             }
         };
         Ok(TruckSpec {
@@ -668,7 +827,11 @@ impl TruckSpec {
             tires,
             cog_height: if cog < 0.0 { 0.9 } else { cog },
             air_resistance: num(&chassis, "air_resistance").ok().filter(|a| *a >= 0.0),
-            max_steering_angle: if lock <= 0.0 || lock > 70.0 { 40.0 } else { lock },
+            max_steering_angle: if lock <= 0.0 || lock > 70.0 {
+                40.0
+            } else {
+                lock
+            },
             sway_bar_stiffness: num(&chassis, "sway_bar_stiffness").unwrap_or(1.0),
             suspension_class,
             tank_liters: num(&chassis, "tank_size").unwrap_or(0.0),
@@ -682,14 +845,27 @@ impl TruckSpec {
     /// Distance from the frontmost steered axle to the reference line of the
     /// steering (the mean of the non-steered axles; spec 7.6), metres.
     pub fn wheelbase(&self) -> f32 {
-        let rear: Vec<f32> = self.axles.iter().filter(|a| !a.steered).map(|a| a.z).collect();
-        let steered: Vec<f32> = self.axles.iter().filter(|a| a.steered).map(|a| a.z).collect();
+        let rear: Vec<f32> = self
+            .axles
+            .iter()
+            .filter(|a| !a.steered)
+            .map(|a| a.z)
+            .collect();
+        let steered: Vec<f32> = self
+            .axles
+            .iter()
+            .filter(|a| a.steered)
+            .map(|a| a.z)
+            .collect();
         let front = steered.iter().copied().fold(f32::MAX, f32::min);
-        let reference = if rear.is_empty() { steered.iter().sum::<f32>() / steered.len().max(1) as f32 } else { rear.iter().sum::<f32>() / rear.len() as f32 };
+        let reference = if rear.is_empty() {
+            steered.iter().sum::<f32>() / steered.len().max(1) as f32
+        } else {
+            rear.iter().sum::<f32>() / rear.len() as f32
+        };
         reference - front
     }
 }
-
 
 /// Which trailer files to load: paths inside the game's file system.
 #[derive(Debug, Clone)]
@@ -730,9 +906,23 @@ pub fn trailer_wheel_part(vfs: &Vfs, chassis: &str, slot: &str) -> Option<String
     let folder = format!("def/vehicle/trailer_wheel/{slot}");
     let (files, _) = vfs.list(&folder);
     let family = chassis.trim_start_matches('/').rsplitn(3, '/').nth(2);
-    let named = family.and_then(|f| units(vfs, &format!("{f}/data.sii")).into_iter().find(|u| u.kind == "accessory_trailer_data")).and_then(|u| {
-        u.all("fallback").filter_map(|v| v.trim().trim_matches('"').split_once('|').map(|(s, f)| (s.to_string(), f.to_string()))).find(|(s, f)| s == slot && files.contains(f)).map(|(_, f)| f)
-    });
+    let named = family
+        .and_then(|f| {
+            units(vfs, &format!("{f}/data.sii"))
+                .into_iter()
+                .find(|u| u.kind == "accessory_trailer_data")
+        })
+        .and_then(|u| {
+            u.all("fallback")
+                .filter_map(|v| {
+                    v.trim()
+                        .trim_matches('"')
+                        .split_once('|')
+                        .map(|(s, f)| (s.to_string(), f.to_string()))
+                })
+                .find(|(s, f)| s == slot && files.contains(f))
+                .map(|(_, f)| f)
+        });
     let file = named.or_else(|| files.iter().find(|f| f.ends_with(".sii")).cloned())?;
     Some(format!("{folder}/{file}"))
 }
@@ -748,7 +938,9 @@ impl TrailerSpec {
         let mut notes = Vec::new();
         let def = unit(vfs, choice.definition, "trailer_def")?;
         let chassis = unit(vfs, choice.chassis, "accessory_chassis_data")?;
-        let model = chassis.get("model").with_context(|| format!("{}: no model", choice.chassis))?;
+        let model = chassis
+            .get("model")
+            .with_context(|| format!("{}: no model", choice.chassis))?;
         let variant = chassis.get("variant").unwrap_or("default");
         let (mut body_min, mut body_max) = model_box(vfs, model)?;
         // The box in the file's header is wider than the frame on the flatbed
@@ -757,7 +949,13 @@ impl TrailerSpec {
         // tail. Where the header is over a metre off, the vertices' own extent
         // along the trailer is taken.
         if let Ok(m) = wts_formats::model::Model::load(vfs, model.trim_start_matches('/')) {
-            let (lo, hi) = m.pieces.iter().flat_map(|p| p.positions.iter()).fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v[2]), hi.max(v[2])));
+            let (lo, hi) = m
+                .pieces
+                .iter()
+                .flat_map(|p| p.positions.iter())
+                .fold((f32::MAX, f32::MIN), |(lo, hi), v| {
+                    (lo.min(v[2]), hi.max(v[2]))
+                });
             if lo < hi && (lo - body_min[2] > 1.0 || body_max[2] - hi > 1.0) {
                 notes.push(format!("chassis box along the trailer {:.2} .. {:.2} m taken from its vertices (the file's header says {:.2} .. {:.2})", lo, hi, body_min[2], body_max[2]));
                 (body_min[2], body_max[2]) = (lo, hi);
@@ -767,12 +965,17 @@ impl TrailerSpec {
         // drop deck, whose smaller wheels are the `d_*` wheel parts), and those
         // of each `axle_model[]` hung on the chassis model's `axle_<i>` locator.
         let own = locators(vfs, model, variant)?;
-        let is_wheel = |l: &&Locator| l.name.starts_with("wheel_r_") || l.name.starts_with("wheel_d_");
+        let is_wheel =
+            |l: &&Locator| l.name.starts_with("wheel_r_") || l.name.starts_with("wheel_d_");
         let mut wheels: Vec<[f32; 3]> = own.iter().filter(is_wheel).map(|l| l.pos).collect();
         let mut any_r = own.iter().any(|l| l.name.starts_with("wheel_r_"));
         for (i, axle_model) in chassis.all("axle_model").enumerate() {
             let name = format!("axle_{i}");
-            let at = own.iter().find(|l| l.name == name).with_context(|| format!("{model}: no {name} locator"))?.pos;
+            let at = own
+                .iter()
+                .find(|l| l.name == name)
+                .with_context(|| format!("{model}: no {name} locator"))?
+                .pos;
             let on_axle = locators(vfs, axle_model.trim().trim_matches('"'), "default")?;
             any_r |= on_axle.iter().any(|l| l.name.starts_with("wheel_r_"));
             for l in on_axle.iter().filter(is_wheel) {
@@ -784,23 +987,41 @@ impl TrailerSpec {
         let part = |kind: &str| trailer_wheel_part(vfs, choice.chassis, &format!("{class}_{kind}"));
         let tire_file = match choice.tire {
             Some(t) => t.to_string(),
-            None => part("tire").with_context(|| format!("no trailer tire in def/vehicle/trailer_wheel/{class}_tire"))?,
+            None => part("tire").with_context(|| {
+                format!("no trailer tire in def/vehicle/trailer_wheel/{class}_tire")
+            })?,
         };
         let tire = unit(vfs, &tire_file, "accessory_wheel_data")?;
-        let (radius, width) = tire_size(vfs, tire.get("model").with_context(|| format!("{tire_file}: no model"))?)?;
-        let wheel_parts: Vec<String> = std::iter::once(tire_file).chain(["disc", "hub", "nuts"].into_iter().filter_map(part)).collect();
+        let (radius, width) = tire_size(
+            vfs,
+            tire.get("model")
+                .with_context(|| format!("{tire_file}: no model"))?,
+        )?;
+        let wheel_parts: Vec<String> = std::iter::once(tire_file)
+            .chain(["disc", "hub", "nuts"].into_iter().filter_map(part))
+            .collect();
         if chassis.get("axle_model_sliding_limits").is_some() {
             notes.push("sliding axle group left where the model puts it".into());
         }
         // Pair left and right wheels by their place along the trailer.
         wheels.sort_by(|a, b| a[2].total_cmp(&b[2]).then(a[0].total_cmp(&b[0])));
-        ensure!(!wheels.is_empty() && wheels.len() % 2 == 0, "{model}: {} wheel locators", wheels.len());
+        ensure!(
+            !wheels.is_empty() && wheels.len() % 2 == 0,
+            "{model}: {} wheel locators",
+            wheels.len()
+        );
         let residual = nums(&chassis, "residual_travel");
         let damping = nums(&chassis, "suspension_damping_factor");
-        let lift: Vec<bool> = chassis.all("liftable_axle").map(|v| v.trim() == "true").collect();
+        let lift: Vec<bool> = chassis
+            .all("liftable_axle")
+            .map(|v| v.trim() == "true")
+            .collect();
         let mut axles = Vec::new();
         for (i, p) in wheels.chunks(2).enumerate() {
-            ensure!((p[0][2] - p[1][2]).abs() < 0.05, "{model}: wheel locators do not pair into axles");
+            ensure!(
+                (p[0][2] - p[1][2]).abs() < 0.05,
+                "{model}: wheel locators do not pair into axles"
+            );
             axles.push(AxleSpec {
                 z: (p[0][2] + p[1][2]) * 0.5,
                 y: (p[0][1] + p[1][1]) * 0.5,
@@ -823,11 +1044,16 @@ impl TrailerSpec {
         // nearest the front of the chassis model.
         let kingpin = own
             .iter()
-            .filter(|l| l.name.starts_with("hook") && l.name[4..].chars().all(|c| c.is_ascii_digit()))
+            .filter(|l| {
+                l.name.starts_with("hook") && l.name[4..].chars().all(|c| c.is_ascii_digit())
+            })
             .min_by(|a, b| a.pos[2].total_cmp(&b.pos[2]))
             .map(|l| l.pos)
             .with_context(|| format!("{model}: no hook locator for the coupling point"))?;
-        ensure!(kingpin[2] < axles[0].z, "{model}: coupling point behind the first axle");
+        ensure!(
+            kingpin[2] < axles[0].z,
+            "{model}: coupling point behind the first axle"
+        );
 
         let limit = |key: &str| num(&chassis, key).ok().filter(|v| (0.0..=90.0).contains(v));
         let cog = num(&chassis, "cog_height").unwrap_or(-1.0);
@@ -836,21 +1062,39 @@ impl TrailerSpec {
             chassis: chassis.name.clone(),
             // Stock weighs the trailer by the chassis' `trailer_mass` (`tire-slip` fifth pass A3: 5,600 kg for the bottom dump, not the
             // definition's `chassis_mass` plus `body_mass` 8,451 kg); the definition only when the chassis has none.
-            mass_kg: num(&chassis, "trailer_mass").or_else(|_| num(&def, "chassis_mass").map(|m| m + num(&def, "body_mass").unwrap_or(0.0))).unwrap_or(7000.0),
+            mass_kg: num(&chassis, "trailer_mass")
+                .or_else(|_| {
+                    num(&def, "chassis_mass").map(|m| m + num(&def, "body_mass").unwrap_or(0.0))
+                })
+                .unwrap_or(7000.0),
             gross_limit_kg: num(&def, "gross_trailer_weight_limit").unwrap_or(0.0),
             axles,
             kingpin,
             cog_height: if cog < 0.0 { 1.0 } else { cog },
-            cog_cargo_mass: (num(&chassis, "cog_cargo_mass_min").unwrap_or(0.0), num(&chassis, "cog_cargo_mass_max").unwrap_or(20_000.0)),
-            cog_cargo_offset: (offset("cog_cargo_offset_min", [0.0; 3]), offset("cog_cargo_offset_max", [0.0, 0.6, 0.0])),
-            weight_distribution: match chassis.get("weight_distribution").map_or("semitrailer", str::trim).trim_matches('"') {
+            cog_cargo_mass: (
+                num(&chassis, "cog_cargo_mass_min").unwrap_or(0.0),
+                num(&chassis, "cog_cargo_mass_max").unwrap_or(20_000.0),
+            ),
+            cog_cargo_offset: (
+                offset("cog_cargo_offset_min", [0.0; 3]),
+                offset("cog_cargo_offset_max", [0.0, 0.6, 0.0]),
+            ),
+            weight_distribution: match chassis
+                .get("weight_distribution")
+                .map_or("semitrailer", str::trim)
+                .trim_matches('"')
+            {
                 "truck" => 0,
                 "trailer" => 2,
                 "spreader" => 3,
                 "perimeter" => 4,
                 _ => 1,
             },
-            joint_limits: [limit("joint_yaw_limit"), limit("joint_pitch_limit"), limit("joint_roll_limit")],
+            joint_limits: [
+                limit("joint_yaw_limit"),
+                limit("joint_pitch_limit"),
+                limit("joint_roll_limit"),
+            ],
             suspension_class: suspension_class(&chassis),
             wheel_parts,
             body_min,

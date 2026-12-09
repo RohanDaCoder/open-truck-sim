@@ -42,45 +42,45 @@ use wts_jobs::Jobs;
 use wts_world::map::{self, MapIndex};
 use wts_world::{Area, SECTOR_SIZE, Scene};
 
+mod brakes;
+mod cameras;
 mod census;
+mod compare;
+mod controls;
+mod cost_hook;
+mod cruise;
+mod daynight;
+mod drive_port; // OTS_DRIVE_PORT: a check drives from outside, closed loop
 mod econ; // lane B1: ots econ SAVE
 mod effect_cov;
 mod effect_flags;
-mod compare;
-mod brakes;
-mod cameras;
-mod controls;
-mod cruise;
-mod sound_extra;
-mod truck_lights;
-mod daynight;
+mod flares;
 mod fly;
 mod gputimes;
 mod hud;
-mod intro_hook;
 mod hud_mirror; // the stock HUD mirror (row 13)
 mod hud_notice; // the stock notice cards (rows 14, 15)
 mod hud_stock; // stock driving-HUD rules (specs/hud-driving.md)
-mod drive_port; // OTS_DRIVE_PORT: a check drives from outside, closed loop
-mod flares;
+mod intro_hook;
+mod logo;
 mod maplights;
-mod parity;
-mod perf_guard;
-mod tex_reload;
 #[cfg(feature = "mem-sites")]
 mod mem_sites;
-mod reflection;
+mod parity;
 mod parity_ids;
+mod perf_guard;
 mod pick;
+mod reflection;
 mod save;
 mod shot;
 mod sign_route;
-mod cost_hook;
+mod sound_extra;
 mod spikes;
 #[cfg(feature = "telemetry")]
 mod telemetry;
+mod tex_reload;
+mod truck_lights;
 mod ui;
-mod logo;
 mod weather;
 mod worldmap;
 
@@ -94,7 +94,10 @@ static ALLOCATOR: perf_guard::Allocator = perf_guard::Allocator;
 #[cfg(feature = "dhat-heap")]
 #[global_allocator]
 static ALLOCATOR: dhat::Alloc = dhat::Alloc;
-#[cfg(all(feature = "mem-sites", any(feature = "alloc-guard", feature = "dhat-heap")))]
+#[cfg(all(
+    feature = "mem-sites",
+    any(feature = "alloc-guard", feature = "dhat-heap")
+))]
 compile_error!("mem-sites installs its own global allocator; build it alone");
 #[cfg(feature = "mem-sites")]
 #[global_allocator]
@@ -110,7 +113,15 @@ pub struct Common {
 /// The drive after the menu runs in a new process: winit makes one event loop per process, and the menu has
 /// used it.
 fn start_drive(c: &Common, rest: Vec<String>) -> anyhow::Result<()> {
-    let status = std::process::Command::new(std::env::current_exe()?).arg("play").arg("--game").arg(&c.game).args(["--map", &c.map]).arg("--cache").arg(&c.cache).args(rest).status()?;
+    let status = std::process::Command::new(std::env::current_exe()?)
+        .arg("play")
+        .arg("--game")
+        .arg(&c.game)
+        .args(["--map", &c.map])
+        .arg("--cache")
+        .arg(&c.cache)
+        .args(rest)
+        .status()?;
     anyhow::ensure!(status.success(), "the drive ended with {status}");
     Ok(())
 }
@@ -127,7 +138,11 @@ pub fn take(args: &mut Vec<String>, name: &str) -> Option<String> {
 }
 
 pub fn floats(text: &str, n: usize, what: &str) -> Result<Vec<f64>> {
-    let v: Vec<f64> = text.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>().with_context(|| format!("{what}: {text}"))?;
+    let v: Vec<f64> = text
+        .split(',')
+        .map(|x| x.trim().parse::<f64>())
+        .collect::<Result<_, _>>()
+        .with_context(|| format!("{what}: {text}"))?;
     if v.len() != n {
         bail!("{what} wants {n} comma-separated numbers, got {text}");
     }
@@ -152,16 +167,23 @@ impl Common {
             };
             unsafe { std::env::set_var("OTS_MOD_SCS", joined) };
         }
-        let game = take(args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| DEFAULT_GAME.into());
+        let game = take(args, "--game")
+            .or_else(|| std::env::var("WTS_GAME").ok())
+            .unwrap_or_else(|| DEFAULT_GAME.into());
         let map = take(args, "--map").unwrap_or_else(|| "usa".into());
         if std::env::var_os("OTS_MOD").is_some() {
             unsafe { std::env::set_var("OTS_MAP", &map) }; // the lane graph is built from the mod's map
         }
         Common {
             game: game.into(),
-            cache: take(args, "--cache").unwrap_or_else(|| "cache".into()).into(),
+            cache: take(args, "--cache")
+                .unwrap_or_else(|| "cache".into())
+                .into(),
             map,
-            jobs: take(args, "--workers").or_else(|| take(args, "--jobs")).and_then(|j| j.parse().ok()).unwrap_or(0), // job workers; 0 = one per logical core minus one (docs/threads.md, scaling curve)
+            jobs: take(args, "--workers")
+                .or_else(|| take(args, "--jobs"))
+                .and_then(|j| j.parse().ok())
+                .unwrap_or(0), // job workers; 0 = one per logical core minus one (docs/threads.md, scaling curve)
         }
     }
 }
@@ -186,7 +208,13 @@ impl World {
         if index.sectors.is_empty() {
             bail!("map {} has no sectors", c.map);
         }
-        Ok(World { vfs, jobs, cache, defs, index })
+        Ok(World {
+            vfs,
+            jobs,
+            cache,
+            defs,
+            index,
+        })
     }
 
     /// Loads the sectors around `area` (plus one sector of margin for items
@@ -196,13 +224,24 @@ impl World {
         let (x, z) = (area.center[0], area.center[2]);
         let sectors = self.index.sectors_in([x - m, z - m, x + m, z + m]);
         let loaded = map::load(&self.vfs, &self.jobs, map, &sectors)?;
-        let scene = wts_world::build(&self.vfs, &self.jobs, &self.cache, &self.defs, &loaded, area);
+        let scene = wts_world::build(
+            &self.vfs,
+            &self.jobs,
+            &self.cache,
+            &self.defs,
+            &loaded,
+            area,
+        );
         Ok((scene, loaded))
     }
 }
 
 fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
-    let what = if args.is_empty() { String::new() } else { args.remove(0) };
+    let what = if args.is_empty() {
+        String::new()
+    } else {
+        args.remove(0)
+    };
     match what.as_str() {
         "ls" => {
             let vfs = Vfs::open(&c.game)?;
@@ -218,7 +257,14 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             // A packed cube texture: size, format and the mean linear colour of each face's top and bottom half.
             let vfs = Vfs::open(&c.game)?;
             let t = vfs.cube(args.first().context("cube PATH.tobj")?)?;
-            println!("{}x{} {:?} srgb {} mips {}", t.size, t.size, t.format, t.srgb, t.faces[0].len());
+            println!(
+                "{}x{} {:?} srgb {} mips {}",
+                t.size,
+                t.size,
+                t.format,
+                t.srgb,
+                t.faces[0].len()
+            );
             for (f, mips) in t.faces.iter().enumerate() {
                 let n = t.size as usize;
                 let mut out = vec![0u8; n * n * 4];
@@ -227,10 +273,17 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                     let mut blk = [0u8; 64];
                     bcdec_rs::bc1(b, &mut blk, 16);
                     for y in 0..4 {
-                        out[((by * 4 + y) * n + bx * 4) * 4..][..16].copy_from_slice(&blk[y * 16..y * 16 + 16]);
+                        out[((by * 4 + y) * n + bx * 4) * 4..][..16]
+                            .copy_from_slice(&blk[y * 16..y * 16 + 16]);
                     }
                 }
-                let lin = |v: u8| if t.srgb { (f32::from(v) / 255.0).powf(2.2) } else { f32::from(v) / 255.0 };
+                let lin = |v: u8| {
+                    if t.srgb {
+                        (f32::from(v) / 255.0).powf(2.2)
+                    } else {
+                        f32::from(v) / 255.0
+                    }
+                };
                 let mean = |rows: std::ops::Range<usize>| {
                     let mut s = [0.0f32; 3];
                     for y in rows.clone() {
@@ -243,7 +296,11 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                     let c = (rows.len() * n) as f32;
                     s.map(|v| (v / c * 1000.0).round() / 1000.0)
                 };
-                println!("face {f}: top {:?} bottom {:?}", mean(0..n / 2), mean(n / 2..n));
+                println!(
+                    "face {f}: top {:?} bottom {:?}",
+                    mean(0..n / 2),
+                    mean(n / 2..n)
+                );
             }
         }
         "cat" => {
@@ -254,60 +311,166 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
         "model" => {
             // Parts, variants, looks, materials and locators of one model.
             let vfs = Vfs::open(&c.game)?;
-            let pmd = args.first().context("model PATH.pmd")?.trim_start_matches('/');
+            let pmd = args
+                .first()
+                .context("model PATH.pmd")?
+                .trim_start_matches('/');
             let m = wts_formats::model::Model::load(&vfs, pmd)?;
-            let names = |v: &[u64]| v.iter().map(|t| wts_formats::token_text(*t)).collect::<Vec<_>>().join(" ");
-            println!("{pmd}: box {:?} .. {:?}, {} pieces, {} triangles", m.min, m.max, m.pieces.len(), m.pieces.iter().map(|p| p.indices.len() / 3).sum::<usize>());
+            let names = |v: &[u64]| {
+                v.iter()
+                    .map(|t| wts_formats::token_text(*t))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            println!(
+                "{pmd}: box {:?} .. {:?}, {} pieces, {} triangles",
+                m.min,
+                m.max,
+                m.pieces.len(),
+                m.pieces.iter().map(|p| p.indices.len() / 3).sum::<usize>()
+            );
             println!("parts: {}", names(&m.part_names));
             println!("variants: {}", names(&m.desc.variants));
             println!("looks: {}", names(&m.desc.looks));
             // Where each piece lies: a model whose parts follow one another along Z is laid part by part.
             for p in &m.pieces {
-                let (lo, hi) = p.positions.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), v| (std::array::from_fn(|k| lo[k].min(v[k])), std::array::from_fn(|k| hi[k].max(v[k]))));
-                println!("  piece of part {}: material {}, {} triangles, box {lo:.2?} .. {hi:.2?}", wts_formats::token_text(m.part_names[p.part]), p.material, p.indices.len() / 3);
+                let (lo, hi) =
+                    p.positions
+                        .iter()
+                        .fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), v| {
+                            (
+                                std::array::from_fn(|k| lo[k].min(v[k])),
+                                std::array::from_fn(|k| hi[k].max(v[k])),
+                            )
+                        });
+                println!(
+                    "  piece of part {}: material {}, {} triangles, box {lo:.2?} .. {hi:.2?}",
+                    wts_formats::token_text(m.part_names[p.part]),
+                    p.material,
+                    p.indices.len() / 3
+                );
                 if !p.colors.is_empty() {
-                    let (lo, hi) = p.colors.iter().fold(([255u8; 4], [0u8; 4]), |(lo, hi), c| (std::array::from_fn(|k| lo[k].min(c[k])), std::array::from_fn(|k| hi[k].max(c[k]))));
+                    let (lo, hi) = p.colors.iter().fold(([255u8; 4], [0u8; 4]), |(lo, hi), c| {
+                        (
+                            std::array::from_fn(|k| lo[k].min(c[k])),
+                            std::array::from_fn(|k| hi[k].max(c[k])),
+                        )
+                    });
                     println!("    vertex colour rgba min {lo:?} max {hi:?}");
                 }
             }
             if std::env::var_os("WTS_PROBE_VERTS").is_some() {
                 for p in m.pieces.iter().filter(|p| p.positions.len() <= 64) {
                     for i in 0..p.positions.len() {
-                        println!("  v{i} pos {:?} nrm {:?} uv {:?} uv1 {:?} uv2 {:?} col {:?}", p.positions[i], p.normals.get(i), p.uvs.get(i), p.uv1.get(i), p.uv2.get(i), p.colors.get(i));
+                        println!(
+                            "  v{i} pos {:?} nrm {:?} uv {:?} uv1 {:?} uv2 {:?} col {:?}",
+                            p.positions[i],
+                            p.normals.get(i),
+                            p.uvs.get(i),
+                            p.uv1.get(i),
+                            p.uv2.get(i),
+                            p.colors.get(i)
+                        );
                     }
                     println!("  idx {:?}", p.indices);
                 }
             }
             for (v, row) in m.desc.visible.iter().enumerate() {
-                println!("  variant {} shows: {}", wts_formats::token_text(m.desc.variants[v]), row.iter().map(|b| if *b { '1' } else { '0' }).collect::<String>());
+                println!(
+                    "  variant {} shows: {}",
+                    wts_formats::token_text(m.desc.variants[v]),
+                    row.iter()
+                        .map(|b| if *b { '1' } else { '0' })
+                        .collect::<String>()
+                );
             }
             // The materials of one look (second argument; the first look without it), as the renderer reads them.
-            let look = args.get(1).map_or(0, |l| m.look_index(wts_formats::token(l)));
+            let look = args
+                .get(1)
+                .map_or(0, |l| m.look_index(wts_formats::token(l)));
             for (index, mat) in m.desc.materials.get(look).into_iter().flatten().enumerate() {
                 // Mean vertex colour of the pieces that use it (128 is neutral in the game's files).
                 let (mut sum, mut n) = ([0u64; 4], 0u64);
-                for c in m.pieces.iter().filter(|p| p.material as usize == index).flat_map(|p| &p.colors) {
+                for c in m
+                    .pieces
+                    .iter()
+                    .filter(|p| p.material as usize == index)
+                    .flat_map(|p| &p.colors)
+                {
                     (0..4).for_each(|k| sum[k] += c[k] as u64);
                     n += 1;
                 }
                 let mean = sum.map(|s| s.checked_div(n).unwrap_or(0));
                 // UV sets of the pieces with this material: the mask and the span of each set.
                 for p in m.pieces.iter().filter(|p| p.material as usize == index) {
-                    let span = |v: &[[f32; 2]]| v.iter().fold([f32::MAX, f32::MIN, f32::MAX, f32::MIN], |a, u| [a[0].min(u[0]), a[1].max(u[0]), a[2].min(u[1]), a[3].max(u[1])]);
-                    println!("  uv mask {:#x}; uv0 {:.2?} uv1 {:.2?} ({}) uv2 {:.2?} ({}); red {:?}", p.uv_mask, span(&p.uvs), span(&p.uv1), p.uv1.len(), span(&p.uv2), p.uv2.len(), p.colors.iter().fold([255u8, 0], |a, c| [a[0].min(c[0]), a[1].max(c[0])]));
+                    let span = |v: &[[f32; 2]]| {
+                        v.iter()
+                            .fold([f32::MAX, f32::MIN, f32::MAX, f32::MIN], |a, u| {
+                                [
+                                    a[0].min(u[0]),
+                                    a[1].max(u[0]),
+                                    a[2].min(u[1]),
+                                    a[3].max(u[1]),
+                                ]
+                            })
+                    };
+                    println!(
+                        "  uv mask {:#x}; uv0 {:.2?} uv1 {:.2?} ({}) uv2 {:.2?} ({}); red {:?}",
+                        p.uv_mask,
+                        span(&p.uvs),
+                        span(&p.uv1),
+                        p.uv1.len(),
+                        span(&p.uv2),
+                        p.uv2.len(),
+                        p.colors
+                            .iter()
+                            .fold([255u8, 0], |a, c| [a[0].min(c[0]), a[1].max(c[0])])
+                    );
                 }
                 print!("  vertex colour mean {mean:?} of {n};");
                 let path = wts_cook::blob::resolve_material(&format!("/{pmd}"), mat);
                 match wts_formats::material::Material::load(&vfs, &path) {
-                    Ok(x) => println!("  material {path}: {} diffuse {:?} class {:?} base {}", x.effect, x.diffuse(), x.class(), x.base_texture().unwrap_or("-")),
+                    Ok(x) => println!(
+                        "  material {path}: {} diffuse {:?} class {:?} base {}",
+                        x.effect,
+                        x.diffuse(),
+                        x.class(),
+                        x.base_texture().unwrap_or("-")
+                    ),
                     Err(e) => println!("  material {path}: {e:#}"),
                 }
             }
             for l in wts_formats::locator::load(&vfs, pmd)? {
-                println!("  locator {:<14} part {:<12} at {:8.3} {:8.3} {:8.3}  rot {:6.3} {:6.3} {:6.3} {:6.3}  scale {:.2}", l.name, m.part_names.get(l.part).map(|t| wts_formats::token_text(*t)).unwrap_or_default(), l.position[0], l.position[1], l.position[2], l.rotation[0], l.rotation[1], l.rotation[2], l.rotation[3], l.scale);
+                println!(
+                    "  locator {:<14} part {:<12} at {:8.3} {:8.3} {:8.3}  rot {:6.3} {:6.3} {:6.3} {:6.3}  scale {:.2}",
+                    l.name,
+                    m.part_names
+                        .get(l.part)
+                        .map(|t| wts_formats::token_text(*t))
+                        .unwrap_or_default(),
+                    l.position[0],
+                    l.position[1],
+                    l.position[2],
+                    l.rotation[0],
+                    l.rotation[1],
+                    l.rotation[2],
+                    l.rotation[3],
+                    l.scale
+                );
             }
-            if let Ok(names) = vfs.read(&format!("{}.pmg", pmd.trim_start_matches('/').trim_end_matches(".pmd"))).map_err(anyhow::Error::from).and_then(|b| wts_formats::locator::hookups(&b)) {
-                names.iter().enumerate().filter_map(|(i, n)| n.as_ref().map(|n| (i, n))).for_each(|(i, n)| println!("  hookup of locator {i}: {n}"));
+            if let Ok(names) = vfs
+                .read(&format!(
+                    "{}.pmg",
+                    pmd.trim_start_matches('/').trim_end_matches(".pmd")
+                ))
+                .map_err(anyhow::Error::from)
+                .and_then(|b| wts_formats::locator::hookups(&b))
+            {
+                names
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, n)| n.as_ref().map(|n| (i, n)))
+                    .for_each(|(i, n)| println!("  hookup of locator {i}: {n}"));
             }
         }
         "cab" => fly::play::cab_anim::probe(&Vfs::open(&c.game)?, &args)?,
@@ -315,7 +478,9 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             // A game texture's top level (long side at most 1024) written as a DDS with a DX10
             // header, to a local test folder (never into the repo), so a viewer can show it.
             use wts_formats::texture::Format as F;
-            let (Some(src), Some(dst)) = (args.first(), args.get(1)) else { bail!("tex PATH.tobj OUT.dds") };
+            let (Some(src), Some(dst)) = (args.first(), args.get(1)) else {
+                bail!("tex PATH.tobj OUT.dds")
+            };
             let t = Vfs::open(&c.game)?.texture(src, 1024)?;
             let (dxgi, block) = match (t.format, t.srgb) {
                 (F::Bc1, s) => (71 + u32::from(s), true),
@@ -330,18 +495,36 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             };
             let top = t.mips.first().context("no levels")?;
             let mut h = vec![0u32; 31];
-            (h[0], h[1], h[2], h[3], h[6]) = (124, 0x1007 | if block { 0x80000 } else { 0x8 }, t.height, t.width, 1);
+            (h[0], h[1], h[2], h[3], h[6]) = (
+                124,
+                0x1007 | if block { 0x80000 } else { 0x8 },
+                t.height,
+                t.width,
+                1,
+            );
             h[4] = if block { top.len() as u32 } else { t.width * 4 };
             (h[18], h[19], h[20], h[26]) = (32, 4, u32::from_le_bytes(*b"DX10"), 0x1000);
             let mut out = b"DDS ".to_vec();
-            h.iter().chain(&[dxgi, 3, 0, 1, 0]).for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+            h.iter()
+                .chain(&[dxgi, 3, 0, 1, 0])
+                .for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
             out.extend_from_slice(top);
             std::fs::write(dst, &out)?;
-            println!("{src}: {}x{} {:?} srgb {} repeat {:?}, {} levels, to {dst}", t.width, t.height, t.format, t.srgb, t.repeat, t.mips.len());
+            println!(
+                "{src}: {}x{} {:?} srgb {} repeat {:?}, {} levels, to {dst}",
+                t.width,
+                t.height,
+                t.format,
+                t.srgb,
+                t.repeat,
+                t.mips.len()
+            );
         }
         "extract" => {
             // A game file copied out to a local test folder (never into the repo).
-            let (Some(src), Some(dst)) = (args.first(), args.get(1)) else { bail!("extract PATH OUT") };
+            let (Some(src), Some(dst)) = (args.first(), args.get(1)) else {
+                bail!("extract PATH OUT")
+            };
             let vfs = Vfs::open(&c.game)?;
             let b = vfs.read(src)?;
             if let Some(dir) = std::path::Path::new(dst).parent() {
@@ -358,11 +541,19 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             for s in &index.sectors {
                 (x0, z0, x1, z1) = (x0.min(s.x), z0.min(s.z), x1.max(s.x), z1.max(s.z));
             }
-            println!("{} sectors, x {x0}..{x1}, z {z0}..{z1}", index.sectors.len());
+            println!(
+                "{} sectors, x {x0}..{x1}, z {z0}..{z1}",
+                index.sectors.len()
+            );
             let t = Instant::now();
             let all: Vec<&map::SectorName> = index.sectors.iter().collect();
             let loaded = map::load(&vfs, &jobs, &c.map, &all)?;
-            println!("loaded {} items, {} nodes in {:.1} s", loaded.items.len(), loaded.nodes.len(), t.elapsed().as_secs_f64());
+            println!(
+                "loaded {} items, {} nodes in {:.1} s",
+                loaded.items.len(),
+                loaded.nodes.len(),
+                t.elapsed().as_secs_f64()
+            );
             // Check the sector size: every node should sit in or near its sector.
             let mut cities = Vec::new();
             for item in &loaded.items {
@@ -375,15 +566,30 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
             cities.sort_by(|a, b| a.0.cmp(&b.0));
             for (name, p, w, h) in cities {
-                println!("{name:14} {:10.1} {:7.1} {:10.1}  {w:.0}x{h:.0}  sector {},{}", p[0], p[1], p[2], (p[0] / SECTOR_SIZE).floor(), (p[2] / SECTOR_SIZE).floor());
+                println!(
+                    "{name:14} {:10.1} {:7.1} {:10.1}  {w:.0}x{h:.0}  sector {},{}",
+                    p[0],
+                    p[1],
+                    p[2],
+                    (p[0] / SECTOR_SIZE).floor(),
+                    (p[2] / SECTOR_SIZE).floor()
+                );
             }
         }
         "route-signs" => sign_route::probe(c, &args)?,
         "signs" => {
             // Every Sign item within R of X Z: what of it draws (docs/signs.md). `-v` lists each.
             let verbose = args.iter().any(|a| a == "-v");
-            let v: Vec<f64> = args.iter().filter(|a| *a != "-v").take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("signs X Z R [-v]")?;
-            let [x, z, r] = v[..] else { bail!("signs X Z R [-v]") };
+            let v: Vec<f64> = args
+                .iter()
+                .filter(|a| *a != "-v")
+                .take(3)
+                .map(|a| a.parse::<f64>())
+                .collect::<Result<_, _>>()
+                .context("signs X Z R [-v]")?;
+            let [x, z, r] = v[..] else {
+                bail!("signs X Z R [-v]")
+            };
             let vfs = Vfs::open(&c.game)?;
             let jobs = Jobs::new(c.jobs);
             let index = MapIndex::open(&vfs, &c.map);
@@ -395,16 +601,26 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             let (mut templated, mut legacy) = (0, 0);
             let mut problems = std::collections::BTreeMap::<String, usize>::new();
             for item in &loaded.items {
-                let ItemData::Sign(s) = &item.data else { continue };
-                let Some(p) = loaded.node_pos(s.node_uid) else { continue };
+                let ItemData::Sign(s) = &item.data else {
+                    continue;
+                };
+                let Some(p) = loaded.node_pos(s.node_uid) else {
+                    continue;
+                };
                 if (p[0] - x).hypot(p[2] - z) > r {
                     continue;
                 }
-                let pmd = defs.signs.get(&s.model.to_string()).and_then(|u| u.get("model_desc")).filter(|p| vfs.contains(p.trim_start_matches('/')));
+                let pmd = defs
+                    .signs
+                    .get(&s.model.to_string())
+                    .and_then(|u| u.get("model_desc"))
+                    .filter(|p| vfs.contains(p.trim_start_matches('/')));
                 let Some(pmd) = pmd else {
                     before[2] += 1;
                     after[2] += 1;
-                    *problems.entry(format!("sign model {} not found", s.model)).or_default() += 1;
+                    *problems
+                        .entry(format!("sign model {} not found", s.model))
+                        .or_default() += 1;
                     continue;
                 };
                 let res = wts_world::signs::resolve(&vfs, s, pmd);
@@ -419,28 +635,69 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 before[if res.wanted == 0 { 0 } else { 1 }] += 1;
                 // A template may name more areas than its model has (the small Aron totem's names
                 // `ml7` to `ml10`, the model stops at `ml6`): there is nothing to draw on those.
-                let whole = res.drawn == res.wanted && res.problems.iter().all(|p| p.contains(" has no area "));
+                let whole = res.drawn == res.wanted
+                    && res.problems.iter().all(|p| p.contains(" has no area "));
                 after[if whole { 0 } else { 1 }] += 1;
                 if verbose || !whole {
-                    println!("{} {pmd} {} at {:.1} {:.1} {:.1}: {} of {} items, {} quads", if whole { "full   " } else { "partial" }, s.override_template.to_string_lossy(), p[0], p[1], p[2], res.drawn, res.wanted, res.quads.len());
+                    println!(
+                        "{} {pmd} {} at {:.1} {:.1} {:.1}: {} of {} items, {} quads",
+                        if whole { "full   " } else { "partial" },
+                        s.override_template.to_string_lossy(),
+                        p[0],
+                        p[1],
+                        p[2],
+                        res.drawn,
+                        res.wanted,
+                        res.quads.len()
+                    );
                 }
                 if verbose && let Some(n) = loaded.node(s.node_uid) {
                     // A camera 40 ft in front of the sign, looking at it (for `ots shot`).
-                    let q = glam::DQuat::from_xyzw(f64::from(n.rotation[1]), f64::from(n.rotation[2]), f64::from(n.rotation[3]), f64::from(n.rotation[0])).normalize();
+                    let q = glam::DQuat::from_xyzw(
+                        f64::from(n.rotation[1]),
+                        f64::from(n.rotation[2]),
+                        f64::from(n.rotation[3]),
+                        f64::from(n.rotation[0]),
+                    )
+                    .normalize();
                     let f = q * glam::DVec3::Z;
-                    println!("    shot --at {:.1},{:.1},{:.1} --look {:.1},0", p[0] + f.x * 12.0, p[1] + 3.0, p[2] + f.z * 12.0, (-f.x).atan2(f.z).to_degrees());
+                    println!(
+                        "    shot --at {:.1},{:.1},{:.1} --look {:.1},0",
+                        p[0] + f.x * 12.0,
+                        p[1] + 3.0,
+                        p[2] + f.z * 12.0,
+                        (-f.x).atan2(f.z).to_degrees()
+                    );
                 }
                 for q in res.problems {
                     if verbose {
                         println!("    {q}");
                     }
-                    let key = q.split(" of item ").next().unwrap_or(&q).split(" characters of ").next().unwrap_or(&q).to_string();
+                    let key = q
+                        .split(" of item ")
+                        .next()
+                        .unwrap_or(&q)
+                        .split(" characters of ")
+                        .next()
+                        .unwrap_or(&q)
+                        .to_string();
                     *problems.entry(key).or_default() += 1;
                 }
             }
-            println!("sign items within {r} m of {x} {z}: {} ({} with a template, {} with legacy boards)", before.iter().sum::<usize>(), templated, legacy);
-            println!("before: fully {} partly {} not at all {}", before[0], before[1], before[2]);
-            println!("after:  fully {} partly {} not at all {}", after[0], after[1], after[2]);
+            println!(
+                "sign items within {r} m of {x} {z}: {} ({} with a template, {} with legacy boards)",
+                before.iter().sum::<usize>(),
+                templated,
+                legacy
+            );
+            println!(
+                "before: fully {} partly {} not at all {}",
+                before[0], before[1], before[2]
+            );
+            println!(
+                "after:  fully {} partly {} not at all {}",
+                after[0], after[1], after[2]
+            );
             for (p, n) in problems {
                 println!("  x{n:<5} {p}");
             }
@@ -448,23 +705,62 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
         "route" => {
             // Poses along the lane route between two places, one every STEP metres, as entries
             // of a parity spots file (docs/slice-defects.md): `route X1 Z1 X2 Z2 STEP PREFIX`.
-            let v: Vec<f64> = args.iter().take(5).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("route X1 Z1 X2 Z2 STEP PREFIX")?;
-            let [x1, z1, x2, z2, step] = v[..] else { bail!("route X1 Z1 X2 Z2 STEP PREFIX") };
+            let v: Vec<f64> = args
+                .iter()
+                .take(5)
+                .map(|a| a.parse::<f64>())
+                .collect::<Result<_, _>>()
+                .context("route X1 Z1 X2 Z2 STEP PREFIX")?;
+            let [x1, z1, x2, z2, step] = v[..] else {
+                bail!("route X1 Z1 X2 Z2 STEP PREFIX")
+            };
             let prefix = args.get(5).map_or("r", String::as_str);
-            let graph = wts_nav::cache::load(&wts_nav::cache::path_for(&c.game)?).context("lane graph cache (run ots play once)")?;
-            let hit = |x: f64, z: f64| graph.nearest([x, 0.0, z], 0.0).context("no lane near the place");
-            let (from, to) = (hit(x1, z1)?, graph.nearest_with([x2, 0.0, z2], 0.0, wts_nav::eflag::FROM_MAIN).map_or_else(|| hit(x2, z2), Ok)?);
+            let graph = wts_nav::cache::load(&wts_nav::cache::path_for(&c.game)?)
+                .context("lane graph cache (run ots play once)")?;
+            let hit = |x: f64, z: f64| {
+                graph
+                    .nearest([x, 0.0, z], 0.0)
+                    .context("no lane near the place")
+            };
+            let (from, to) = (
+                hit(x1, z1)?,
+                graph
+                    .nearest_with([x2, 0.0, z2], 0.0, wts_nav::eflag::FROM_MAIN)
+                    .map_or_else(|| hit(x2, z2), Ok)?,
+            );
             let mut path = Vec::new();
-            let info = graph.route(from, to, &mut wts_nav::query::RouteScratch::default(), &mut path).context("no route")?;
+            let info = graph
+                .route(
+                    from,
+                    to,
+                    &mut wts_nav::query::RouteScratch::default(),
+                    &mut path,
+                )
+                .context("no route")?;
             eprintln!("route: {} lanes, {info:?}", path.len());
-            let pts: Vec<[f64; 3]> = path.iter().flat_map(|&e| (0..graph.local_points(wts_nav::link::edge(e)).len()).map(move |i| (wts_nav::link::edge(e), i))).map(|(e, i)| graph.point(e, i)).collect();
+            let pts: Vec<[f64; 3]> = path
+                .iter()
+                .flat_map(|&e| {
+                    (0..graph.local_points(wts_nav::link::edge(e)).len())
+                        .map(move |i| (wts_nav::link::edge(e), i))
+                })
+                .map(|(e, i)| graph.point(e, i))
+                .collect();
             let (mut run, mut next, mut n) = (0.0, 0.0, 0);
             for w in pts.windows(2) {
                 let d = [w[1][0] - w[0][0], w[1][2] - w[0][2]];
                 let len = d[0].hypot(d[1]);
                 // A lane change joins two lanes with a sideways jump: no pose on it.
                 if len > 1e-3 && len < 30.0 && run + len >= next {
-                    println!("    {{ \"id\": \"{prefix}{n:02}\", \"kind\": \"{:.0} m along\", \"place\": \"{prefix} route\", \"pos\": [{:.1}, {:.1}, {:.1}], \"forward\": [{:.3}, {:.3}] }},", next, w[0][0], w[0][1], w[0][2], d[0] / len, d[1] / len);
+                    println!(
+                        "    {{ \"id\": \"{prefix}{n:02}\", \"kind\": \"{:.0} m along\", \"place\": \"{prefix} route\", \"pos\": [{:.1}, {:.1}, {:.1}], \"forward\": [{:.3}, {:.3}] }},",
+                        next,
+                        w[0][0],
+                        w[0][1],
+                        w[0][2],
+                        d[0] / len,
+                        d[1] / len
+                    );
                     next += step;
                     n += 1;
                 }
@@ -472,19 +768,40 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
         }
         "near" => {
-            let v: Vec<f64> = args.iter().take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("near X Z R")?;
-            let [x, z, r] = v[..] else { bail!("near X Z R") };
+            let v: Vec<f64> = args
+                .iter()
+                .take(3)
+                .map(|a| a.parse::<f64>())
+                .collect::<Result<_, _>>()
+                .context("near X Z R")?;
+            let [x, z, r] = v[..] else {
+                bail!("near X Z R")
+            };
             let vfs = Vfs::open(&c.game)?;
             let jobs = Jobs::new(c.jobs);
             let index = MapIndex::open(&vfs, &c.map);
             let sectors = index.sectors_in([x - r, z - r, x + r, z + r]);
-            println!("sectors: {}", sectors.iter().map(|s| s.stem.as_str()).collect::<Vec<_>>().join(" "));
+            println!(
+                "sectors: {}",
+                sectors
+                    .iter()
+                    .map(|s| s.stem.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
             let defs = wts_formats::defs::WorldDefs::load(&vfs);
             let loaded = map::load(&vfs, &jobs, &c.map, &sectors)?;
             let mut counts = std::collections::BTreeMap::<&str, usize>::new();
             let mut prefabs = std::collections::BTreeMap::<String, (usize, [f64; 3])>::new();
             for item in &loaded.items {
-                let Some(p) = item.data.node_uids().first().and_then(|u| loaded.node_pos(*u)) else { continue };
+                let Some(p) = item
+                    .data
+                    .node_uids()
+                    .first()
+                    .and_then(|u| loaded.node_pos(*u))
+                else {
+                    continue;
+                };
                 if (p[0] - x).hypot(p[2] - z) > r {
                     continue;
                 }
@@ -610,7 +927,10 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             }
             println!("{counts:?}");
             for (m, (n, p)) in prefabs {
-                println!("prefab {m:14} x{n:<3} first at {:.1} {:.1} {:.1}", p[0], p[1], p[2]);
+                println!(
+                    "prefab {m:14} x{n:<3} first at {:.1} {:.1} {:.1}",
+                    p[0], p[1], p[2]
+                );
             }
         }
         "find" => {
@@ -626,10 +946,27 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             let loaded = map::load(&vfs, &jobs, &c.map, &all)?;
             let mut found = std::collections::BTreeMap::<String, (usize, [f64; 3], f32)>::new();
             for item in &loaded.items {
-                let Some(p) = item.data.node_uids().first().and_then(|u| loaded.node_pos(*u)) else { continue };
+                let Some(p) = item
+                    .data
+                    .node_uids()
+                    .first()
+                    .and_then(|u| loaded.node_pos(*u))
+                else {
+                    continue;
+                };
                 let (path, scale) = match &item.data {
-                    ItemData::Model(m) => (defs.model_lods(&m.model.to_string()).map_or(m.model.to_string(), |l| l[0].1.clone()), m.scale.x),
-                    ItemData::Prefab(pf) => (defs.prefabs.get(&pf.head.model.to_string()).and_then(|u| u.get("model_desc")).map_or(pf.head.model.to_string(), str::to_string), 1.0),
+                    ItemData::Model(m) => (
+                        defs.model_lods(&m.model.to_string())
+                            .map_or(m.model.to_string(), |l| l[0].1.clone()),
+                        m.scale.x,
+                    ),
+                    ItemData::Prefab(pf) => (
+                        defs.prefabs
+                            .get(&pf.head.model.to_string())
+                            .and_then(|u| u.get("model_desc"))
+                            .map_or(pf.head.model.to_string(), str::to_string),
+                        1.0,
+                    ),
                     _ => continue,
                 };
                 if args.iter().any(|w| path.contains(w.as_str())) {
@@ -638,14 +975,24 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 }
             }
             for (path, (n, p, scale)) in found {
-                println!("{path}  x{n}  first at {:.1} {:.1} {:.1}  scale {scale:.2}", p[0], p[1], p[2]);
+                println!(
+                    "{path}  x{n}  first at {:.1} {:.1} {:.1}  scale {scale:.2}",
+                    p[0], p[1], p[2]
+                );
             }
         }
         "mats" => {
             // Every terrain material token painted within R of a point, with the
             // material it resolves to and how many grids list it.
-            let v: Vec<f64> = args.iter().take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("mats X Z R")?;
-            let [x, z, r] = v[..] else { bail!("mats X Z R") };
+            let v: Vec<f64> = args
+                .iter()
+                .take(3)
+                .map(|a| a.parse::<f64>())
+                .collect::<Result<_, _>>()
+                .context("mats X Z R")?;
+            let [x, z, r] = v[..] else {
+                bail!("mats X Z R")
+            };
             let vfs = Vfs::open(&c.game)?;
             let jobs = Jobs::new(c.jobs);
             let index = MapIndex::open(&vfs, &c.map);
@@ -659,7 +1006,14 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 }
             };
             for item in &loaded.items {
-                let Some(p) = item.data.node_uids().first().and_then(|u| loaded.node_pos(*u)) else { continue };
+                let Some(p) = item
+                    .data
+                    .node_uids()
+                    .first()
+                    .and_then(|u| loaded.node_pos(*u))
+                else {
+                    continue;
+                };
                 if (p[0] - x).hypot(p[2] - z) > r {
                     continue;
                 }
@@ -673,19 +1027,31 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                         add(&d.right.terrain, "road");
                         add(&d.left.terrain, "road");
                     }
-                    (ItemData::Prefab(_), Some(wts_formats::map::files::DataPayload::Prefab(d))) => d.quads.iter().for_each(|q| add(q, "prefab")),
+                    (
+                        ItemData::Prefab(_),
+                        Some(wts_formats::map::files::DataPayload::Prefab(d)),
+                    ) => d.quads.iter().for_each(|q| add(q, "prefab")),
                     _ => {}
                 }
             }
             for (token, (n, kind)) in seen {
-                let path = defs.terrain_materials.get(&token).and_then(|u| u.get("path")).unwrap_or("NOT DEFINED");
+                let path = defs
+                    .terrain_materials
+                    .get(&token)
+                    .and_then(|u| u.get("path"))
+                    .unwrap_or("NOT DEFINED");
                 println!("{token:12} x{n:<5} first in {kind:8} {path}");
             }
         }
         "cover" => {
             // Which road or terrain item's side ground should reach a point: every
             // item whose curve passes the point within its side's terrain size.
-            let v: Vec<f64> = args.iter().take(2).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("cover X Z")?;
+            let v: Vec<f64> = args
+                .iter()
+                .take(2)
+                .map(|a| a.parse::<f64>())
+                .collect::<Result<_, _>>()
+                .context("cover X Z")?;
             let [x, z] = v[..] else { bail!("cover X Z") };
             let vfs = Vfs::open(&c.game)?;
             let jobs = Jobs::new(c.jobs);
@@ -713,50 +1079,149 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                     let mut vals = q.quads.clone();
                     vals.sort_unstable();
                     vals.dedup();
-                    format!("mats {:?} grid {}x{} values {} distinct {:x?} moved {}", q.materials.iter().map(|m| m.material.to_string()).collect::<Vec<_>>(), q.size_x, q.size_y, q.quads.len(), &vals[..vals.len().min(8)], q.offsets.len())
+                    format!(
+                        "mats {:?} grid {}x{} values {} distinct {:x?} moved {}",
+                        q.materials
+                            .iter()
+                            .map(|m| m.material.to_string())
+                            .collect::<Vec<_>>(),
+                        q.size_x,
+                        q.size_y,
+                        q.quads.len(),
+                        &vals[..vals.len().min(8)],
+                        q.offsets.len()
+                    )
                 };
                 match &item.data {
                     ItemData::Road(road) => {
-                        let (Some(a), Some(b)) = (loaded.node(road.node0_uid), loaded.node(road.node1_uid)) else { continue };
-                        let Some(wts_formats::map::files::DataPayload::Road(d)) = loaded.data.get(&item.header.uid) else { continue };
+                        let (Some(a), Some(b)) =
+                            (loaded.node(road.node0_uid), loaded.node(road.node1_uid))
+                        else {
+                            continue;
+                        };
+                        let Some(wts_formats::map::files::DataPayload::Road(d)) =
+                            loaded.data.get(&item.header.uid)
+                        else {
+                            continue;
+                        };
                         let (t, lat, y) = closest(a, b);
-                        let (side, s, prof, coef) = if lat >= 0.0 { ("right", &d.right, road.right_profile, road.right_profile_coef) } else { ("left", &d.left, road.left_profile, road.left_profile_coef) };
+                        let (side, s, prof, coef) = if lat >= 0.0 {
+                            (
+                                "right",
+                                &d.right,
+                                road.right_profile,
+                                road.right_profile_coef,
+                            )
+                        } else {
+                            ("left", &d.left, road.left_profile, road.left_profile_coef)
+                        };
                         if t > 0.0 && t < 1.0 && lat.abs() <= s.terrain_size.to_f64() + 30.0 {
                             let pa = node_position(a);
-                            println!("road {:016x} look {} from {:.1} {:.1} {:.1} len {:.1} flags {:#x} item flags {:#x}: point at t {t:.2}, {:.1} m {side}, road height {y:.1} | terrain {:.1} m profile {prof} x{coef} {}", item.header.uid, road.road_look, pa[0], pa[1], pa[2], road.length, road.road_flags, item.header.flags, lat.abs(), s.terrain_size.to_f64(), quad(&s.terrain));
+                            println!(
+                                "road {:016x} look {} from {:.1} {:.1} {:.1} len {:.1} flags {:#x} item flags {:#x}: point at t {t:.2}, {:.1} m {side}, road height {y:.1} | terrain {:.1} m profile {prof} x{coef} {}",
+                                item.header.uid,
+                                road.road_look,
+                                pa[0],
+                                pa[1],
+                                pa[2],
+                                road.length,
+                                road.road_flags,
+                                item.header.flags,
+                                lat.abs(),
+                                s.terrain_size.to_f64(),
+                                quad(&s.terrain)
+                            );
                         }
                     }
                     ItemData::Terrain(ter) => {
-                        let (Some(a), Some(b)) = (loaded.node(ter.node0_uid), loaded.node(ter.node1_uid)) else { continue };
+                        let (Some(a), Some(b)) =
+                            (loaded.node(ter.node0_uid), loaded.node(ter.node1_uid))
+                        else {
+                            continue;
+                        };
                         let (t, lat, y) = closest(a, b);
-                        let (side, s, q) = if lat >= 0.0 { ("right", &ter.right, &ter.right_terrain) } else { ("left", &ter.left, &ter.left_terrain) };
+                        let (side, s, q) = if lat >= 0.0 {
+                            ("right", &ter.right, &ter.right_terrain)
+                        } else {
+                            ("left", &ter.left, &ter.left_terrain)
+                        };
                         if t > 0.0 && t < 1.0 && lat.abs() <= s.terrain_size.to_f64() + 30.0 {
                             let pa = node_position(a);
-                            println!("terrain {:016x} from {:.1} {:.1} {:.1} len {:.1} item flags {:#x}: point at t {t:.2}, {:.1} m {side}, height {y:.1} | terrain {:.1} m profile {} x{} {}", item.header.uid, pa[0], pa[1], pa[2], ter.length, item.header.flags, lat.abs(), s.terrain_size.to_f64(), s.profile, s.profile_coef, quad(q));
+                            println!(
+                                "terrain {:016x} from {:.1} {:.1} {:.1} len {:.1} item flags {:#x}: point at t {t:.2}, {:.1} m {side}, height {y:.1} | terrain {:.1} m profile {} x{} {}",
+                                item.header.uid,
+                                pa[0],
+                                pa[1],
+                                pa[2],
+                                ter.length,
+                                item.header.flags,
+                                lat.abs(),
+                                s.terrain_size.to_f64(),
+                                s.profile,
+                                s.profile_coef,
+                                quad(q)
+                            );
                         }
                     }
                     ItemData::BezierPatch(bp) => {
-                        let Some(n) = loaded.node(bp.node_uid) else { continue };
+                        let Some(n) = loaded.node(bp.node_uid) else {
+                            continue;
+                        };
                         let o = node_position(n);
                         let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
                         let q = n.rotation;
-                        let rot = glam::DQuat::from_xyzw(q[1].into(), q[2].into(), q[3].into(), q[0].into()).normalize();
+                        let rot = glam::DQuat::from_xyzw(
+                            q[1].into(),
+                            q[2].into(),
+                            q[3].into(),
+                            q[0].into(),
+                        )
+                        .normalize();
                         for cp in &bp.control_points {
                             let w = rot * glam::DVec3::new(cp.x.into(), cp.y.into(), cp.z.into());
                             lo = [lo[0].min(o[0] + w.x), lo[1].min(o[2] + w.z)];
                             hi = [hi[0].max(o[0] + w.x), hi[1].max(o[2] + w.z)];
                         }
                         if x >= lo[0] && x <= hi[0] && z >= lo[1] && z <= hi[1] {
-                            println!("patch {:016x} at {:.1} {:.1} {:.1} item flags {:#x} tess {}x{} {}", item.header.uid, o[0], o[1], o[2], item.header.flags, bp.x_tessellation, bp.z_tessellation, quad(&bp.terrain));
+                            println!(
+                                "patch {:016x} at {:.1} {:.1} {:.1} item flags {:#x} tess {}x{} {}",
+                                item.header.uid,
+                                o[0],
+                                o[1],
+                                o[2],
+                                item.header.flags,
+                                bp.x_tessellation,
+                                bp.z_tessellation,
+                                quad(&bp.terrain)
+                            );
                         }
                     }
                     ItemData::Prefab(pf) => {
-                        let Some(wts_formats::map::files::DataPayload::Prefab(d)) = loaded.data.get(&item.header.uid) else { continue };
+                        let Some(wts_formats::map::files::DataPayload::Prefab(d)) =
+                            loaded.data.get(&item.header.uid)
+                        else {
+                            continue;
+                        };
                         for (i, u) in pf.head.node_uids.iter().enumerate() {
-                            let Some(np) = loaded.node_pos(*u) else { continue };
-                            let size = d.node_terrain.get(i).map_or(0.0, |t| t.terrain_size.to_f64());
+                            let Some(np) = loaded.node_pos(*u) else {
+                                continue;
+                            };
+                            let size = d
+                                .node_terrain
+                                .get(i)
+                                .map_or(0.0, |t| t.terrain_size.to_f64());
                             if size > 0.0 && (np[0] - x).hypot(np[2] - z) <= size + 60.0 {
-                                println!("prefab {:016x} {} node {i} at {:.1} {:.1} {:.1} ({:.1} m away) item flags {:#x} | ground {size:.1} m {}", item.header.uid, pf.head.model, np[0], np[1], np[2], (np[0] - x).hypot(np[2] - z), item.header.flags, d.quads.get(i).map_or(String::new(), quad));
+                                println!(
+                                    "prefab {:016x} {} node {i} at {:.1} {:.1} {:.1} ({:.1} m away) item flags {:#x} | ground {size:.1} m {}",
+                                    item.header.uid,
+                                    pf.head.model,
+                                    np[0],
+                                    np[1],
+                                    np[2],
+                                    (np[0] - x).hypot(np[2] - z),
+                                    item.header.flags,
+                                    d.quads.get(i).map_or(String::new(), quad)
+                                );
                             }
                         }
                     }
@@ -766,17 +1231,32 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         "vis" => {
             // Visibility areas around a point: where each is, how big, its flags and what it lists.
-            let v: Vec<f64> = args.iter().take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("vis X Z R")?;
+            let v: Vec<f64> = args
+                .iter()
+                .take(3)
+                .map(|a| a.parse::<f64>())
+                .collect::<Result<_, _>>()
+                .context("vis X Z R")?;
             let [x, z, r] = v[..] else { bail!("vis X Z R") };
             let vfs = Vfs::open(&c.game)?;
             let jobs = Jobs::new(c.jobs);
             let index = MapIndex::open(&vfs, &c.map);
-            let sectors = index.sectors_in([x - r - 4000.0, z - r - 4000.0, x + r + 4000.0, z + r + 4000.0]);
+            let sectors = index.sectors_in([
+                x - r - 4000.0,
+                z - r - 4000.0,
+                x + r + 4000.0,
+                z + r + 4000.0,
+            ]);
             let loaded = map::load(&vfs, &jobs, &c.map, &sectors)?;
-            let by_uid: std::collections::HashMap<u64, &wts_formats::map::Item> = loaded.items.iter().map(|i| (i.header.uid, i)).collect();
+            let by_uid: std::collections::HashMap<u64, &wts_formats::map::Item> =
+                loaded.items.iter().map(|i| (i.header.uid, i)).collect();
             for item in &loaded.items {
-                let ItemData::VisibilityArea(a) = &item.data else { continue };
-                let Some(n) = loaded.node(a.node_uid) else { continue };
+                let ItemData::VisibilityArea(a) = &item.data else {
+                    continue;
+                };
+                let Some(n) = loaded.node(a.node_uid) else {
+                    continue;
+                };
                 let p = wts_formats::map::kdop::node_position(n);
                 if (p[0] - x).hypot(p[2] - z) > r {
                     continue;
@@ -786,35 +1266,75 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 for u in &a.child_uids {
                     match by_uid.get(u) {
                         Some(i) => {
-                            let within = i.data.node_uids().first().and_then(|u| loaded.node_pos(*u)).is_some_and(|cp| wts_world::visibility::inside(n, a.half_size, cp));
+                            let within = i
+                                .data
+                                .node_uids()
+                                .first()
+                                .and_then(|u| loaded.node_pos(*u))
+                                .is_some_and(|cp| {
+                                    wts_world::visibility::inside(n, a.half_size, cp)
+                                });
                             *kinds.entry((i.data.name(), within)).or_default() += 1;
                         }
                         None => missing += 1,
                     }
                 }
-                println!("area at {:.1} {:.1} {:.1} half size {:.1} x {:.1} rotation {:?} flags {:#x} view {:?} | {} children {kinds:?}, {missing} not loaded", p[0], p[1], p[2], a.half_size[0], a.half_size[1], n.rotation, item.header.flags, item.header.view_distance, a.child_uids.len());
+                println!(
+                    "area at {:.1} {:.1} {:.1} half size {:.1} x {:.1} rotation {:?} flags {:#x} view {:?} | {} children {kinds:?}, {missing} not loaded",
+                    p[0],
+                    p[1],
+                    p[2],
+                    a.half_size[0],
+                    a.half_size[1],
+                    n.rotation,
+                    item.header.flags,
+                    item.header.view_distance,
+                    a.child_uids.len()
+                );
                 if !args.iter().any(|a| a == "children") {
                     continue;
                 }
                 for u in &a.child_uids {
                     let Some(i) = by_uid.get(u) else { continue };
-                    let Some(cp) = i.data.node_uids().first().and_then(|u| loaded.node_pos(*u)) else { continue };
+                    let Some(cp) = i.data.node_uids().first().and_then(|u| loaded.node_pos(*u))
+                    else {
+                        continue;
+                    };
                     let what = match &i.data {
                         ItemData::Curve(c) => match &**c {
-                            wts_formats::map::items::Curve::Multi(m) => m.subcurves.iter().map(|s| s.model.to_string()).collect::<Vec<_>>().join(","),
+                            wts_formats::map::items::Curve::Multi(m) => m
+                                .subcurves
+                                .iter()
+                                .map(|s| s.model.to_string())
+                                .collect::<Vec<_>>()
+                                .join(","),
                             wts_formats::map::items::Curve::Single(s) => s.model.to_string(),
                         },
                         ItemData::Model(m) => m.model.to_string(),
                         _ => String::new(),
                     };
-                    println!("  {} {what} at {:.1} {:.1} {:.1} flags {:#x}", i.data.name(), cp[0], cp[1], cp[2], i.header.flags);
+                    println!(
+                        "  {} {what} at {:.1} {:.1} {:.1} flags {:#x}",
+                        i.data.name(),
+                        cp[0],
+                        cp[1],
+                        cp[2],
+                        i.header.flags
+                    );
                 }
             }
         }
         "crossings" => {
             // Prefabs whose descriptor carries a crossing signal (or a rail curve) near a spot: where the gates and the rails are.
-            let v: Vec<f64> = args.iter().take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("crossings X Z R")?;
-            let [x, z, r] = v[..] else { bail!("crossings X Z R") };
+            let v: Vec<f64> = args
+                .iter()
+                .take(3)
+                .map(|a| a.parse::<f64>())
+                .collect::<Result<_, _>>()
+                .context("crossings X Z R")?;
+            let [x, z, r] = v[..] else {
+                bail!("crossings X Z R")
+            };
             let vfs = Vfs::open(&c.game)?;
             let jobs = Jobs::new(c.jobs);
             let index = MapIndex::open(&vfs, &c.map);
@@ -823,40 +1343,94 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             let loaded = map::load(&vfs, &jobs, &c.map, &sectors)?;
             let mut n = 0;
             for item in &loaded.items {
-                let ItemData::Prefab(p) = &item.data else { continue };
-                let Some(node) = p.head.node_uids.first().and_then(|u| loaded.node(*u)) else { continue };
+                let ItemData::Prefab(p) = &item.data else {
+                    continue;
+                };
+                let Some(node) = p.head.node_uids.first().and_then(|u| loaded.node(*u)) else {
+                    continue;
+                };
                 let at = node_position(node);
                 if (at[0] - x).hypot(at[2] - z) > r {
                     continue;
                 }
                 let token = p.head.model.to_string();
-                let Some(ppd) = defs.prefabs.get(&token).and_then(|u| u.get("prefab_desc")) else { continue };
+                let Some(ppd) = defs.prefabs.get(&token).and_then(|u| u.get("prefab_desc")) else {
+                    continue;
+                };
                 let Ok(bytes) = vfs.read(ppd) else { continue };
-                let Ok(desc) = wts_formats::ppd::parse(&bytes) else { continue };
+                let Ok(desc) = wts_formats::ppd::parse(&bytes) else {
+                    continue;
+                };
                 let extras = wts_formats::ppd::curve_extras(&bytes).unwrap_or_default();
-                let crossing = desc.semaphores.iter().any(|s| s.profile.contains("crossing")) || p.semaphore_profile.to_string().contains("crossing") || extras.iter().any(|e| e.traffic_rule.contains("rail"));
+                let crossing = desc
+                    .semaphores
+                    .iter()
+                    .any(|s| s.profile.contains("crossing"))
+                    || p.semaphore_profile.to_string().contains("crossing")
+                    || extras.iter().any(|e| e.traffic_rule.contains("rail"));
                 if !crossing && std::env::var_os("WTS_ALL_PREFABS").is_none() {
                     continue;
                 }
                 n += 1;
-                println!("prefab {:016x} {token} at {:.1},{:.1},{:.1} flags {:#x} own profile '{}' ppd {ppd} exits {:?}", item.header.uid, at[0], at[1], at[2], item.header.flags, p.semaphore_profile, desc.exits);
+                println!(
+                    "prefab {:016x} {token} at {:.1},{:.1},{:.1} flags {:#x} own profile '{}' ppd {ppd} exits {:?}",
+                    item.header.uid,
+                    at[0],
+                    at[1],
+                    at[2],
+                    item.header.flags,
+                    p.semaphore_profile,
+                    desc.exits
+                );
                 for s in &desc.semaphores {
-                    let prof = if p.semaphore_profile.to_string().is_empty() { s.profile.clone() } else { p.semaphore_profile.to_string() };
-                    let models: Vec<String> = defs.semaphore_profiles.get(&prof).map(|u| u.all("model").take(6).map(|m| m.to_string()).collect()).unwrap_or_default();
-                    println!("  signal id {} profile '{}' local {:?} -> model {:?} (profile '{prof}' first model lines {models:?})", s.id, s.profile, s.position, defs.semaphore_pmd(&prof, s.id, ""));
+                    let prof = if p.semaphore_profile.to_string().is_empty() {
+                        s.profile.clone()
+                    } else {
+                        p.semaphore_profile.to_string()
+                    };
+                    let models: Vec<String> = defs
+                        .semaphore_profiles
+                        .get(&prof)
+                        .map(|u| u.all("model").take(6).map(|m| m.to_string()).collect())
+                        .unwrap_or_default();
+                    println!(
+                        "  signal id {} profile '{}' local {:?} -> model {:?} (profile '{prof}' first model lines {models:?})",
+                        s.id,
+                        s.profile,
+                        s.position,
+                        defs.semaphore_pmd(&prof, s.id, "")
+                    );
                 }
                 let mut rules: std::collections::BTreeMap<String, usize> = Default::default();
                 for e in &extras {
                     *rules.entry(e.traffic_rule.clone()).or_default() += 1;
                 }
-                println!("  {} curves, rules {rules:?}, nodes {}", desc.curves.len(), desc.nodes.len());
+                println!(
+                    "  {} curves, rules {rules:?}, nodes {}",
+                    desc.curves.len(),
+                    desc.nodes.len()
+                );
                 if std::env::var_os("WTS_CROSS_DETAIL").is_some() {
                     for (i, nd) in desc.nodes.iter().enumerate() {
-                        println!("   node {i} at {:?} dir {:?} in {:?} out {:?}", nd.position, nd.direction, nd.input_lanes, nd.output_lanes);
+                        println!(
+                            "   node {i} at {:?} dir {:?} in {:?} out {:?}",
+                            nd.position, nd.direction, nd.input_lanes, nd.output_lanes
+                        );
                     }
                     for (i, cv) in desc.curves.iter().enumerate() {
                         let e = extras.get(i);
-                        println!("   curve {i} flags {:#x} {:?} -> {:?} len {:.1} next {:?} prev {:?} name '{}' sem {} rule '{}'", cv.flags, cv.start, cv.end, cv.length, cv.next, cv.previous, e.map_or("", |e| e.name.as_str()), e.map_or(-9, |e| e.semaphore_id), e.map_or("", |e| e.traffic_rule.as_str()));
+                        println!(
+                            "   curve {i} flags {:#x} {:?} -> {:?} len {:.1} next {:?} prev {:?} name '{}' sem {} rule '{}'",
+                            cv.flags,
+                            cv.start,
+                            cv.end,
+                            cv.length,
+                            cv.next,
+                            cv.previous,
+                            e.map_or("", |e| e.name.as_str()),
+                            e.map_or(-9, |e| e.semaphore_id),
+                            e.map_or("", |e| e.traffic_rule.as_str())
+                        );
                     }
                 }
             }
@@ -865,26 +1439,54 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
         "gate" => {
             // A crossing gate model posed at frames of its clips: the box of each piece, to see which piece moves.
             let vfs = Vfs::open(&c.game)?;
-            let pmd = args.first().context("gate MODEL.pmd CLIP.pma ...")?.trim_start_matches('/').to_string();
+            let pmd = args
+                .first()
+                .context("gate MODEL.pmd CLIP.pma ...")?
+                .trim_start_matches('/')
+                .to_string();
             let rest = wts_formats::model::Model::load(&vfs, &pmd)?;
             let boxes = |m: &wts_formats::model::Model| {
-                m.pieces.iter().map(|p| {
-                    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-                    for q in &p.positions {
-                        for k in 0..3 {
-                            lo[k] = lo[k].min(q[k]);
-                            hi[k] = hi[k].max(q[k]);
+                m.pieces
+                    .iter()
+                    .map(|p| {
+                        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+                        for q in &p.positions {
+                            for k in 0..3 {
+                                lo[k] = lo[k].min(q[k]);
+                                hi[k] = hi[k].max(q[k]);
+                            }
                         }
-                    }
-                    format!("[{:.2},{:.2},{:.2}..{:.2},{:.2},{:.2}]", lo[0], lo[1], lo[2], hi[0], hi[1], hi[2])
-                }).collect::<Vec<_>>().join(" ")
+                        format!(
+                            "[{:.2},{:.2},{:.2}..{:.2},{:.2},{:.2}]",
+                            lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
             };
-            println!("bones {:?}", rest.bones.iter().map(|b| (b.name.clone(), b.parent)).collect::<Vec<_>>());
+            println!(
+                "bones {:?}",
+                rest.bones
+                    .iter()
+                    .map(|b| (b.name.clone(), b.parent))
+                    .collect::<Vec<_>>()
+            );
             println!("rest      {}", boxes(&rest));
             for clip_path in &args[1..] {
                 let clip = wts_formats::anim::Clip::load(&vfs, clip_path.trim_start_matches('/'))?;
-                println!("clip {clip_path}: {} frames, length {:.2} s, bones {:?}", clip.frames(), clip.length, clip.bones);
-                for f in [0, clip.frames() / 4, clip.frames() / 2, clip.frames() * 3 / 4, clip.frames() - 1] {
+                println!(
+                    "clip {clip_path}: {} frames, length {:.2} s, bones {:?}",
+                    clip.frames(),
+                    clip.length,
+                    clip.bones
+                );
+                for f in [
+                    0,
+                    clip.frames() / 4,
+                    clip.frames() / 2,
+                    clip.frames() * 3 / 4,
+                    clip.frames() - 1,
+                ] {
                     let mut m = rest.clone();
                     wts_cook::posed::pose(&mut m, &clip, f);
                     println!("frame {f:3}  {}", boxes(&m));
@@ -893,8 +1495,15 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
         }
         "rails" => {
             // Train lanes of the roads near a spot: type, length, first and last point.
-            let v: Vec<f64> = args.iter().take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("rails X Z R")?;
-            let [x, z, r] = v[..] else { bail!("rails X Z R") };
+            let v: Vec<f64> = args
+                .iter()
+                .take(3)
+                .map(|a| a.parse::<f64>())
+                .collect::<Result<_, _>>()
+                .context("rails X Z R")?;
+            let [x, z, r] = v[..] else {
+                bail!("rails X Z R")
+            };
             let vfs = Vfs::open(&c.game)?;
             let jobs = Jobs::new(c.jobs);
             let index = MapIndex::open(&vfs, &c.map);
@@ -909,15 +1518,25 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                     continue;
                 }
                 n += 1;
-                println!("rail road {:016x} {} {:?} len {:.1} | {:.1},{:.1},{:.1} -> {:.1},{:.1},{:.1}", l.item, l.lane_type, l.kind, l.length, a.x, a.y, a.z, b.x, b.y, b.z);
+                println!(
+                    "rail road {:016x} {} {:?} len {:.1} | {:.1},{:.1},{:.1} -> {:.1},{:.1},{:.1}",
+                    l.item, l.lane_type, l.kind, l.length, a.x, a.y, a.z, b.x, b.y, b.z
+                );
             }
             println!("{n} rail lanes of {} in the loaded sectors", lanes.len());
         }
         "roads" => {
             // Road items near a spot: both nodes, each node's forward (x, z) and the look,
             // so a start pose can sit on a road facing along it.
-            let v: Vec<f64> = args.iter().take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("roads X Z R")?;
-            let [x, z, r] = v[..] else { bail!("roads X Z R") };
+            let v: Vec<f64> = args
+                .iter()
+                .take(3)
+                .map(|a| a.parse::<f64>())
+                .collect::<Result<_, _>>()
+                .context("roads X Z R")?;
+            let [x, z, r] = v[..] else {
+                bail!("roads X Z R")
+            };
             let vfs = Vfs::open(&c.game)?;
             let jobs = Jobs::new(c.jobs);
             let index = MapIndex::open(&vfs, &c.map);
@@ -925,12 +1544,19 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             let loaded = map::load(&vfs, &jobs, &c.map, &sectors)?;
             let fwd = |n: &wts_formats::map::Node| {
                 let q = n.rotation; // scalar first
-                let rot = glam::DQuat::from_xyzw(q[1].into(), q[2].into(), q[3].into(), q[0].into()).normalize();
+                let rot =
+                    glam::DQuat::from_xyzw(q[1].into(), q[2].into(), q[3].into(), q[0].into())
+                        .normalize();
                 rot * glam::DVec3::NEG_Z
             };
             for item in &loaded.items {
-                let ItemData::Road(road) = &item.data else { continue };
-                let (Some(a), Some(b)) = (loaded.node(road.node0_uid), loaded.node(road.node1_uid)) else { continue };
+                let ItemData::Road(road) = &item.data else {
+                    continue;
+                };
+                let (Some(a), Some(b)) = (loaded.node(road.node0_uid), loaded.node(road.node1_uid))
+                else {
+                    continue;
+                };
                 let (pa, pb) = (node_position(a), node_position(b));
                 if (pa[0] - x).hypot(pa[2] - z) > r && (pb[0] - x).hypot(pb[2] - z) > r {
                     continue;
@@ -938,7 +1564,9 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 let (fa, fb) = (fwd(a), fwd(b));
                 println!(
                     "nf {:08x}/{:08x} hf {:08x} road {:016x} look {:10} template look {} variant {} / {} {} len {:6.1} | a {:.1},{:.1},{:.1} f {:.3},{:.3} | b {:.1},{:.1},{:.1} f {:.3},{:.3}",
-                    a.flags, b.flags, item.header.flags,
+                    a.flags,
+                    b.flags,
+                    item.header.flags,
                     item.header.uid,
                     road.road_look.to_string(),
                     road.right_template_look,
@@ -957,9 +1585,29 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                     fb.x,
                     fb.z
                 );
-                println!("  edges rr {} rl {} lr {} ll {} flags {:08x}", road.right_edge_right, road.right_edge_left, road.left_edge_right, road.left_edge_left, item.header.flags);
-                if let Some(wts_formats::map::files::DataPayload::Road(d)) = loaded.data.get(&item.header.uid) {
-                    println!("  seed {} profiles {} x{} / {} x{} spheres {:?}", d.random_seed, road.right_profile, road.right_profile_coef, road.left_profile, road.left_profile_coef, d.vegetation_spheres.iter().map(|s| (s.center.x, s.center.z, s.radius, s.kind)).collect::<Vec<_>>());
+                println!(
+                    "  edges rr {} rl {} lr {} ll {} flags {:08x}",
+                    road.right_edge_right,
+                    road.right_edge_left,
+                    road.left_edge_right,
+                    road.left_edge_left,
+                    item.header.flags
+                );
+                if let Some(wts_formats::map::files::DataPayload::Road(d)) =
+                    loaded.data.get(&item.header.uid)
+                {
+                    println!(
+                        "  seed {} profiles {} x{} / {} x{} spheres {:?}",
+                        d.random_seed,
+                        road.right_profile,
+                        road.right_profile_coef,
+                        road.left_profile,
+                        road.left_profile_coef,
+                        d.vegetation_spheres
+                            .iter()
+                            .map(|s| (s.center.x, s.center.z, s.radius, s.kind))
+                            .collect::<Vec<_>>()
+                    );
                     fn names<T: ToString>(v: &[T]) -> Vec<String> {
                         v.iter().map(ToString::to_string).collect()
                     }
@@ -968,18 +1616,53 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                         d.overlay_scheme,
                         names(&d.right_additional_parts),
                         names(&d.left_additional_parts),
-                        d.right_variant_overrides.iter().map(|o| (o.position, o.count, o.variant.to_string())).collect::<Vec<_>>(),
-                        d.left_variant_overrides.iter().map(|o| (o.position, o.count, o.variant.to_string())).collect::<Vec<_>>(),
-                        d.right_edge_overrides.iter().map(|o| (o.position, o.count, o.edge.to_string())).collect::<Vec<_>>(),
-                        d.left_edge_overrides.iter().map(|o| (o.position, o.count, o.edge.to_string())).collect::<Vec<_>>()
+                        d.right_variant_overrides
+                            .iter()
+                            .map(|o| (o.position, o.count, o.variant.to_string()))
+                            .collect::<Vec<_>>(),
+                        d.left_variant_overrides
+                            .iter()
+                            .map(|o| (o.position, o.count, o.variant.to_string()))
+                            .collect::<Vec<_>>(),
+                        d.right_edge_overrides
+                            .iter()
+                            .map(|o| (o.position, o.count, o.edge.to_string()))
+                            .collect::<Vec<_>>(),
+                        d.left_edge_overrides
+                            .iter()
+                            .map(|o| (o.position, o.count, o.edge.to_string()))
+                            .collect::<Vec<_>>()
                     );
                     for (name, s) in [("right", &d.right), ("left", &d.left)] {
                         let mut vals: Vec<u32> = s.terrain.quads.clone();
                         vals.sort_unstable();
                         vals.dedup();
-                        println!("  {name}: terrain {:.1} m, sidewalk {}, mats {:?}, colors {:08x?}, grid {}x{} ({} values, distinct {:x?}), moved {}", s.terrain_size.to_f64(), s.sidewalk, s.terrain.materials.iter().map(|m| (m.material.to_string(), m.rotation)).collect::<Vec<_>>(), s.terrain.colors, s.terrain.size_x, s.terrain.size_y, s.terrain.quads.len(), vals, s.terrain.offsets.len());
+                        println!(
+                            "  {name}: terrain {:.1} m, sidewalk {}, mats {:?}, colors {:08x?}, grid {}x{} ({} values, distinct {:x?}), moved {}",
+                            s.terrain_size.to_f64(),
+                            s.sidewalk,
+                            s.terrain
+                                .materials
+                                .iter()
+                                .map(|m| (m.material.to_string(), m.rotation))
+                                .collect::<Vec<_>>(),
+                            s.terrain.colors,
+                            s.terrain.size_x,
+                            s.terrain.size_y,
+                            s.terrain.quads.len(),
+                            vals,
+                            s.terrain.offsets.len()
+                        );
                         for v in &s.vegetation {
-                            println!("    veg {} density {} hi {} scale {} from {} to {}", v.name, v.density.to_f64(), v.high_poly_distance.to_f64(), v.scale_type, v.start.to_f64(), v.end.to_f64());
+                            println!(
+                                "    veg {} density {} hi {} scale {} from {} to {}",
+                                v.name,
+                                v.density.to_f64(),
+                                v.high_poly_distance.to_f64(),
+                                v.scale_type,
+                                v.start.to_f64(),
+                                v.end.to_f64()
+                            );
                         }
                     }
                 }
@@ -990,9 +1673,16 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             let vfs = Vfs::open(&c.game)?;
             // PATH may also be a prefab token (`dlc_it_148`), looked up in the definitions.
             let arg = args.first().context("ppd PATH|TOKEN")?;
-            let path = if arg.contains('/') { arg.clone() } else {
+            let path = if arg.contains('/') {
+                arg.clone()
+            } else {
                 let defs = wts_formats::defs::WorldDefs::load(&vfs);
-                let p = defs.prefabs.get(arg).and_then(|u| u.get("prefab_desc")).with_context(|| format!("no prefab {arg}"))?.to_string();
+                let p = defs
+                    .prefabs
+                    .get(arg)
+                    .and_then(|u| u.get("prefab_desc"))
+                    .with_context(|| format!("no prefab {arg}"))?
+                    .to_string();
                 println!("{p}");
                 p
             };
@@ -1001,36 +1691,99 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
             let (count, at) = (u(0x10) as usize, u(0x3c) as usize);
             // Ground outlines: every node's points (position, normal) per variant.
             if let Ok(desc) = wts_formats::ppd::parse(&b) {
-                println!("map points {}, exits {:?}", desc.map_point_count, desc.exits);
+                println!(
+                    "map points {}, exits {:?}",
+                    desc.map_point_count, desc.exits
+                );
                 for (k, n) in desc.nodes.iter().enumerate() {
-                    println!("node {k} at {:.2} {:.2} {:.2} dir {:.2} {:.2} {:.2}", n.position[0], n.position[1], n.position[2], n.direction[0], n.direction[1], n.direction[2]);
+                    println!(
+                        "node {k} at {:.2} {:.2} {:.2} dir {:.2} {:.2} {:.2}",
+                        n.position[0],
+                        n.position[1],
+                        n.position[2],
+                        n.direction[0],
+                        n.direction[1],
+                        n.direction[2]
+                    );
                     for (v, list) in n.terrain_points.iter().enumerate() {
-                        println!("  variant {v}: {}", list.iter().map(|p| format!("({:.1} {:.1} {:.1} n {:.2} {:.2} {:.2})", p.position[0], p.position[1], p.position[2], p.normal[0], p.normal[1], p.normal[2])).collect::<Vec<_>>().join(" "));
+                        println!(
+                            "  variant {v}: {}",
+                            list.iter()
+                                .map(|p| format!(
+                                    "({:.1} {:.1} {:.1} n {:.2} {:.2} {:.2})",
+                                    p.position[0],
+                                    p.position[1],
+                                    p.position[2],
+                                    p.normal[0],
+                                    p.normal[1],
+                                    p.normal[2]
+                                ))
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        );
                     }
                 }
             }
             println!("{count} semaphores at {at:#x}");
             for i in 0..count {
                 let o = at + i * 84;
-                let words: Vec<String> = (0..21).map(|k| { let w = u(o + k * 4); let f = f32::from_bits(w); if f.abs() > 1e-4 && f.abs() < 1e5 { format!("{f:.3}") } else { format!("{w:#x}") } }).collect();
-                println!("{i}: {} | profile token {:?}", words.join(" "), wts_formats::token_text(u64::from(u(o + 56)) | u64::from(u(o + 60)) << 32));
+                let words: Vec<String> = (0..21)
+                    .map(|k| {
+                        let w = u(o + k * 4);
+                        let f = f32::from_bits(w);
+                        if f.abs() > 1e-4 && f.abs() < 1e5 {
+                            format!("{f:.3}")
+                        } else {
+                            format!("{w:#x}")
+                        }
+                    })
+                    .collect();
+                println!(
+                    "{i}: {} | profile token {:?}",
+                    words.join(" "),
+                    wts_formats::token_text(u64::from(u(o + 56)) | u64::from(u(o + 60)) << 32)
+                );
             }
         }
-        _ => bail!("probe cities | near X Z R | roads X Z R | ls DIR | cat PATH | extract PATH OUT"),
+        _ => {
+            bail!("probe cities | near X Z R | roads X Z R | ls DIR | cat PATH | extract PATH OUT")
+        }
     }
     Ok(())
 }
 
 fn build(c: &Common, args: Vec<String>) -> Result<()> {
-    let v: Vec<f64> = args.iter().take(3).map(|a| a.parse::<f64>()).collect::<Result<_, _>>().context("build X Z R")?;
-    let [x, z, r] = v[..] else { bail!("build X Z R") };
+    let v: Vec<f64> = args
+        .iter()
+        .take(3)
+        .map(|a| a.parse::<f64>())
+        .collect::<Result<_, _>>()
+        .context("build X Z R")?;
+    let [x, z, r] = v[..] else {
+        bail!("build X Z R")
+    };
     let t = Instant::now();
     let world = World::open(c)?;
     let t_open = t.elapsed();
-    let (scene, loaded) = world.scene(&c.map, Area { center: [x, 0.0, z], radius: r })?;
+    let (scene, loaded) = world.scene(
+        &c.map,
+        Area {
+            center: [x, 0.0, z],
+            radius: r,
+        },
+    )?;
     let t_build = t.elapsed() - t_open;
-    println!("open {:.2} s, load+build {:.2} s", t_open.as_secs_f64(), t_build.as_secs_f64());
-    println!("{} sectors, {} items, {} nodes", loaded.sectors, loaded.items.len(), loaded.nodes.len());
+    println!(
+        "open {:.2} s, load+build {:.2} s",
+        t_open.as_secs_f64(),
+        t_build.as_secs_f64()
+    );
+    println!(
+        "{} sectors, {} items, {} nodes",
+        loaded.sectors,
+        loaded.items.len(),
+        loaded.nodes.len()
+    );
     let s = &scene.stats;
     println!("items in area: {:?}", s.items);
     println!("drawn items (buildings, curves, signs, far): {:?}", s.drawn);
@@ -1058,8 +1811,16 @@ fn build(c: &Common, args: Vec<String>) -> Result<()> {
         }
         for (m, (n, generated)) in scene.materials.iter().zip(uses) {
             let i = wts_render::scene::material_info(&world.vfs, m);
-            let effect = wts_formats::material::Material::load(&world.vfs, m.split('#').next().unwrap_or(m)).map_or_else(|e| format!("does not load: {e:#}"), |x| x.effect);
-            println!("material\t{n} draws\t{}\t{m}\t{effect}\ttexture {:?}\ttint {:?}\thidden {}", if generated { "generated" } else { "model" }, i.texture, i.tint, i.hidden);
+            let effect =
+                wts_formats::material::Material::load(&world.vfs, m.split('#').next().unwrap_or(m))
+                    .map_or_else(|e| format!("does not load: {e:#}"), |x| x.effect);
+            println!(
+                "material\t{n} draws\t{}\t{m}\t{effect}\ttexture {:?}\ttint {:?}\thidden {}",
+                if generated { "generated" } else { "model" },
+                i.texture,
+                i.tint,
+                i.hidden
+            );
         }
     }
     for m in s.missing.iter().take(40) {
@@ -1086,14 +1847,22 @@ fn main() -> Result<()> {
         && let Some(v) = args.get(i + 1).cloned()
         && matches!(v.as_str(), "ats" | "ets2")
     {
-        let (dir, map) = if v == "ats" { (DEFAULT_GAME, "usa") } else { ("F:/Steam/steamapps/common/Euro Truck Simulator 2", "europe") };
+        let (dir, map) = if v == "ats" {
+            (DEFAULT_GAME, "usa")
+        } else {
+            ("F:/Steam/steamapps/common/Euro Truck Simulator 2", "europe")
+        };
         args[i + 1] = dir.to_string();
         if !args.iter().any(|a| a == "--map") {
             args.extend(["--map".to_string(), map.to_string()]);
         }
     }
     let c = Common::parse(&mut args);
-    let cmd = if args.is_empty() { String::new() } else { args.remove(0) };
+    let cmd = if args.is_empty() {
+        String::new()
+    } else {
+        args.remove(0)
+    };
     let result = match cmd.as_str() {
         "probe" => probe(&c, args),
         "build" => build(&c, args),
@@ -1128,7 +1897,16 @@ fn main() -> Result<()> {
                 if std::mem::take(&mut skip) {
                     continue;
                 }
-                if matches!(a.as_str(), "--shot" | "--profiles" | "--settings" | "--do" | "--pause" | "--size" | "--view") {
+                if matches!(
+                    a.as_str(),
+                    "--shot"
+                        | "--profiles"
+                        | "--settings"
+                        | "--do"
+                        | "--pause"
+                        | "--size"
+                        | "--view"
+                ) {
                     skip = true;
                 } else {
                     rest.push(a.clone());
@@ -1143,7 +1921,12 @@ fn main() -> Result<()> {
                 ui::front_end::Outcome::Drive(from, extra) => {
                     let mut rest = ui::settings_store::Settings::merge_args(rest, extra);
                     if let Some((dir, slot)) = from {
-                        rest.extend(["--profile".to_string(), dir.display().to_string(), "--save-slot".to_string(), slot]);
+                        rest.extend([
+                            "--profile".to_string(),
+                            dir.display().to_string(),
+                            "--save-slot".to_string(),
+                            slot,
+                        ]);
                     }
                     start_drive(&c, rest)
                 }
@@ -1151,7 +1934,9 @@ fn main() -> Result<()> {
             }
         }
         _ => {
-            eprintln!("usage: ots probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)");
+            eprintln!(
+                "usage: ots probe|build|shot|bench ... (see the doc comment in crates/wts-app/src/main.rs)"
+            );
             std::process::exit(2);
         }
     };

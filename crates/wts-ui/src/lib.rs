@@ -105,11 +105,30 @@ impl Settings {
         let keys = REBINDABLE
             .iter()
             .map(|&(label, action)| {
-                let key = bindings.bindings.iter().find(|b| b.action == action && b.kind == wts_input::SourceKind::Key).map_or_else(|| "(none)".to_string(), |b| b.source.clone());
+                let key = bindings
+                    .bindings
+                    .iter()
+                    .find(|b| b.action == action && b.kind == wts_input::SourceKind::Key)
+                    .map_or_else(|| "(none)".to_string(), |b| b.source.clone());
                 KeyRow { label, action, key }
             })
             .collect();
-        Settings { graphics: Graphics { vsync: false, view_distance: 1.0, ssao: true, shadows: 2 }, sound: Sound { master: 0.8, engine: 0.8, world: 0.8, muted: false }, units: Units::Imperial, keys }
+        Settings {
+            graphics: Graphics {
+                vsync: false,
+                view_distance: 1.0,
+                ssao: true,
+                shadows: 2,
+            },
+            sound: Sound {
+                master: 0.8,
+                engine: 0.8,
+                world: 0.8,
+                muted: false,
+            },
+            units: Units::Imperial,
+            keys,
+        }
     }
 }
 
@@ -149,7 +168,17 @@ impl Ui {
     pub fn new(settings: Settings) -> Ui {
         let ctx = egui::Context::default();
         ctx.set_visuals(screens::visuals());
-        Ui { ctx, input: input::InputState::default(), painter: paint::Painter::default(), screens: screens::State::default(), settings, profiles: Profiles::default(), economy: Economy::default(), market: Vec::new(), requests: Vec::new() }
+        Ui {
+            ctx,
+            input: input::InputState::default(),
+            painter: paint::Painter::default(),
+            screens: screens::State::default(),
+            settings,
+            profiles: Profiles::default(),
+            economy: Economy::default(),
+            market: Vec::new(),
+            requests: Vec::new(),
+        }
     }
 
     /// The screen on top (none: nothing is drawn and [`Ui::frame`] costs nothing).
@@ -174,7 +203,11 @@ impl Ui {
 
     /// The main menu on or off (Escape inside it goes back one screen).
     pub fn toggle_menu(&mut self) {
-        let s = if self.screens.top() == Screen::None { Screen::Main } else { Screen::None };
+        let s = if self.screens.top() == Screen::None {
+            Screen::Main
+        } else {
+            Screen::None
+        };
         self.screens.show(s);
     }
 
@@ -191,7 +224,9 @@ impl Ui {
     /// The menus want the keyboard: a full screen is open, a text field is focused or a key is being captured.
     /// The game's own key handling stands back while this is true.
     pub fn wants_keyboard(&self) -> bool {
-        self.screens.top() != Screen::None || self.screens.capture.is_some() || (self.screens.debug && self.ctx.egui_wants_keyboard_input())
+        self.screens.top() != Screen::None
+            || self.screens.capture.is_some()
+            || (self.screens.debug && self.ctx.egui_wants_keyboard_input())
     }
 
     /// A text field has the focus or a key is being captured: the menu's own shortcuts stand back.
@@ -201,7 +236,10 @@ impl Ui {
 
     /// The pointer is over a window of ours (the game ignores the mouse then).
     pub fn wants_pointer(&self) -> bool {
-        self.visible() && (self.screens.top() != Screen::None || self.ctx.egui_wants_pointer_input() || self.ctx.is_pointer_over_egui())
+        self.visible()
+            && (self.screens.top() != Screen::None
+                || self.ctx.egui_wants_pointer_input()
+                || self.ctx.is_pointer_over_egui())
     }
 
     /// Requests made since the last call.
@@ -234,8 +272,11 @@ impl Ui {
         }
         self.input.feed(event);
         match event {
-            winit::event::WindowEvent::KeyboardInput { event: k, .. } if k.state == winit::event::ElementState::Pressed && !k.repeat => {
-                if let winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::Escape) = k.physical_key
+            winit::event::WindowEvent::KeyboardInput { event: k, .. }
+                if k.state == winit::event::ElementState::Pressed && !k.repeat =>
+            {
+                if let winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::Escape) =
+                    k.physical_key
                     && self.screens.top() != Screen::None
                 {
                     self.screens.back();
@@ -245,14 +286,23 @@ impl Ui {
             }
             // A release always reaches the game, or a key held while the menu opened would stay down.
             winit::event::WindowEvent::KeyboardInput { .. } => false,
-            winit::event::WindowEvent::CursorMoved { .. } | winit::event::WindowEvent::MouseInput { .. } | winit::event::WindowEvent::MouseWheel { .. } => self.wants_pointer(),
+            winit::event::WindowEvent::CursorMoved { .. }
+            | winit::event::WindowEvent::MouseInput { .. }
+            | winit::event::WindowEvent::MouseWheel { .. } => self.wants_pointer(),
             _ => false,
         }
     }
 
     /// Builds the frame's screens and adds them to the overlay (after the dashboard, before `present_with`).
     /// `window` is the window size in pixels, `dt` the frame time in seconds.
-    pub fn frame(&mut self, overlay: &mut Overlay, r: &mut Renderer, window: (u32, u32), dt: f32, info: &DebugInfo) -> anyhow::Result<()> {
+    pub fn frame(
+        &mut self,
+        overlay: &mut Overlay,
+        r: &mut Renderer,
+        window: (u32, u32),
+        dt: f32,
+        info: &DebugInfo,
+    ) -> anyhow::Result<()> {
         if !self.visible() || window.0 == 0 || window.1 == 0 {
             return Ok(());
         }
@@ -262,8 +312,19 @@ impl Ui {
         let raw = self.input.raw(window, ppp, dt);
         let out = {
             wts_trace::zone!("ui egui pass");
-            let Ui { ctx, screens, settings, profiles, economy, market, requests, .. } = self;
-            ctx.run_pass(raw, |ctx| screens.draw(ctx, info, settings, profiles, economy, market, requests))
+            let Ui {
+                ctx,
+                screens,
+                settings,
+                profiles,
+                economy,
+                market,
+                requests,
+                ..
+            } = self;
+            ctx.run_pass(raw, |ctx| {
+                screens.draw(ctx, info, settings, profiles, economy, market, requests)
+            })
         };
         self.painter.paint(&self.ctx, overlay, r, window, ppp, out)
     }
@@ -279,8 +340,27 @@ mod tests {
         ui.show(screen);
         let raw = ui.input.raw((1280, 720), 1.0, 0.016);
         let out = {
-            let Ui { ctx, screens, settings, profiles, economy, market, requests, .. } = &mut ui;
-            ctx.run_pass(raw, |ctx| screens.draw(ctx, &DebugInfo::default(), settings, profiles, economy, market, requests))
+            let Ui {
+                ctx,
+                screens,
+                settings,
+                profiles,
+                economy,
+                market,
+                requests,
+                ..
+            } = &mut ui;
+            ctx.run_pass(raw, |ctx| {
+                screens.draw(
+                    ctx,
+                    &DebugInfo::default(),
+                    settings,
+                    profiles,
+                    economy,
+                    market,
+                    requests,
+                )
+            })
         };
         let mut out = out;
         let shapes = std::mem::take(&mut out.shapes);
@@ -292,7 +372,11 @@ mod tests {
     fn a_full_screen_dims_the_whole_window() {
         let prims = primitives(Screen::Main);
         let dim = prims.iter().any(|p| matches!(&p.primitive, egui::epaint::Primitive::Mesh(m) if m.vertices.iter().any(|v| v.color.a() == 150) && m.vertices.iter().any(|v| v.pos.x >= 1279.0 && v.pos.y >= 719.0)));
-        assert!(dim, "no mesh with the dim colour over the window; {} primitives", prims.len());
+        assert!(
+            dim,
+            "no mesh with the dim colour over the window; {} primitives",
+            prims.len()
+        );
     }
 
     #[test]

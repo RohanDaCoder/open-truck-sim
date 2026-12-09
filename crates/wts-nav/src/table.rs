@@ -17,7 +17,11 @@ pub struct Table<T> {
 enum Data<T> {
     Owned(Vec<T>),
     /// `len` elements at byte `at` of the map; `at` is a multiple of `T`'s alignment.
-    Mapped { map: Arc<Mmap>, at: usize, len: usize },
+    Mapped {
+        map: Arc<Mmap>,
+        at: usize,
+        len: usize,
+    },
 }
 
 impl<T: Pod> Table<T> {
@@ -26,7 +30,13 @@ impl<T: Pod> Table<T> {
         let bytes = len.checked_mul(std::mem::size_of::<T>())?;
         let slice = map.get(at..at.checked_add(bytes)?)?;
         bytemuck::try_cast_slice::<u8, T>(slice).ok()?;
-        Some(Table { data: Data::Mapped { map: map.clone(), at, len } })
+        Some(Table {
+            data: Data::Mapped {
+                map: map.clone(),
+                at,
+                len,
+            },
+        })
     }
 
     /// The array as a `Vec`, copied out of the map the first time.
@@ -52,7 +62,9 @@ impl<T: Pod> Deref for Table<T> {
     fn deref(&self) -> &[T] {
         match &self.data {
             Data::Owned(v) => v,
-            Data::Mapped { map, at, len } => bytemuck::cast_slice(&map[*at..*at + *len * std::mem::size_of::<T>()]),
+            Data::Mapped { map, at, len } => {
+                bytemuck::cast_slice(&map[*at..*at + *len * std::mem::size_of::<T>()])
+            }
         }
     }
 }
@@ -65,21 +77,33 @@ impl<T: Pod> DerefMut for Table<T> {
 
 impl<T> Default for Table<T> {
     fn default() -> Self {
-        Table { data: Data::Owned(Vec::new()) }
+        Table {
+            data: Data::Owned(Vec::new()),
+        }
     }
 }
 
 impl<T> From<Vec<T>> for Table<T> {
     fn from(v: Vec<T>) -> Self {
-        Table { data: Data::Owned(v) }
+        Table {
+            data: Data::Owned(v),
+        }
     }
 }
 
 impl<T: Pod> Clone for Table<T> {
     fn clone(&self) -> Self {
         match &self.data {
-            Data::Owned(v) => Table { data: Data::Owned(v.clone()) },
-            Data::Mapped { map, at, len } => Table { data: Data::Mapped { map: map.clone(), at: *at, len: *len } },
+            Data::Owned(v) => Table {
+                data: Data::Owned(v.clone()),
+            },
+            Data::Mapped { map, at, len } => Table {
+                data: Data::Mapped {
+                    map: map.clone(),
+                    at: *at,
+                    len: *len,
+                },
+            },
         }
     }
 }
@@ -92,7 +116,9 @@ impl<T: Pod + std::fmt::Debug> std::fmt::Debug for Table<T> {
 
 impl<T> FromIterator<T> for Table<T> {
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
-        Table { data: Data::Owned(iter.into_iter().collect()) }
+        Table {
+            data: Data::Owned(iter.into_iter().collect()),
+        }
     }
 }
 
@@ -120,7 +146,10 @@ mod tests {
         let mut t = Table::<u32>::mapped(&map, 8, 3).unwrap();
         assert!(t.is_mapped());
         assert_eq!(&t[..], &[7, 8, 9]);
-        assert!(Table::<u32>::mapped(&map, 9, 3).is_none(), "misaligned or past the end");
+        assert!(
+            Table::<u32>::mapped(&map, 9, 3).is_none(),
+            "misaligned or past the end"
+        );
         t.to_mut().push(10);
         assert!(!t.is_mapped());
         assert_eq!(&t[..], &[7, 8, 9, 10]);

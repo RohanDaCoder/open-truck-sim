@@ -23,7 +23,11 @@ pub struct Coinsurance {
 
 impl Default for Coinsurance {
     fn default() -> Self {
-        Coinsurance { fixed: FIXED_BASE, ratio: RATIO_BASE, accident_severity: 0.0 }
+        Coinsurance {
+            fixed: FIXED_BASE,
+            ratio: RATIO_BASE,
+            accident_severity: 0.0,
+        }
     }
 }
 
@@ -58,7 +62,10 @@ impl Coinsurance {
 
 /// The price of a total restoration of one vehicle (`damage-effects.md` 9.5): not insured.
 pub fn restoration_price(accessory_prices: &[f32]) -> i64 {
-    accessory_prices.iter().map(|p| (p * 1.1) as i64 + 1000).sum()
+    accessory_prices
+        .iter()
+        .map(|p| (p * 1.1) as i64 + 1000)
+        .sum()
 }
 
 #[cfg(test)]
@@ -68,7 +75,10 @@ mod tests {
     #[test]
     fn a_midnight_after_hits_raises_the_insurance() {
         // Measured check 13: severity 0.4 takes 1000 / 0.10 to 1200 / 0.12 and clears it.
-        let mut c = Coinsurance { accident_severity: 0.4, ..Default::default() };
+        let mut c = Coinsurance {
+            accident_severity: 0.4,
+            ..Default::default()
+        };
         c.midnights(1);
         assert_eq!((c.fixed, c.accident_severity), (1200, 0.0));
         assert!((c.ratio - 0.12).abs() < 1e-6);
@@ -81,11 +91,26 @@ mod tests {
     #[test]
     fn the_floor_applies_once_per_confirm() {
         // Measured check 14 (fixed 1200, ratio 0.12): engine 3795 and chassis 1173.
-        let c = Coinsurance { fixed: 1200, ratio: 0.12, accident_severity: 0.0 };
+        let c = Coinsurance {
+            fixed: 1200,
+            ratio: 0.12,
+            accident_severity: 0.0,
+        };
         assert_eq!(c.pays(3795 + 1173), 1200);
         assert_eq!((c.pays(3795), c.pays(1173)), (1200, 1173));
         let new = Coinsurance::default();
-        assert_eq!((new.pays(600 + 600), new.pays(600) + new.pays(600)), (1000, 1200));
-        assert_eq!((new.pays(600), new.pays(5000), new.pays(20000), new.pays(30000)), (600, 1000, 1999, 2999));
+        assert_eq!(
+            (new.pays(600 + 600), new.pays(600) + new.pays(600)),
+            (1000, 1200)
+        );
+        assert_eq!(
+            (
+                new.pays(600),
+                new.pays(5000),
+                new.pays(20000),
+                new.pays(30000)
+            ),
+            (600, 1000, 1999, 2999)
+        );
     }
 }

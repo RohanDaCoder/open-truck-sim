@@ -30,11 +30,20 @@ pub struct Background {
 impl Background {
     pub fn new(vfs: &Vfs) -> Background {
         let (files, _) = vfs.list(FOLDER);
-        let mut names: Vec<String> = files.iter().filter_map(|f| f.strip_suffix(".mat")).map(str::to_string).collect();
+        let mut names: Vec<String> = files
+            .iter()
+            .filter_map(|f| f.strip_suffix(".mat"))
+            .map(str::to_string)
+            .collect();
         names.sort();
         shuffle(&mut names);
         let n = names.len();
-        Background { loaded: vec![None; n], index: 0, names, since: Instant::now() }
+        Background {
+            loaded: vec![None; n],
+            index: 0,
+            names,
+            since: Instant::now(),
+        }
     }
 
     /// The next picture, from its fade-in (also on a change of screen).
@@ -55,22 +64,38 @@ impl Background {
         let i = self.index;
         let atlas = *self.loaded[i].get_or_insert_with(|| {
             let path = format!("{FOLDER}/{}.tobj", self.names[i]);
-            let t = vfs.texture(&path, 2048).map_err(|e| eprintln!("ots menu: {path}: {e}")).ok()?;
-            o.add_texture(r, &t, TexKind::Color).map_err(|e| eprintln!("ots menu: {path}: {e}")).ok()
+            let t = vfs
+                .texture(&path, 2048)
+                .map_err(|e| eprintln!("ots menu: {path}: {e}"))
+                .ok()?;
+            o.add_texture(r, &t, TexKind::Color)
+                .map_err(|e| eprintln!("ots menu: {path}: {e}"))
+                .ok()
         });
         let Some(atlas) = atlas else { return };
         // Loading may have taken a while: the fade starts from the frame the picture is first drawn.
         let t = self.since.elapsed().as_secs_f32();
         let alpha = (t / FADE).min((SHOW - t) / FADE).clamp(0.0, 1.0);
         let p = (t / ZOOM).clamp(0.0, 1.0);
-        let (w, h) = (1440.0 + (GROWN[0] - 1440.0) * p, 900.0 + (GROWN[1] - 900.0) * p);
+        let (w, h) = (
+            1440.0 + (GROWN[0] - 1440.0) * p,
+            900.0 + (GROWN[1] - 900.0) * p,
+        );
         // The box keeps its left edge and stays vertically centred; the picture keeps its aspect inside it.
         let [iw, ih] = o.atlas_size(atlas);
         let k = (w / iw.max(1) as f32).min(h / ih.max(1) as f32);
         let (pw, ph) = (iw as f32 * k, ih as f32 * k);
         let (left, top) = ((w - pw) * 0.5, 450.0 + ph * 0.5);
         let [x, y, rw, rh] = fit.rect([left, left + pw, top, top - ph]);
-        o.image(atlas, x, y, rw, rh, [0.0, 0.0, 1.0, 1.0], [255, 255, 255, (alpha * 255.0) as u8]);
+        o.image(
+            atlas,
+            x,
+            y,
+            rw,
+            rh,
+            [0.0, 0.0, 1.0, 1.0],
+            [255, 255, 255, (alpha * 255.0) as u8],
+        );
     }
 }
 

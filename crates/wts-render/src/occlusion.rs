@@ -132,28 +132,88 @@ impl Renderer {
         let d = self.ctx.device.clone();
         let ssbo = vk::DescriptorType::STORAGE_BUFFER;
         let bindings = [
-            vk::DescriptorSetLayoutBinding::default().binding(0).descriptor_type(ssbo).descriptor_count(1).stage_flags(vk::ShaderStageFlags::COMPUTE),
-            vk::DescriptorSetLayoutBinding::default().binding(1).descriptor_type(ssbo).descriptor_count(1).stage_flags(vk::ShaderStageFlags::COMPUTE),
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(0)
+                .descriptor_type(ssbo)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::COMPUTE),
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(1)
+                .descriptor_type(ssbo)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::COMPUTE),
         ];
-        let (w, h) = (self.opts.width * self.opts.supersample, self.opts.height * self.opts.supersample);
-        let records = self.ctx.buffer(3 * u64::from(REC_CAP) * size_of::<Rec>() as u64, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::GpuToCpu, "measure: draw records")?;
-        let mut mask = self.ctx.buffer(MASK_WORDS * 4, vk::BufferUsageFlags::STORAGE_BUFFER, MemoryLocation::CpuToGpu, "measure: hidden mask")?;
+        let (w, h) = (
+            self.opts.width * self.opts.supersample,
+            self.opts.height * self.opts.supersample,
+        );
+        let records = self.ctx.buffer(
+            3 * u64::from(REC_CAP) * size_of::<Rec>() as u64,
+            vk::BufferUsageFlags::STORAGE_BUFFER,
+            MemoryLocation::GpuToCpu,
+            "measure: draw records",
+        )?;
+        let mut mask = self.ctx.buffer(
+            MASK_WORDS * 4,
+            vk::BufferUsageFlags::STORAGE_BUFFER,
+            MemoryLocation::CpuToGpu,
+            "measure: hidden mask",
+        )?;
         mask.mapped()[..(MASK_WORDS * 4) as usize].fill(0);
-        let depth = self.ctx.buffer(u64::from(w) * u64::from(h) * 4, vk::BufferUsageFlags::TRANSFER_DST, MemoryLocation::GpuToCpu, "measure: depth readback")?;
+        let depth = self.ctx.buffer(
+            u64::from(w) * u64::from(h) * 4,
+            vk::BufferUsageFlags::TRANSFER_DST,
+            MemoryLocation::GpuToCpu,
+            "measure: depth readback",
+        )?;
         let (occl_spv, cull_mask_spv) = crate::measure_spirv();
         unsafe {
-            let set_layout = d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?;
-            let push = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::ALL).size(4)];
-            let layout = d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&[self.pipes.set_layout, self.compact.set_layout(), set_layout]).push_constant_ranges(&push), None)?;
-            let sizes = [vk::DescriptorPoolSize { ty: ssbo, descriptor_count: 2 }];
-            let pool = d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(1).pool_sizes(&sizes), None)?;
-            let set = d.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(pool).set_layouts(&[set_layout]))?[0];
-            let info = |b: vk::Buffer| [vk::DescriptorBufferInfo::default().buffer(b).range(vk::WHOLE_SIZE)];
+            let set_layout = d.create_descriptor_set_layout(
+                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
+                None,
+            )?;
+            let push = [vk::PushConstantRange::default()
+                .stage_flags(vk::ShaderStageFlags::ALL)
+                .size(4)];
+            let layout = d.create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default()
+                    .set_layouts(&[self.pipes.set_layout, self.compact.set_layout(), set_layout])
+                    .push_constant_ranges(&push),
+                None,
+            )?;
+            let sizes = [vk::DescriptorPoolSize {
+                ty: ssbo,
+                descriptor_count: 2,
+            }];
+            let pool = d.create_descriptor_pool(
+                &vk::DescriptorPoolCreateInfo::default()
+                    .max_sets(1)
+                    .pool_sizes(&sizes),
+                None,
+            )?;
+            let set = d.allocate_descriptor_sets(
+                &vk::DescriptorSetAllocateInfo::default()
+                    .descriptor_pool(pool)
+                    .set_layouts(&[set_layout]),
+            )?[0];
+            let info = |b: vk::Buffer| {
+                [vk::DescriptorBufferInfo::default()
+                    .buffer(b)
+                    .range(vk::WHOLE_SIZE)]
+            };
             let (ri, mi) = (info(records.buf), info(mask.buf));
             d.update_descriptor_sets(
                 &[
-                    vk::WriteDescriptorSet::default().dst_set(set).dst_binding(0).descriptor_type(ssbo).buffer_info(&ri),
-                    vk::WriteDescriptorSet::default().dst_set(set).dst_binding(1).descriptor_type(ssbo).buffer_info(&mi),
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .dst_binding(0)
+                        .descriptor_type(ssbo)
+                        .buffer_info(&ri),
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .dst_binding(1)
+                        .descriptor_type(ssbo)
+                        .buffer_info(&mi),
                 ],
                 &[],
             );
@@ -164,13 +224,30 @@ impl Renderer {
                     vk::PipelineCache::null(),
                     &[vk::ComputePipelineCreateInfo::default()
                         .layout(layout)
-                        .stage(vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(module).name(c"main"))],
+                        .stage(
+                            vk::PipelineShaderStageCreateInfo::default()
+                                .stage(vk::ShaderStageFlags::COMPUTE)
+                                .module(module)
+                                .name(c"main"),
+                        )],
                     None,
                 );
                 d.destroy_shader_module(module, None);
                 *p = made.map_err(|(_, e)| e)?[0];
             }
-            self.occl = Some(Box::new(Occl { set_layout, layout, pool, set, records_pipe: pipes[0], cull_mask: pipes[1], records, mask, depth, mask_on: false, ordered: false }));
+            self.occl = Some(Box::new(Occl {
+                set_layout,
+                layout,
+                pool,
+                set,
+                records_pipe: pipes[0],
+                cull_mask: pipes[1],
+                records,
+                mask,
+                depth,
+                mask_on: false,
+                ordered: false,
+            }));
         }
         Ok(())
     }
@@ -222,17 +299,43 @@ impl Renderer {
         let rendered = self.render(cam);
         self.keep_depth = false;
         rendered?;
-        let counts = [self.stats.draws[0], self.stats.draws[1], self.stats.draws[2]];
-        let (w, h) = (self.opts.width * self.opts.supersample, self.opts.height * self.opts.supersample);
+        let counts = [
+            self.stats.draws[0],
+            self.stats.draws[1],
+            self.stats.draws[2],
+        ];
+        let (w, h) = (
+            self.opts.width * self.opts.supersample,
+            self.opts.height * self.opts.supersample,
+        );
         let d = self.ctx.device.clone();
         {
             let o = self.occl.as_ref().unwrap();
-            let (layout, pipe, sets, depth_image, depth_buf) = (o.layout, o.records_pipe, [self.set, self.compact.set, o.set], self.depth.image, o.depth.buf);
+            let (layout, pipe, sets, depth_image, depth_buf) = (
+                o.layout,
+                o.records_pipe,
+                [self.set, self.compact.set, o.set],
+                self.depth.image,
+                o.depth.buf,
+            );
             self.ctx.once(|cb| unsafe {
-                d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, layout, 0, &sets, &[]);
+                d.cmd_bind_descriptor_sets(
+                    cb,
+                    vk::PipelineBindPoint::COMPUTE,
+                    layout,
+                    0,
+                    &sets,
+                    &[],
+                );
                 d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, pipe);
                 for (bucket, &count) in counts.iter().enumerate() {
-                    d.cmd_push_constants(cb, layout, vk::ShaderStageFlags::ALL, 0, &(bucket as u32).to_le_bytes());
+                    d.cmd_push_constants(
+                        cb,
+                        layout,
+                        vk::ShaderStageFlags::ALL,
+                        0,
+                        &(bucket as u32).to_le_bytes(),
+                    );
                     d.cmd_dispatch(cb, count.min(REC_CAP).div_ceil(64).max(1), 1, 1);
                 }
                 image_barrier(
@@ -242,8 +345,15 @@ impl Renderer {
                     vk::ImageAspectFlags::DEPTH,
                     vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
                     vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    (vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS, vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE),
-                    (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_READ),
+                    (
+                        vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+                            | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+                        vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                    ),
+                    (
+                        vk::PipelineStageFlags2::COPY,
+                        vk::AccessFlags2::TRANSFER_READ,
+                    ),
                 );
                 d.cmd_copy_image_to_buffer(
                     cb,
@@ -251,8 +361,16 @@ impl Renderer {
                     vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                     depth_buf,
                     &[vk::BufferImageCopy::default()
-                        .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::DEPTH).layer_count(1))
-                        .image_extent(vk::Extent3D { width: w, height: h, depth: 1 })],
+                        .image_subresource(
+                            vk::ImageSubresourceLayers::default()
+                                .aspect_mask(vk::ImageAspectFlags::DEPTH)
+                                .layer_count(1),
+                        )
+                        .image_extent(vk::Extent3D {
+                            width: w,
+                            height: h,
+                            depth: 1,
+                        })],
                 );
             })?;
         }
@@ -261,18 +379,29 @@ impl Renderer {
         // Must match `Renderer::frame_data`.
         let fwd = cam.forward().as_vec3();
         let view = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, fwd, Vec3::Y);
-        let proj = glam::camera::rh::proj::vulkan::perspective_infinite_reverse(cam.fov_y.to_radians(), self.opts.width as f32 / self.opts.height as f32, cam.near);
+        let proj = glam::camera::rh::proj::vulkan::perspective_infinite_reverse(
+            cam.fov_y.to_radians(),
+            self.opts.width as f32 / self.opts.height as f32,
+            cam.near,
+        );
         let o = self.occl.as_mut().unwrap();
         o.mask_on = was_masked;
-        let depth: Vec<f32> = bytemuck::pod_collect_to_vec(&o.depth.mapped()[..(w * h * 4) as usize]);
+        let depth: Vec<f32> =
+            bytemuck::pod_collect_to_vec(&o.depth.mapped()[..(w * h * 4) as usize]);
         let pyramid = Pyramid::build(depth, w as usize, h as usize);
         let rec_bytes = &o.records.mapped()[..3 * REC_CAP as usize * size_of::<Rec>()];
-        let mut report = HiddenReport { mask_hiz: vec![0; slots.div_ceil(32) as usize], mask_exact: vec![0; slots.div_ceil(32) as usize], ..HiddenReport::default() };
+        let mut report = HiddenReport {
+            mask_hiz: vec![0; slots.div_ceil(32) as usize],
+            mask_exact: vec![0; slots.div_ceil(32) as usize],
+            ..HiddenReport::default()
+        };
         for (bucket, &count) in counts.iter().enumerate() {
             report.truncated += u64::from(count.saturating_sub(REC_CAP));
             let first = bucket * REC_CAP as usize * size_of::<Rec>();
             for j in 0..count.min(REC_CAP) as usize {
-                let rec: Rec = bytemuck::pod_read_unaligned(&rec_bytes[first + j * size_of::<Rec>()..first + (j + 1) * size_of::<Rec>()]);
+                let rec: Rec = bytemuck::pod_read_unaligned(
+                    &rec_bytes[first + j * size_of::<Rec>()..first + (j + 1) * size_of::<Rec>()],
+                );
                 let c = Vec3::new(rec.sphere[0], rec.sphere[1], rec.sphere[2]);
                 let r = rec.sphere[3];
                 let [tris, flags, slot, _] = rec.info;
@@ -290,7 +419,10 @@ impl Renderer {
                 // Tangent slopes of the sphere's silhouette on each axis.
                 let slopes = |a: f32| {
                     let t = (a * a + z * z - r * r).sqrt();
-                    ((t * a - r * z) / (t * z + r * a), (t * a + r * z) / (t * z - r * a))
+                    (
+                        (t * a - r * z) / (t * z + r * a),
+                        (t * a + r * z) / (t * z - r * a),
+                    )
                 };
                 let ((x0, x1), (y0, y1)) = (slopes(v.x), slopes(v.y));
                 let a = proj.project_point3(Vec3::new(x0, y0, -1.0));
@@ -298,8 +430,11 @@ impl Renderer {
                 let nearest = proj.project_point3(Vec3::new(0.0, 0.0, -(z - r))).z;
                 let px = |ndc: f32, size: u32| (ndc * 0.5 + 0.5) * size as f32;
                 // One texel of margin for rounding in the projection.
-                let lo = |p: f32, size: u32| (p.floor() as i64 - 1).clamp(0, i64::from(size) - 1) as usize;
-                let hi = |p: f32, size: u32| (p.ceil() as i64).clamp(0, i64::from(size) - 1) as usize;
+                let lo = |p: f32, size: u32| {
+                    (p.floor() as i64 - 1).clamp(0, i64::from(size) - 1) as usize
+                };
+                let hi =
+                    |p: f32, size: u32| (p.ceil() as i64).clamp(0, i64::from(size) - 1) as usize;
                 let (ax, bx) = (px(a.x.min(b.x), w), px(a.x.max(b.x), w));
                 let (ay, by) = (px(a.y.min(b.y), h), px(a.y.max(b.y), h));
                 if bx < 0.0 || by < 0.0 || ax > w as f32 || ay > h as f32 {
@@ -342,7 +477,10 @@ impl Pyramid {
                 let (y0, y1) = (2 * y, (2 * y + 1).min(ph - 1));
                 for x in 0..nw {
                     let (x0, x1) = (2 * x, (2 * x + 1).min(pw - 1));
-                    next[y * nw + x] = prev[y0 * pw + x0].min(prev[y0 * pw + x1]).min(prev[y1 * pw + x0]).min(prev[y1 * pw + x1]);
+                    next[y * nw + x] = prev[y0 * pw + x0]
+                        .min(prev[y0 * pw + x1])
+                        .min(prev[y1 * pw + x0])
+                        .min(prev[y1 * pw + x1]);
                 }
             }
             levels.push((nw, nh, next));

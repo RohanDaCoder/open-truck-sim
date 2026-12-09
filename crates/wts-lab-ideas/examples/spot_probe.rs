@@ -13,9 +13,9 @@
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
+use rw_scsmap::Sector;
 use rw_scsmap::items::{Item, ItemData};
 use rw_scsmap::kdop::node_position;
-use rw_scsmap::Sector;
 use wts_formats::defs::WorldDefs;
 use wts_formats::vfs::Vfs;
 
@@ -25,7 +25,12 @@ fn take(args: &mut Vec<String>, name: &str) -> Option<String> {
     (i < args.len()).then(|| args.remove(i))
 }
 
-fn walk<'a>(items: &'a [Item], file: &'a str, depth: usize, out: &mut Vec<(&'a Item, &'a str, usize)>) {
+fn walk<'a>(
+    items: &'a [Item],
+    file: &'a str,
+    depth: usize,
+    out: &mut Vec<(&'a Item, &'a str, usize)>,
+) {
     for i in items {
         out.push((i, file, depth));
         if let ItemData::Compound(c) = &i.data {
@@ -36,7 +41,9 @@ fn walk<'a>(items: &'a [Item], file: &'a str, depth: usize, out: &mut Vec<(&'a I
 
 fn main() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let game = take(&mut args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let game = take(&mut args, "--game")
+        .or_else(|| std::env::var("WTS_GAME").ok())
+        .unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
     let map = take(&mut args, "--map").unwrap_or_else(|| "usa".into());
     let radius: f64 = take(&mut args, "--radius").map_or(Ok(30.0), |s| s.parse())?;
     let full = args.iter().any(|a| a == "--full");
@@ -74,20 +81,52 @@ fn main() -> Result<()> {
             }
         }
     }
-    println!("{} files, {} nodes, {} items; items with a node within {radius} m of ({x}, {z}):", sectors.len(), nodes.len(), items.len());
+    println!(
+        "{} files, {} nodes, {} items; items with a node within {radius} m of ({x}, {z}):",
+        sectors.len(),
+        nodes.len(),
+        items.len()
+    );
     for (item, file, depth) in items {
         let uids = item.data.node_uids();
-        let near = uids.iter().filter_map(|u| nodes.get(u)).map(|(n, _)| node_position(n)).map(|p| (p[0] - x).hypot(p[2] - z)).fold(f64::INFINITY, f64::min);
+        let near = uids
+            .iter()
+            .filter_map(|u| nodes.get(u))
+            .map(|(n, _)| node_position(n))
+            .map(|p| (p[0] - x).hypot(p[2] - z))
+            .fold(f64::INFINITY, f64::min);
         if near > radius {
             continue;
         }
-        println!("\n{} in {file} (compound depth {depth}), nearest node {near:.2} m\n  header {:?}", item.data.name(), item.header);
+        println!(
+            "\n{} in {file} (compound depth {depth}), nearest node {near:.2} m\n  header {:?}",
+            item.data.name(),
+            item.header
+        );
         match &item.data {
             ItemData::Road(r) => {
-                println!("  road_flags {:#010x} look {} material {} length {:.1} heights r {:?} l {:?}", r.road_flags, r.road_look, r.road_material, r.length, r.right_road_height, r.left_road_height);
-                println!("  road look definition: {:?}", defs.road_looks.get(&r.road_look.to_string()));
+                println!(
+                    "  road_flags {:#010x} look {} material {} length {:.1} heights r {:?} l {:?}",
+                    r.road_flags,
+                    r.road_look,
+                    r.road_material,
+                    r.length,
+                    r.right_road_height,
+                    r.left_road_height
+                );
+                println!(
+                    "  road look definition: {:?}",
+                    defs.road_looks.get(&r.road_look.to_string())
+                );
             }
-            ItemData::Prefab(p) => println!("  model {} variant {} parts {:?} origin_index {} nodes {}", p.head.model, p.head.variant, p.head.additional_parts, p.head.origin_index, p.head.node_uids.len()),
+            ItemData::Prefab(p) => println!(
+                "  model {} variant {} parts {:?} origin_index {} nodes {}",
+                p.head.model,
+                p.head.variant,
+                p.head.additional_parts,
+                p.head.origin_index,
+                p.head.node_uids.len()
+            ),
             _ => {}
         }
         if full {
@@ -97,7 +136,10 @@ fn main() -> Result<()> {
             match nodes.get(u) {
                 Some((n, f)) => {
                     let p = node_position(n);
-                    println!("  node {u:#x} ({:.2}, {:.2}, {:.2}) flags {:#010x} back {:#x} fwd {:#x} [{f}]", p[0], p[1], p[2], n.flags, n.backward_item_uid, n.forward_item_uid);
+                    println!(
+                        "  node {u:#x} ({:.2}, {:.2}, {:.2}) flags {:#010x} back {:#x} fwd {:#x} [{f}]",
+                        p[0], p[1], p[2], n.flags, n.backward_item_uid, n.forward_item_uid
+                    );
                 }
                 None => println!("  node {u:#x} not in the 9 sectors read"),
             }

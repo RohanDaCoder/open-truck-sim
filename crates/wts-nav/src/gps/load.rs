@@ -79,10 +79,15 @@ pub struct Limits {
 
 impl Limits {
     pub fn limit(&self, country: u8, class: &str, city: bool) -> Option<f32> {
-        self.by_class.get(&(country, class.to_string())).map(|&(r, u)| if city { u } else { r })
+        self.by_class
+            .get(&(country, class.to_string()))
+            .map(|&(r, u)| if city { u } else { r })
     }
     pub fn lowest(&self, country: u8, city: bool) -> Option<f32> {
-        self.lowest.get(&country).map(|&(r, u)| if city { u } else { r }).filter(|v| v.is_finite())
+        self.lowest
+            .get(&country)
+            .map(|&(r, u)| if city { u } else { r })
+            .filter(|v| v.is_finite())
     }
 }
 
@@ -112,7 +117,11 @@ fn num(u: &wts_formats::sii::Unit, key: &str) -> Option<f32> {
 
 /// A traffic rule name with its `traffic_rule.` prefix.
 pub fn full_rule(name: &str) -> String {
-    if name.starts_with("traffic_rule.") { name.to_string() } else { format!("traffic_rule.{name}") }
+    if name.starts_with("traffic_rule.") {
+        name.to_string()
+    } else {
+        format!("traffic_rule.{name}")
+    }
 }
 
 /// `traffic_rule_data` units whose `rule` is `stop`, or that list such a unit in `additional_rules[]`.
@@ -122,14 +131,30 @@ pub fn stop_rules(vfs: &Vfs) -> HashSet<String> {
         if u.kind != "traffic_rule_data" {
             continue;
         }
-        let stop = u.get("rule").is_some_and(|r| r.trim().trim_matches('"') == "stop");
-        let more = u.all("additional_rules").map(|r| full_rule(r.trim().trim_matches('"'))).collect();
+        let stop = u
+            .get("rule")
+            .is_some_and(|r| r.trim().trim_matches('"') == "stop");
+        let more = u
+            .all("additional_rules")
+            .map(|r| full_rule(r.trim().trim_matches('"')))
+            .collect();
         rules.insert(full_rule(&u.name), (stop, more));
     }
-    fn is_stop(name: &str, rules: &HashMap<String, (bool, Vec<String>)>, seen: &mut HashSet<String>) -> bool {
-        seen.insert(name.to_string()) && rules.get(name).is_some_and(|(stop, more)| *stop || more.iter().any(|m| is_stop(m, rules, seen)))
+    fn is_stop(
+        name: &str,
+        rules: &HashMap<String, (bool, Vec<String>)>,
+        seen: &mut HashSet<String>,
+    ) -> bool {
+        seen.insert(name.to_string())
+            && rules
+                .get(name)
+                .is_some_and(|(stop, more)| *stop || more.iter().any(|m| is_stop(m, rules, seen)))
     }
-    rules.keys().filter(|k| is_stop(k, &rules, &mut HashSet::new())).cloned().collect()
+    rules
+        .keys()
+        .filter(|k| is_stop(k, &rules, &mut HashSet::new()))
+        .cloned()
+        .collect()
 }
 
 /// Country speed limits, truck units. Country ids come from both `.sii` and `.sui` country files
@@ -137,24 +162,44 @@ pub fn stop_rules(vfs: &Vfs) -> HashSet<String> {
 pub fn limits(vfs: &Vfs) -> Limits {
     let mut out = Limits::default();
     let (files, _) = vfs.list("def/country");
-    for f in files.iter().filter(|f| f.ends_with(".sii") || f.ends_with(".sui")) {
+    for f in files
+        .iter()
+        .filter(|f| f.ends_with(".sii") || f.ends_with(".sui"))
+    {
         let stem = f.split('.').next().unwrap_or(f);
         let us = units(vfs, &format!("def/country/{f}"));
-        let Some(data) = us.iter().find(|u| u.get("country_id").is_some()) else { continue };
-        let Some(id) = data.get("country_id").and_then(|v| v.trim().parse::<u32>().ok()) else { continue };
-        let imperial = data.get("imperial_units").is_some_and(|v| v.trim() == "true");
+        let Some(data) = us.iter().find(|u| u.get("country_id").is_some()) else {
+            continue;
+        };
+        let Some(id) = data
+            .get("country_id")
+            .and_then(|v| v.trim().parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let imperial = data
+            .get("imperial_units")
+            .is_some_and(|v| v.trim() == "true");
         let scale = if imperial { MPH } else { KPH };
         for u in units(vfs, &format!("def/country/{stem}/speed_limits.sii")) {
             if u.get("vehicle_speed_class").map(str::trim) != Some("truck") {
                 continue;
             }
-            let col = |k: &str| u.all(k).map(|v| v.trim().parse::<f32>().unwrap_or(0.0) * scale).collect::<Vec<f32>>();
+            let col = |k: &str| {
+                u.all(k)
+                    .map(|v| v.trim().parse::<f32>().unwrap_or(0.0) * scale)
+                    .collect::<Vec<f32>>()
+            };
             let (rural, urban) = (col("limit"), col("urban_limit"));
             for (i, class) in u.all("lane_speed_class").enumerate() {
                 let r = rural.get(i).copied().unwrap_or(0.0);
                 let b = urban.get(i).copied().unwrap_or(0.0);
-                out.by_class.insert((id as u8, class.trim().to_string()), (r, b));
-                let low = out.lowest.entry(id as u8).or_insert((f32::INFINITY, f32::INFINITY));
+                out.by_class
+                    .insert((id as u8, class.trim().to_string()), (r, b));
+                let low = out
+                    .lowest
+                    .entry(id as u8)
+                    .or_insert((f32::INFINITY, f32::INFINITY));
                 if r > 0.01 {
                     low.0 = low.0.min(r);
                 }
@@ -178,7 +223,12 @@ pub fn ferry_connections(vfs: &Vfs) -> Vec<FerryConn> {
             }
             let mut parts = u.name.split('.');
             if let (Some(_), Some(a), Some(b)) = (parts.next(), parts.next(), parts.next()) {
-                out.push(FerryConn { from: a.to_string(), to: b.to_string(), km: num(&u, "distance").unwrap_or(0.0), minutes: num(&u, "time").unwrap_or(0.0) });
+                out.push(FerryConn {
+                    from: a.to_string(),
+                    to: b.to_string(),
+                    km: num(&u, "distance").unwrap_or(0.0),
+                    minutes: num(&u, "time").unwrap_or(0.0),
+                });
             }
         }
     }
@@ -189,7 +239,10 @@ pub fn ferry_connections(vfs: &Vfs) -> Vec<FerryConn> {
 /// `map_data` navigation values over the defaults, and the map header's time compressions.
 pub fn params(vfs: &Vfs, map: &str) -> Params {
     let mut p = Params::default();
-    if let Some(u) = units(vfs, "def/map_data.sii").into_iter().find(|u| u.kind == "map_data") {
+    if let Some(u) = units(vfs, "def/map_data.sii")
+        .into_iter()
+        .find(|u| u.kind == "map_data")
+    {
         let set = |k: &str, v: &mut f32| {
             if let Some(x) = num(&u, k) {
                 *v = x;
@@ -199,17 +252,38 @@ pub fn params(vfs: &Vfs, map: &str) -> Params {
         set("navigation_roundabout_penalty", &mut p.roundabout);
         set("navigation_gps_avoid_additive_penalty", &mut p.gps_avoid);
         set("navigation_special_prefab_additive_penalty", &mut p.special);
-        set("navigation_special_prefab_additive_penalty_city", &mut p.special_city);
+        set(
+            "navigation_special_prefab_additive_penalty_city",
+            &mut p.special_city,
+        );
         set("navigation_turn_back_length", &mut p.turn_back);
-        set("navigation_prohibited_vehicle_type_penalty", &mut p.prohibited);
-        for (prefix, s) in [("navigation_", &mut p.routing), ("navigation_time_", &mut p.time)] {
-            set(&format!("{prefix}narrow_road_max_speed_usage"), &mut s.narrow_usage);
+        set(
+            "navigation_prohibited_vehicle_type_penalty",
+            &mut p.prohibited,
+        );
+        for (prefix, s) in [
+            ("navigation_", &mut p.routing),
+            ("navigation_time_", &mut p.time),
+        ] {
+            set(
+                &format!("{prefix}narrow_road_max_speed_usage"),
+                &mut s.narrow_usage,
+            );
             set(&format!("{prefix}road_max_speed_usage"), &mut s.road_usage);
-            set(&format!("{prefix}city_or_slowtime_speed_penalty"), &mut s.city_or_slow);
-            set(&format!("{prefix}semaphore_wait_duration"), &mut s.semaphore);
+            set(
+                &format!("{prefix}city_or_slowtime_speed_penalty"),
+                &mut s.city_or_slow,
+            );
+            set(
+                &format!("{prefix}semaphore_wait_duration"),
+                &mut s.semaphore,
+            );
             set(&format!("{prefix}stop_wait_duration"), &mut s.stop);
             set(&format!("{prefix}turn_own_side_duration"), &mut s.own_turn);
-            set(&format!("{prefix}turn_oposite_side_duration"), &mut s.opposite_turn);
+            set(
+                &format!("{prefix}turn_oposite_side_duration"),
+                &mut s.opposite_turn,
+            );
         }
     }
     if let Ok(bytes) = vfs.read(&format!("map/{map}.mbd")) {
@@ -235,7 +309,8 @@ pub fn load(vfs: &Vfs, jobs: &Jobs, map: &str, models: &[u64]) -> Defs {
         .filter_map(|&t| {
             let u = prefab_units.get(&wts_formats::token_text(t))?;
             let path = u.get("prefab_desc")?.trim().trim_matches('"').to_string();
-            let avoid = u.get("gps_avoid").is_some_and(|v| v.trim() == "true") || u.get("nav_mode").is_some_and(|v| v.contains("avoid"));
+            let avoid = u.get("gps_avoid").is_some_and(|v| v.trim() == "true")
+                || u.get("nav_mode").is_some_and(|v| v.contains("avoid"));
             Some((t, path, avoid))
         })
         .collect();
@@ -248,10 +323,19 @@ pub fn load(vfs: &Vfs, jobs: &Jobs, map: &str, models: &[u64]) -> Defs {
             .curves
             .iter()
             .zip(&extras)
-            .map(|(c, x)| Curve { end: c.end, flags: c.flags, semaphore: x.semaphore_id, stop: !x.traffic_rule.is_empty() && stops.contains(&full_rule(&x.traffic_rule)) })
+            .map(|(c, x)| Curve {
+                end: c.end,
+                flags: c.flags,
+                semaphore: x.semaphore_id,
+                stop: !x.traffic_rule.is_empty() && stops.contains(&full_rule(&x.traffic_rule)),
+            })
             .collect();
         Some(PrefabNav {
-            nodes: desc.nodes.iter().map(|n| (n.position, n.direction)).collect(),
+            nodes: desc
+                .nodes
+                .iter()
+                .map(|n| (n.position, n.direction))
+                .collect(),
             curves,
             nav,
             exits: desc.exits.clone(),
@@ -259,29 +343,67 @@ pub fn load(vfs: &Vfs, jobs: &Jobs, map: &str, models: &[u64]) -> Defs {
             special: desc.spawn_points.iter().any(|s| s.kind == 3 || s.kind == 6),
         })
     });
-    let prefabs = wanted.iter().zip(parsed).filter_map(|((t, _, _), p)| Some((*t, p?))).collect();
+    let prefabs = wanted
+        .iter()
+        .zip(parsed)
+        .filter_map(|((t, _, _), p)| Some((*t, p?)))
+        .collect();
     let look_units = definitions(vfs, "def/world", "road_look");
-    let lanes = |u: &wts_formats::sii::Unit, k: &str| u.all(k).map(|l| l.trim().trim_matches('"').to_string()).collect::<Vec<_>>();
+    let lanes = |u: &wts_formats::sii::Unit, k: &str| {
+        u.all(k)
+            .map(|l| l.trim().trim_matches('"').to_string())
+            .collect::<Vec<_>>()
+    };
     let looks = look_units
         .iter()
         .filter(|(_, u)| u.kind == "road_look")
         .map(|(token, u)| {
             let tok = |s: &str| wts_formats::token(s.trim().trim_matches('"'));
-            let variants = ["lane_variants", "template_variants_right", "template_variants_left"]
-                .iter()
-                .flat_map(|k| u.all(k))
-                .filter_map(|v| look_units.get(v.trim().trim_start_matches('.')))
-                .map(|v| Variant {
-                    token: v.get("lane_variant").map_or(0, tok),
-                    names: v.all("variant_names").chain(v.all("model_variants")).map(tok).collect(),
-                    right: lanes(v, "lanes_right"),
-                    left: lanes(v, "lanes_left"),
-                })
-                .collect();
-            let (template_right, template_left) = (u.get("template_right").is_some(), u.get("template_left").is_some());
-            (wts_formats::token(token), LookLanes { right: lanes(u, "lanes_right"), left: lanes(u, "lanes_left"), template_right, template_left, variants })
+            let variants = [
+                "lane_variants",
+                "template_variants_right",
+                "template_variants_left",
+            ]
+            .iter()
+            .flat_map(|k| u.all(k))
+            .filter_map(|v| look_units.get(v.trim().trim_start_matches('.')))
+            .map(|v| Variant {
+                token: v.get("lane_variant").map_or(0, tok),
+                names: v
+                    .all("variant_names")
+                    .chain(v.all("model_variants"))
+                    .map(tok)
+                    .collect(),
+                right: lanes(v, "lanes_right"),
+                left: lanes(v, "lanes_left"),
+            })
+            .collect();
+            let (template_right, template_left) = (
+                u.get("template_right").is_some(),
+                u.get("template_left").is_some(),
+            );
+            (
+                wts_formats::token(token),
+                LookLanes {
+                    right: lanes(u, "lanes_right"),
+                    left: lanes(u, "lanes_left"),
+                    template_right,
+                    template_left,
+                    variants,
+                },
+            )
         })
         .collect();
-    let classes = definitions(vfs, "def/world", "traffic_lane").into_values().filter_map(|u| Some((u.name.clone(), u.get("speed_class")?.trim().to_string()))).collect();
-    Defs { prefabs, looks, classes, limits: limits(vfs), ferries: ferry_connections(vfs), params: params(vfs, map) }
+    let classes = definitions(vfs, "def/world", "traffic_lane")
+        .into_values()
+        .filter_map(|u| Some((u.name.clone(), u.get("speed_class")?.trim().to_string())))
+        .collect();
+    Defs {
+        prefabs,
+        looks,
+        classes,
+        limits: limits(vfs),
+        ferries: ferry_connections(vfs),
+        params: params(vfs, map),
+    }
 }

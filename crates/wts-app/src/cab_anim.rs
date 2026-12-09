@@ -132,7 +132,16 @@ pub(crate) struct Cab {
 }
 
 fn text(u: &Unit, key: &str) -> Option<String> {
-    u.get(key).map(|v| v.split('#').next().unwrap_or("").trim().trim_matches('"').to_string()).filter(|v| !v.is_empty())
+    u.get(key)
+        .map(|v| {
+            v.split('#')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches('"')
+                .to_string()
+        })
+        .filter(|v| !v.is_empty())
 }
 
 fn number(u: &Unit, key: &str) -> Option<f32> {
@@ -172,12 +181,20 @@ pub(super) fn cut(model: &Model) -> (BTreeMap<usize, Vec<Cut>>, usize) {
         let mut piece_of: HashMap<usize, usize> = HashMap::new();
         for tri in p.indices.chunks_exact(3) {
             let bone = heaviest(tri[0] as usize);
-            if tri.iter().any(|&v| heaviest(v as usize) != bone || p.bone_weight.get(v as usize).is_some_and(|w| !w.contains(&255))) {
+            if tri.iter().any(|&v| {
+                heaviest(v as usize) != bone
+                    || p.bone_weight
+                        .get(v as usize)
+                        .is_some_and(|w| !w.contains(&255))
+            }) {
                 shared += 1;
             }
             let list = out.entry(bone).or_default();
             let slot = *piece_of.entry(bone).or_insert_with(|| {
-                list.push(Cut { material: p.material as u32, ..Default::default() });
+                list.push(Cut {
+                    material: p.material as u32,
+                    ..Default::default()
+                });
                 list.len() - 1
             });
             let c = &mut list[slot];
@@ -203,7 +220,12 @@ pub(super) fn cut(model: &Model) -> (BTreeMap<usize, Vec<Cut>>, usize) {
 fn tracks(vfs: &Vfs, unit: &Unit, bones: usize, notes: &mut Vec<String>) -> Vec<Track> {
     let mut out = Vec::new();
     for (key, value) in &unit.attributes {
-        let path = value.split('#').next().unwrap_or("").trim().trim_matches('"');
+        let path = value
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_matches('"');
         if !path.ends_with(".pma") {
             continue;
         }
@@ -219,7 +241,10 @@ fn tracks(vfs: &Vfs, unit: &Unit, bones: usize, notes: &mut Vec<String>) -> Vec<
             }
         };
         let source = DRIVEN.iter().find(|(k, _)| k == key).map(|d| d.1);
-        let range = (number(unit, &format!("{key}_min")).unwrap_or(0.0), number(unit, &format!("{key}_max")).unwrap_or(1.0));
+        let range = (
+            number(unit, &format!("{key}_min")).unwrap_or(0.0),
+            number(unit, &format!("{key}_max")).unwrap_or(1.0),
+        );
         out.push(Track {
             key: key.clone(),
             source,
@@ -227,7 +252,17 @@ fn tracks(vfs: &Vfs, unit: &Unit, bones: usize, notes: &mut Vec<String>) -> Vec<
             rest: number(unit, &format!("{key}_default")).unwrap_or(0.0),
             frames: clip.frames(),
             bones: clip.bones.iter().map(|&b| b as usize).collect(),
-            poses: clip.keys.iter().map(|k| (Quat::from_array(k.rotation).normalize(), Vec3::from_array(k.translation), Vec3::from_array(k.scale))).collect(),
+            poses: clip
+                .keys
+                .iter()
+                .map(|k| {
+                    (
+                        Quat::from_array(k.rotation).normalize(),
+                        Vec3::from_array(k.translation),
+                        Vec3::from_array(k.scale),
+                    )
+                })
+                .collect(),
         });
     }
     out
@@ -236,9 +271,24 @@ fn tracks(vfs: &Vfs, unit: &Unit, bones: usize, notes: &mut Vec<String>) -> Vec<
 /// Reads the interior unit's animated model and its clips, cooks one mesh per
 /// bone and adds them to the truck's chunk at `place` (the cabin's `interior`
 /// locator). `None`, with a line saying why, when there is nothing to draw.
-pub(super) fn load(vfs: &Vfs, jobs: &Jobs, unit: &Unit, place: Option<(Vec3, Quat)>, paint: Vec3, chunk: &mut SharedChunk) -> Option<Cab> {
+pub(super) fn load(
+    vfs: &Vfs,
+    jobs: &Jobs,
+    unit: &Unit,
+    place: Option<(Vec3, Quat)>,
+    paint: Vec3,
+    chunk: &mut SharedChunk,
+) -> Option<Cab> {
     let pmd = text(unit, "animated_model")?;
-    match build(vfs, jobs, unit, pmd.trim_start_matches('/'), place, paint, chunk) {
+    match build(
+        vfs,
+        jobs,
+        unit,
+        pmd.trim_start_matches('/'),
+        place,
+        paint,
+        chunk,
+    ) {
         Ok(cab) => Some(cab),
         Err(e) => {
             println!("cab: {pmd} not drawn ({e:#})");
@@ -247,7 +297,15 @@ pub(super) fn load(vfs: &Vfs, jobs: &Jobs, unit: &Unit, place: Option<(Vec3, Qua
     }
 }
 
-fn build(vfs: &Vfs, jobs: &Jobs, unit: &Unit, pmd: &str, place: Option<(Vec3, Quat)>, paint: Vec3, chunk: &mut SharedChunk) -> Result<Cab> {
+fn build(
+    vfs: &Vfs,
+    jobs: &Jobs,
+    unit: &Unit,
+    pmd: &str,
+    place: Option<(Vec3, Quat)>,
+    paint: Vec3,
+    chunk: &mut SharedChunk,
+) -> Result<Cab> {
     let (pos, rot) = place.context("no 'interior' locator")?;
     let model = Model::load(vfs, pmd)?;
     anyhow::ensure!(!model.bones.is_empty(), "the model has no skeleton");
@@ -264,29 +322,72 @@ fn build(vfs: &Vfs, jobs: &Jobs, unit: &Unit, pmd: &str, place: Option<(Vec3, Qu
     let mut placed: Vec<(usize, u32, Vec<(u32, u32)>)> = Vec::new();
     let mut triangles = 0;
     for (&bone, list) in &cuts {
-        let inputs: Vec<MeshInput<'_>> = list.iter().map(|c| MeshInput { material: c.material, part: 0, positions: &c.positions, normals: &c.normals, uvs: &c.uvs, indices: &c.indices }).collect();
-        let extras: Vec<PieceExtra<'_>> = list.iter().map(|c| PieceExtra { colors: &c.colors, uv1: &c.uv1, uv2: &c.uv2 }).collect();
+        let inputs: Vec<MeshInput<'_>> = list
+            .iter()
+            .map(|c| MeshInput {
+                material: c.material,
+                part: 0,
+                positions: &c.positions,
+                normals: &c.normals,
+                uvs: &c.uvs,
+                indices: &c.indices,
+            })
+            .collect();
+        let extras: Vec<PieceExtra<'_>> = list
+            .iter()
+            .map(|c| PieceExtra {
+                colors: &c.colors,
+                uv1: &c.uv1,
+                uv2: &c.uv2,
+            })
+            .collect();
         let mut mesh = cook_mesh_ex(&inputs, &extras);
         // Vertex extras after the vertices, as `truck_model::cook` lays them out.
         let mut extra_offset = 0;
         if !mesh.vertices.is_empty() && mesh.extras.len() == mesh.vertices.len() {
             extra_offset = mesh.vertices.len() as u32;
             let e = std::mem::take(&mut mesh.extras);
-            mesh.vertices.extend(e.iter().map(|x| Vertex { pos: [f32::from_bits(u32::from_le_bytes(x.color)), x.uv1[0], x.uv1[1]], normal: x.uv2[0].to_bits(), uv: [x.uv2[1], f32::from_bits(x.spare)] }));
+            mesh.vertices.extend(e.iter().map(|x| Vertex {
+                pos: [
+                    f32::from_bits(u32::from_le_bytes(x.color)),
+                    x.uv1[0],
+                    x.uv1[1],
+                ],
+                normal: x.uv2[0].to_bits(),
+                uv: [x.uv2[1], f32::from_bits(x.spare)],
+            }));
         }
         let mut draws = Vec::new();
         for (si, s) in mesh.submeshes.iter().enumerate() {
-            if let Some(path) = model.desc.materials.get(look).and_then(|r| r.get(s.material as usize)).filter(|p| !p.is_empty()) {
+            if let Some(path) = model
+                .desc
+                .materials
+                .get(look)
+                .and_then(|r| r.get(s.material as usize))
+                .filter(|p| !p.is_empty())
+            {
                 draws.push((si as u32, mats.index(vfs, &resolve_material(&abs, path))));
             }
         }
         triangles += list.iter().map(|c| c.indices.len() / 3).sum::<usize>();
-        meshes.push(SharedMesh { key: path_hash(&format!("/play/cab/{pmd}#bone{bone}")), data: Arc::new(mesh) });
+        meshes.push(SharedMesh {
+            key: path_hash(&format!("/play/cab/{pmd}#bone{bone}")),
+            data: Arc::new(mesh),
+        });
         placed.push((bone, extra_offset, draws));
     }
-    let Finished { materials, textures, .. } = mats.finish(vfs, jobs, &mut notes);
+    let Finished {
+        materials,
+        textures,
+        ..
+    } = mats.finish(vfs, jobs, &mut notes);
     let (mesh_count, material_count) = (meshes.len(), materials.len());
-    let mut own = SharedChunk::new(meshes, materials, placed.len(), placed.iter().map(|p| p.2.len()).sum());
+    let mut own = SharedChunk::new(
+        meshes,
+        materials,
+        placed.len(),
+        placed.iter().map(|p| p.2.len()).sum(),
+    );
     let basis = Mat3::from_quat(rot);
     let mut parts = Vec::new();
     for (mesh, (bone, extras, draws)) in placed.iter().enumerate() {
@@ -299,7 +400,8 @@ fn build(vfs: &Vfs, jobs: &Jobs, unit: &Unit, pmd: &str, place: Option<(Vec3, Qu
     let first = chunk.append(own) as usize;
     parts.iter_mut().for_each(|p| p.0 += first);
 
-    let (mut forced, mut test_view, mut shot_at, mut log, mut camera) = ((None, None), false, None, None, None);
+    let (mut forced, mut test_view, mut shot_at, mut log, mut camera) =
+        ((None, None), false, None, None, None);
     let mut parking = false;
     let mut forced_steer = None;
     if let Ok(v) = std::env::var("OTS_CAB_TEST") {
@@ -321,7 +423,17 @@ fn build(vfs: &Vfs, jobs: &Jobs, unit: &Unit, pmd: &str, place: Option<(Vec3, Qu
             }
         }
     }
-    let bind_local: Vec<Affine3A> = model.bones.iter().map(|b| Affine3A::from_scale_rotation_translation(Vec3::from_array(b.scale) * b.sign, Quat::from_array(b.rotation).normalize(), Vec3::from_array(b.translation))).collect();
+    let bind_local: Vec<Affine3A> = model
+        .bones
+        .iter()
+        .map(|b| {
+            Affine3A::from_scale_rotation_translation(
+                Vec3::from_array(b.scale) * b.sign,
+                Quat::from_array(b.rotation).normalize(),
+                Vec3::from_array(b.translation),
+            )
+        })
+        .collect();
     let driven = tracks.iter().filter(|t| t.source.is_some()).count();
     println!(
         "cab: {pmd}: {} bones, {mesh_count} bone meshes, {triangles} triangles ({shared} with vertices on more than one bone), {material_count} materials, {textures} textures; {} clips, {driven} driven",
@@ -335,7 +447,11 @@ fn build(vfs: &Vfs, jobs: &Jobs, unit: &Unit, pmd: &str, place: Option<(Vec3, Qu
         place: (pos, basis),
         bone_names: model.bones.iter().map(|b| b.name.clone()).collect(),
         parent: model.bones.iter().map(|b| b.parent).collect(),
-        bind_inverse: model.bones.iter().map(|b| affine(&b.matrix_inverse)).collect(),
+        bind_inverse: model
+            .bones
+            .iter()
+            .map(|b| affine(&b.matrix_inverse))
+            .collect(),
         local: bind_local.clone(),
         world: bind_local.clone(),
         bind_local,
@@ -367,7 +483,10 @@ impl Cab {
 
     pub(super) fn bone_truck_pose(&self, bone: usize) -> (Vec3, Mat3) {
         let w = self.world[bone];
-        (self.place.0 + self.place.1 * Vec3::from(w.translation), self.place.1 * Mat3::from(w.matrix3))
+        (
+            self.place.0 + self.place.1 * Vec3::from(w.translation),
+            self.place.1 * Mat3::from(w.matrix3),
+        )
     }
 
     /// The test camera, if `OTS_CAB_TEST` names one: the eye in the truck's frame, the vertical angle and the pitch down.
@@ -381,10 +500,17 @@ impl Cab {
     fn position(&self, t: &Track, state: &TruckState, lights: bool) -> f32 {
         let value = match t.source {
             None => return t.rest,
-            Some(Source::Speed) => self.forced.0.map_or(state.speed.abs() * 3.6, |mph| mph * 1.609_344),
+            Some(Source::Speed) => self
+                .forced
+                .0
+                .map_or(state.speed.abs() * 3.6, |mph| mph * 1.609_344),
             Some(Source::Rpm) => self.forced.1.unwrap_or(state.rpm),
-            Some(Source::BrakePedal) => t.range.0 + state.brake.clamp(0.0, 1.0) * (t.range.1 - t.range.0),
-            Some(Source::Parking) => return f32::from(u8::from(self.parking || state.flags & 2 != 0)),
+            Some(Source::BrakePedal) => {
+                t.range.0 + state.brake.clamp(0.0, 1.0) * (t.range.1 - t.range.0)
+            }
+            Some(Source::Parking) => {
+                return f32::from(u8::from(self.parking || state.flags & 2 != 0));
+            }
             Some(Source::Lights) => return f32::from(u8::from(lights)),
             Some(Source::Wiper) => return self.wiper_phase.clamp(0.0, 1.0),
             Some(Source::WiperStick) => return self.wiper_stick.clamp(0.0, 1.0),
@@ -402,14 +528,22 @@ impl Cab {
             let a = (at as usize).min(t.frames.saturating_sub(2));
             let (b, f) = ((a + 1).min(t.frames - 1), at - a as f32);
             for (k, &bone) in t.bones.iter().enumerate() {
-                let (p, q) = (t.poses[a * t.bones.len() + k], t.poses[b * t.bones.len() + k]);
-                self.local[bone] = Affine3A::from_scale_rotation_translation(p.2.lerp(q.2, f), p.0.slerp(q.0, f), p.1.lerp(q.1, f));
+                let (p, q) = (
+                    t.poses[a * t.bones.len() + k],
+                    t.poses[b * t.bones.len() + k],
+                );
+                self.local[bone] = Affine3A::from_scale_rotation_translation(
+                    p.2.lerp(q.2, f),
+                    p.0.slerp(q.0, f),
+                    p.1.lerp(q.1, f),
+                );
             }
         }
         if let Some(s) = self.steering {
             // The wheel model rides this bone (`steering_wheel`). It turns about the bone's Y, which
             // points up the column at the driver: 900 degrees lock to lock (not read from the game yet).
-            self.local[s] = self.local[s] * Affine3A::from_rotation_y(-self.forced_steer.unwrap_or(state.steer) * 7.854);
+            self.local[s] = self.local[s]
+                * Affine3A::from_rotation_y(-self.forced_steer.unwrap_or(state.steer) * 7.854);
         }
         for i in 0..self.local.len() {
             self.world[i] = match self.parent[i] {
@@ -426,12 +560,22 @@ impl Cab {
     /// Valid after [`Cab::frame`] ran with `seated`.
     pub(super) fn steering_wheel(&self) -> Option<(Vec3, Mat3)> {
         let w = self.world[self.steering?];
-        Some((self.place.0 + self.place.1 * Vec3::from(w.translation), self.place.1 * Mat3::from(w.matrix3)))
+        Some((
+            self.place.0 + self.place.1 * Vec3::from(w.translation),
+            self.place.1 * Mat3::from(w.matrix3),
+        ))
     }
 
     /// Writes this frame's instances. Drawn from the driver's seat only. True when the
     /// test switch wants a picture of this frame.
-    pub(super) fn frame(&mut self, r: &mut Renderer, state: &TruckState, lights: bool, seated: bool, time_s: f64) -> bool {
+    pub(super) fn frame(
+        &mut self,
+        r: &mut Renderer,
+        state: &TruckState,
+        lights: bool,
+        seated: bool,
+        time_s: f64,
+    ) -> bool {
         wts_trace::span!("cab instruments");
         let _part = crate::spikes::Part::new("cab instruments");
         let t0 = self.log.map(|_| std::time::Instant::now());
@@ -440,16 +584,42 @@ impl Cab {
         }
         if self.log.is_some_and(|next| time_s >= next) {
             self.log = Some(time_s.floor() + 1.0);
-            println!("cab: update {:.1} us mean of {} frames", self.spent.0 * 1e6 / f64::from(self.spent.1.max(1)), self.spent.1);
+            println!(
+                "cab: update {:.1} us mean of {} frames",
+                self.spent.0 * 1e6 / f64::from(self.spent.1.max(1)),
+                self.spent.1
+            );
             self.spent = (0.0, 0);
-            let at = |key: &str| self.tracks.iter().find(|t| t.key == key).map_or(0.0, |t| self.position(t, state, lights));
-            println!("cab: t {time_s:.2} s  {:.1} mph (needle at {:.3} of its sweep)  {:.0} rpm ({:.3})  brake {:.2}  parking {}  lights {}  seated {seated}", state.speed.abs() * 2.236_936, at("speedometer_anim"), state.rpm, at("tachometer_anim"), state.brake, state.flags & 2 != 0, lights);
+            let at = |key: &str| {
+                self.tracks
+                    .iter()
+                    .find(|t| t.key == key)
+                    .map_or(0.0, |t| self.position(t, state, lights))
+            };
+            println!(
+                "cab: t {time_s:.2} s  {:.1} mph (needle at {:.3} of its sweep)  {:.0} rpm ({:.3})  brake {:.2}  parking {}  lights {}  seated {seated}",
+                state.speed.abs() * 2.236_936,
+                at("speedometer_anim"),
+                state.rpm,
+                at("tachometer_anim"),
+                state.brake,
+                state.flags & 2 != 0,
+                lights
+            );
         }
         let (pos, basis) = self.place;
         for &(instance, bone) in &self.parts {
             let skin = self.world[bone] * self.bind_inverse[bone];
-            let m = if seated { basis * Mat3::from(skin.matrix3) } else { Mat3::ZERO };
-            r.set_dynamic_instance(instance, (pos + basis * Vec3::from(skin.translation)).to_array(), m.to_cols_array_2d());
+            let m = if seated {
+                basis * Mat3::from(skin.matrix3)
+            } else {
+                Mat3::ZERO
+            };
+            r.set_dynamic_instance(
+                instance,
+                (pos + basis * Vec3::from(skin.translation)).to_array(),
+                m.to_cols_array_2d(),
+            );
         }
         if let Some(t0) = t0 {
             self.spent = (self.spent.0 + t0.elapsed().as_secs_f64(), self.spent.1 + 1);
@@ -465,28 +635,60 @@ pub(crate) fn probe(vfs: &Vfs, args: &[String]) -> Result<()> {
     let dir = format!("def/vehicle/truck/{truck}/interior");
     let file = match args.get(1) {
         Some(f) => f.clone(),
-        None => vfs.list(&dir).0.into_iter().find(|f| f.ends_with(".sii")).with_context(|| format!("{dir}: no interior"))?,
+        None => vfs
+            .list(&dir)
+            .0
+            .into_iter()
+            .find(|f| f.ends_with(".sii"))
+            .with_context(|| format!("{dir}: no interior"))?,
     };
-    let unit = wts_formats::defs::units(vfs, &format!("{dir}/{file}")).into_iter().find(|u| u.kind == "accessory_interior_data").with_context(|| format!("{dir}/{file}: no accessory_interior_data"))?;
+    let unit = wts_formats::defs::units(vfs, &format!("{dir}/{file}"))
+        .into_iter()
+        .find(|u| u.kind == "accessory_interior_data")
+        .with_context(|| format!("{dir}/{file}: no accessory_interior_data"))?;
     let pmd = text(&unit, "animated_model").context("no animated_model")?;
     let model = Model::load(vfs, pmd.trim_start_matches('/'))?;
     let (cuts, shared) = cut(&model);
-    println!("{pmd}: {} bones, {shared} triangles with vertices on more than one bone", model.bones.len());
+    println!(
+        "{pmd}: {} bones, {shared} triangles with vertices on more than one bone",
+        model.bones.len()
+    );
     for (i, b) in model.bones.iter().enumerate() {
         let m = affine(&b.matrix);
-        let t = cuts.get(&i).map_or(0, |l| l.iter().map(|c| c.indices.len() / 3).sum::<usize>());
-        println!("  bone {i:2} {:<12} parent {:<10} at {:7.3} {:7.3} {:7.3}  y axis {:6.3} {:6.3} {:6.3}  {t} triangles", b.name, b.parent.map_or("-", |p| model.bones[p].name.as_str()), m.translation.x, m.translation.y, m.translation.z, m.matrix3.y_axis.x, m.matrix3.y_axis.y, m.matrix3.y_axis.z);
+        let t = cuts
+            .get(&i)
+            .map_or(0, |l| l.iter().map(|c| c.indices.len() / 3).sum::<usize>());
+        println!(
+            "  bone {i:2} {:<12} parent {:<10} at {:7.3} {:7.3} {:7.3}  y axis {:6.3} {:6.3} {:6.3}  {t} triangles",
+            b.name,
+            b.parent.map_or("-", |p| model.bones[p].name.as_str()),
+            m.translation.x,
+            m.translation.y,
+            m.translation.z,
+            m.matrix3.y_axis.x,
+            m.matrix3.y_axis.y,
+            m.matrix3.y_axis.z
+        );
     }
     let mut notes = Vec::new();
     for t in tracks(vfs, &unit, model.bones.len(), &mut notes) {
-        println!("  clip {:<28} {} frames, values {} .. {}, rest {}, source {:?}", t.key, t.frames, t.range.0, t.range.1, t.rest, t.source);
+        println!(
+            "  clip {:<28} {} frames, values {} .. {}, rest {}, source {:?}",
+            t.key, t.frames, t.range.0, t.range.1, t.rest, t.source
+        );
         for (k, &bone) in t.bones.iter().enumerate() {
             let b = &model.bones[bone];
-            let bind = (Quat::from_array(b.rotation).normalize(), Vec3::from_array(b.translation));
+            let bind = (
+                Quat::from_array(b.rotation).normalize(),
+                Vec3::from_array(b.translation),
+            );
             let (first, last) = (t.poses[k], t.poses[(t.frames - 1) * t.bones.len() + k]);
             let mut sweep = 0.0;
             for f in 1..t.frames {
-                sweep += t.poses[(f - 1) * t.bones.len() + k].0.angle_between(t.poses[f * t.bones.len() + k].0).to_degrees();
+                sweep += t.poses[(f - 1) * t.bones.len() + k]
+                    .0
+                    .angle_between(t.poses[f * t.bones.len() + k].0)
+                    .to_degrees();
             }
             let (axis, _) = (last.0 * first.0.inverse()).to_axis_angle();
             println!(

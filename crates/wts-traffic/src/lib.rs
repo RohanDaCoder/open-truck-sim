@@ -15,8 +15,8 @@ pub mod density;
 pub mod follow;
 pub mod lanes;
 pub mod lateral;
-pub mod mix;
 pub mod limits;
+pub mod mix;
 pub mod params;
 pub mod signals;
 pub mod sim;
@@ -88,7 +88,11 @@ fn run(shared: &Shared) {
     wts_trace::zone!("traffic job");
     let (player, n, new_signals) = {
         let mut e = shared.exchange.lock().unwrap();
-        (e.player, e.steps_wanted.clamp(1, MAX_STEPS), e.new_signals.take())
+        (
+            e.player,
+            e.steps_wanted.clamp(1, MAX_STEPS),
+            e.new_signals.take(),
+        )
     };
     let mut sim = shared.sim.lock().unwrap();
     if let Some(s) = new_signals {
@@ -119,8 +123,30 @@ fn run(shared: &Shared) {
 
 impl Traffic {
     pub fn new(sim: Sim) -> Traffic {
-        let exchange = Exchange { player: Player::default(), steps_wanted: 0, new_signals: None, prev: [Pose::default(); MAX_VEHICLES], cur: [Pose::default(); MAX_VEHICLES], version: 0, time: 0.0, stats: Stats::default(), jobs: 0, job_us_sum: 0, job_us_max: 0 };
-        Traffic { shared: Arc::new(Shared { exchange: Mutex::new(exchange), sim: Mutex::new(sim), busy: AtomicBool::new(false) }), acc: 0.0, seen: 0, blend: 0.0, time: 0.0 }
+        let exchange = Exchange {
+            player: Player::default(),
+            steps_wanted: 0,
+            new_signals: None,
+            prev: [Pose::default(); MAX_VEHICLES],
+            cur: [Pose::default(); MAX_VEHICLES],
+            version: 0,
+            time: 0.0,
+            stats: Stats::default(),
+            jobs: 0,
+            job_us_sum: 0,
+            job_us_max: 0,
+        };
+        Traffic {
+            shared: Arc::new(Shared {
+                exchange: Mutex::new(exchange),
+                sim: Mutex::new(sim),
+                busy: AtomicBool::new(false),
+            }),
+            acc: 0.0,
+            seen: 0,
+            blend: 0.0,
+            time: 0.0,
+        }
     }
 
     /// The traffic clock the signals run on: the time of the latest finished step.
@@ -152,7 +178,9 @@ impl Traffic {
         };
         if start {
             let shared = self.shared.clone();
-            jobs.spawn_at(Priority::FrameCritical, "traffic step", move || run(&shared));
+            jobs.spawn_at(Priority::FrameCritical, "traffic step", move || {
+                run(&shared)
+            });
         }
         if version != self.seen {
             self.seen = version;
@@ -182,6 +210,11 @@ impl Traffic {
 
     pub fn report(&self) -> Report {
         let e = self.shared.exchange.lock().unwrap();
-        Report { stats: e.stats, jobs: e.jobs, step_us_mean: e.job_us_sum as f64 / e.stats.steps.max(1) as f64, job_us_max: e.job_us_max }
+        Report {
+            stats: e.stats,
+            jobs: e.jobs,
+            step_us_mean: e.job_us_sum as f64 / e.stats.steps.max(1) as f64,
+            job_us_max: e.job_us_max,
+        }
     }
 }

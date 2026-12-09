@@ -48,7 +48,11 @@ struct Free {
 }
 
 impl Free {
-    fn new(g: &YardGrid, keep_out: &dyn Fn([f64; 2]) -> bool, known_open: &dyn Fn([f64; 2]) -> bool) -> Free {
+    fn new(
+        g: &YardGrid,
+        keep_out: &dyn Fn([f64; 2]) -> bool,
+        known_open: &dyn Fn([f64; 2]) -> bool,
+    ) -> Free {
         let (r, n) = ((CLEAR_M / g.step).ceil() as isize, g.n as isize);
         let mut open = vec![true; g.n * g.n];
         for z in 0..n {
@@ -68,7 +72,10 @@ impl Free {
         }
         for z in 0..g.n {
             for x in 0..g.n {
-                let p = [g.origin_xz[0] + (x as f64 + 0.5) * g.step, g.origin_xz[1] + (z as f64 + 0.5) * g.step];
+                let p = [
+                    g.origin_xz[0] + (x as f64 + 0.5) * g.step,
+                    g.origin_xz[1] + (z as f64 + 0.5) * g.step,
+                ];
                 if open[z * g.n + x] && keep_out(p) {
                     open[z * g.n + x] = false;
                 } else if !open[z * g.n + x] && !g.blocked[z * g.n + x] && known_open(p) {
@@ -76,12 +83,24 @@ impl Free {
                 }
             }
         }
-        Free { origin: g.origin_xz, step: g.step, n: g.n, open }
+        Free {
+            origin: g.origin_xz,
+            step: g.step,
+            n: g.n,
+            open,
+        }
     }
 
     fn at(&self, p: [f64; 2]) -> bool {
-        let (x, z) = (((p[0] - self.origin[0]) / self.step).floor(), ((p[1] - self.origin[1]) / self.step).floor());
-        x >= 0.0 && z >= 0.0 && (x as usize) < self.n && (z as usize) < self.n && self.open[z as usize * self.n + x as usize]
+        let (x, z) = (
+            ((p[0] - self.origin[0]) / self.step).floor(),
+            ((p[1] - self.origin[1]) / self.step).floor(),
+        );
+        x >= 0.0
+            && z >= 0.0
+            && (x as usize) < self.n
+            && (z as usize) < self.n
+            && self.open[z as usize * self.n + x as usize]
     }
 
     /// The whole body is on open ground.
@@ -110,14 +129,24 @@ struct Node {
 /// ground (x, z). `keep_out` is ground the grid does not know of (the trailer). `known_open` is
 /// ground the truck's centre line may be on though something stands within the usual room of it
 /// (a way that is known to be driven: a place's own way out past a gate post).
-pub fn plan(grid: &YardGrid, shape: Shape, from: ([f64; 2], [f64; 2]), to: ([f64; 2], [f64; 2]), keep_out: &dyn Fn([f64; 2]) -> bool, known_open: &dyn Fn([f64; 2]) -> bool) -> Result<Vec<Stretch>, String> {
+pub fn plan(
+    grid: &YardGrid,
+    shape: Shape,
+    from: ([f64; 2], [f64; 2]),
+    to: ([f64; 2], [f64; 2]),
+    keep_out: &dyn Fn([f64; 2]) -> bool,
+    known_open: &dyn Fn([f64; 2]) -> bool,
+) -> Result<Vec<Stretch>, String> {
     let free = Free::new(grid, keep_out, known_open);
     if !free.body(to.0, to.1[0].atan2(to.1[1]), shape.body) {
         return Err("something stands where the way would end".into());
     }
     let width = (free.n as f64 * free.step / CELL).ceil() as usize;
     let key = |p: [f64; 2], a: f64| {
-        let (x, z) = (((p[0] - free.origin[0]) / CELL).floor(), ((p[1] - free.origin[1]) / CELL).floor());
+        let (x, z) = (
+            ((p[0] - free.origin[0]) / CELL).floor(),
+            ((p[1] - free.origin[1]) / CELL).floor(),
+        );
         (x >= 0.0 && z >= 0.0 && (x as usize) < width && (z as usize) < width).then(|| {
             let h = (a.rem_euclid(TAU) / TAU * HEADINGS as f64).floor() as usize % HEADINGS;
             (z as usize * width + x as usize) * HEADINGS + h
@@ -126,7 +155,13 @@ pub fn plan(grid: &YardGrid, shape: Shape, from: ([f64; 2], [f64; 2]), to: ([f64
     let goal_a = to.1[0].atan2(to.1[1]);
     let left = |p: [f64; 2]| (p[0] - to.0[0]).hypot(p[1] - to.0[1]);
     let mut best = vec![f32::MAX; width * width * HEADINGS];
-    let mut nodes = vec![Node { p: from.0, a: from.1[0].atan2(from.1[1]), reverse: false, prev: u32::MAX, cost: 0.0 }];
+    let mut nodes = vec![Node {
+        p: from.0,
+        a: from.1[0].atan2(from.1[1]),
+        reverse: false,
+        prev: u32::MAX,
+        cost: 0.0,
+    }];
     let mut heap = BinaryHeap::new();
     heap.push((Reverse((left(from.0) * 100.0) as u64), 0u32));
     while let Some((_, i)) = heap.pop() {
@@ -151,7 +186,10 @@ pub fn plan(grid: &YardGrid, shape: Shape, from: ([f64; 2], [f64; 2]), to: ([f64
             for w in chain.windows(2) {
                 let (a, b) = (&nodes[w[0] as usize], &nodes[w[1] as usize]);
                 if out.last().is_none_or(|s| s.reverse != b.reverse) {
-                    out.push(Stretch { reverse: b.reverse, pts: vec![a.p] });
+                    out.push(Stretch {
+                        reverse: b.reverse,
+                        pts: vec![a.p],
+                    });
                 }
                 if let Some(s) = out.last_mut() {
                     s.pts.push(b.p);
@@ -167,40 +205,76 @@ pub fn plan(grid: &YardGrid, shape: Shape, from: ([f64; 2], [f64; 2]), to: ([f64
                 let sign = if back { -1.0 } else { 1.0 };
                 let da = turn * STEP / shape.radius * sign;
                 let mid = a + da * 0.5;
-                let q = [p[0] + sign * STEP * mid.sin(), p[1] + sign * STEP * mid.cos()];
+                let q = [
+                    p[0] + sign * STEP * mid.sin(),
+                    p[1] + sign * STEP * mid.cos(),
+                ];
                 let half = [(p[0] + q[0]) * 0.5, (p[1] + q[1]) * 0.5];
                 if !free.body(q, a + da, shape.body) || !free.body(half, mid, shape.body) {
                     continue;
                 }
                 let Some(k) = key(q, a + da) else { continue };
-                let g = cost + (STEP * if back { 3.0 } else { 1.0 } + if !first && back != reverse { 8.0 } else { 0.0 } + if turn != 0.0 { 0.2 } else { 0.0 }) as f32;
+                let g = cost
+                    + (STEP * if back { 3.0 } else { 1.0 }
+                        + if !first && back != reverse { 8.0 } else { 0.0 }
+                        + if turn != 0.0 { 0.2 } else { 0.0 }) as f32;
                 if g < best[k] {
                     best[k] = g;
-                    nodes.push(Node { p: q, a: a + da, reverse: back, prev: i, cost: g });
-                    heap.push((Reverse(((f64::from(g) + left(q)) * 100.0) as u64), (nodes.len() - 1) as u32));
+                    nodes.push(Node {
+                        p: q,
+                        a: a + da,
+                        reverse: back,
+                        prev: i,
+                        cost: g,
+                    });
+                    heap.push((
+                        Reverse(((f64::from(g) + left(q)) * 100.0) as u64),
+                        (nodes.len() - 1) as u32,
+                    ));
                 }
             }
         }
     }
-    Err(format!("the search ran out after {} places{}", nodes.len(), if free.body(from.0, from.1[0].atan2(from.1[1]), shape.body) { "" } else { " (the truck starts closer to something than the way may come)" }))
+    Err(format!(
+        "the search ran out after {} places{}",
+        nodes.len(),
+        if free.body(from.0, from.1[0].atan2(from.1[1]), shape.body) {
+            ""
+        } else {
+            " (the truck starts closer to something than the way may come)"
+        }
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const TRUCK: Shape = Shape { body: (-5.0, 4.5), radius: 10.0 };
+    const TRUCK: Shape = Shape {
+        body: (-5.0, 4.5),
+        radius: 10.0,
+    };
 
     fn grid(blocked: impl Fn(f64, f64) -> bool) -> YardGrid {
         let n = 160;
-        let cells = (0..n * n).map(|i| blocked((i % n) as f64 * 0.5 + 0.25, (i / n) as f64 * 0.5 + 0.25)).collect();
+        let cells = (0..n * n)
+            .map(|i| blocked((i % n) as f64 * 0.5 + 0.25, (i / n) as f64 * 0.5 + 0.25))
+            .collect();
         YardGrid::new([0.0, 0.0], 0.5, n, cells)
     }
 
     #[test]
     fn turns_around_on_open_ground() {
         // Facing +z at the goal's place, to stand there facing -z: it has to turn around.
-        let way = plan(&grid(|_, _| false), TRUCK, ([40.0, 30.0], [0.0, 1.0]), ([40.0, 30.0], [0.0, -1.0]), &|_| false, &|_| false).expect("a way");
+        let way = plan(
+            &grid(|_, _| false),
+            TRUCK,
+            ([40.0, 30.0], [0.0, 1.0]),
+            ([40.0, 30.0], [0.0, -1.0]),
+            &|_| false,
+            &|_| false,
+        )
+        .expect("a way");
         let end = way.last().and_then(|s| s.pts.last()).copied().unwrap();
         assert!((end[0] - 40.0).hypot(end[1] - 30.0) < 2.1);
         assert!(way.iter().all(|s| s.pts.len() >= 2));
@@ -210,9 +284,31 @@ mod tests {
     fn goes_around_a_wall_and_finds_none_through_one() {
         // A wall across x = 40 with a gap at z 60..70.
         let gap = grid(|x, z| (x - 40.0).abs() < 1.0 && !(60.0..70.0).contains(&z));
-        let way = plan(&gap, TRUCK, ([20.0, 20.0], [1.0, 0.0]), ([60.0, 20.0], [1.0, 0.0]), &|_| false, &|_| false).expect("a way through the gap");
-        assert!(way.iter().flat_map(|s| &s.pts).any(|p| (p[0] - 40.0).abs() < 3.0 && (58.0..72.0).contains(&p[1])));
+        let way = plan(
+            &gap,
+            TRUCK,
+            ([20.0, 20.0], [1.0, 0.0]),
+            ([60.0, 20.0], [1.0, 0.0]),
+            &|_| false,
+            &|_| false,
+        )
+        .expect("a way through the gap");
+        assert!(
+            way.iter()
+                .flat_map(|s| &s.pts)
+                .any(|p| (p[0] - 40.0).abs() < 3.0 && (58.0..72.0).contains(&p[1]))
+        );
         let shut = grid(|x, _| (x - 40.0).abs() < 1.0);
-        assert!(plan(&shut, TRUCK, ([20.0, 20.0], [1.0, 0.0]), ([60.0, 20.0], [1.0, 0.0]), &|_| false, &|_| false).is_err());
+        assert!(
+            plan(
+                &shut,
+                TRUCK,
+                ([20.0, 20.0], [1.0, 0.0]),
+                ([60.0, 20.0], [1.0, 0.0]),
+                &|_| false,
+                &|_| false
+            )
+            .is_err()
+        );
     }
 }

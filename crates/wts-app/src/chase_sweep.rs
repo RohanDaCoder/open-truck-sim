@@ -38,7 +38,11 @@ pub fn sphere_triangle(o: Vec3, d: Vec3, max: f32, r: f32, tri: [Vec3; 3]) -> Op
         }
         let (w, de) = (o - p, d.dot(e));
         let we = w.dot(e);
-        if let Some(t) = smaller_root(ee - de * de, ee * w.dot(d) - we * de, ee * (w.length_squared() - r * r) - we * we) {
+        if let Some(t) = smaller_root(
+            ee - de * de,
+            ee * w.dot(d) - we * de,
+            ee * (w.length_squared() - r * r) - we * we,
+        ) {
             let along = (we + t * de) / ee;
             if (0.0..=1.0).contains(&along) {
                 best = best.min(t);
@@ -95,19 +99,30 @@ fn closest(p: Vec3, [a, b, c]: [Vec3; 3]) -> Vec3 {
 mod tests {
     use super::*;
 
-    const TRI: [Vec3; 3] = [Vec3::new(-1.0, -1.0, 5.0), Vec3::new(1.0, -1.0, 5.0), Vec3::new(0.0, 1.0, 5.0)];
+    const TRI: [Vec3; 3] = [
+        Vec3::new(-1.0, -1.0, 5.0),
+        Vec3::new(1.0, -1.0, 5.0),
+        Vec3::new(0.0, 1.0, 5.0),
+    ];
 
     #[test]
     fn face_edge_miss_and_start_overlap() {
         // Head on: the centre stops one radius short, from either side.
         assert!((sphere_triangle(Vec3::ZERO, Vec3::Z, 10.0, 0.3, TRI).unwrap() - 4.7).abs() < 1e-5);
-        assert!((sphere_triangle(Vec3::new(0.0, 0.0, 9.0), Vec3::NEG_Z, 10.0, 0.3, TRI).unwrap() - 3.7).abs() < 1e-5);
+        assert!(
+            (sphere_triangle(Vec3::new(0.0, 0.0, 9.0), Vec3::NEG_Z, 10.0, 0.3, TRI).unwrap() - 3.7)
+                .abs()
+                < 1e-5
+        );
         // 0.18 m below the bottom edge: a ray misses, the sphere clips the edge at z = 5 - 0.24.
         let low = Vec3::new(0.0, -1.18, 0.0);
         assert!((sphere_triangle(low, Vec3::Z, 10.0, 0.3, TRI).unwrap() - 4.76).abs() < 1e-5);
         assert!(sphere_triangle(Vec3::new(0.0, -1.4, 0.0), Vec3::Z, 10.0, 0.3, TRI).is_none());
         assert!(sphere_triangle(Vec3::ZERO, Vec3::Z, 4.6, 0.3, TRI).is_none());
-        assert_eq!(sphere_triangle(Vec3::new(0.0, 0.0, 5.1), Vec3::Z, 10.0, 0.3, TRI), Some(0.0));
+        assert_eq!(
+            sphere_triangle(Vec3::new(0.0, 0.0, 5.1), Vec3::Z, 10.0, 0.3, TRI),
+            Some(0.0)
+        );
     }
 
     /// Against a march of the nearest-point distance, which knows nothing of faces, edges or corners.
@@ -127,7 +142,9 @@ mod tests {
             let o = v() * 2.0;
             let d = (v() * 0.4 - o).normalize();
             let (r, step) = (0.3, 0.0005);
-            let march = (0..24_000).map(|i| i as f32 * step).find(|&t| closest(o + d * t, tri).distance(o + d * t) <= r);
+            let march = (0..24_000)
+                .map(|i| i as f32 * step)
+                .find(|&t| closest(o + d * t, tri).distance(o + d * t) <= r);
             let got = sphere_triangle(o, d, 12.0, r, tri);
             match (march, got) {
                 (Some(m), Some(g)) => {
@@ -136,7 +153,10 @@ mod tests {
                 }
                 (None, None) => {}
                 // A graze thinner than the march can see.
-                (None, Some(g)) => assert!(closest(o + d * g, tri).distance(o + d * g) <= r + 1e-3, "case {case}: sweep {g}"),
+                (None, Some(g)) => assert!(
+                    closest(o + d * g, tri).distance(o + d * g) <= r + 1e-3,
+                    "case {case}: sweep {g}"
+                ),
                 (Some(m), None) => panic!("case {case}: march {m}, sweep missed"),
             }
         }

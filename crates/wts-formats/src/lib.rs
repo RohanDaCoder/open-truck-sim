@@ -20,9 +20,9 @@ pub mod defs;
 pub mod hashfs1;
 pub mod locator;
 pub mod material;
+pub mod model;
 pub mod modpack;
 pub mod stock;
-pub mod model;
 pub mod texture;
 pub mod vfs;
 pub mod zipmod;
@@ -38,7 +38,10 @@ pub fn token(text: &str) -> u64 {
     let mut value = 0u64;
     let mut scale = 1u64;
     for c in text.bytes() {
-        let digit = CHARS.iter().position(|&x| x == c).map_or(0, |p| p as u64 + 1);
+        let digit = CHARS
+            .iter()
+            .position(|&x| x == c)
+            .map_or(0, |p| p as u64 + 1);
         value = value.wrapping_add(digit.wrapping_mul(scale));
         scale = scale.wrapping_mul(38);
     }
@@ -99,7 +102,15 @@ mod tests {
 
     #[test]
     fn reduced_names_follow_the_spec() {
-        for (name, want) in [("_colstand", "_stand"), ("_colmount1", "_mount1"), ("_logo_c1", "_logo"), ("_coll_awning", "_l_awning"), ("_front", "_front"), ("part2", "part2"), ("_colx_c1", "_x_c1")] {
+        for (name, want) in [
+            ("_colstand", "_stand"),
+            ("_colmount1", "_mount1"),
+            ("_logo_c1", "_logo"),
+            ("_coll_awning", "_l_awning"),
+            ("_front", "_front"),
+            ("part2", "part2"),
+            ("_colx_c1", "_x_c1"),
+        ] {
             assert_eq!(reduced_part_name(name), want, "{name}");
         }
     }

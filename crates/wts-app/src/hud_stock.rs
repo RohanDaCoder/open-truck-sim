@@ -80,7 +80,9 @@ fn weight_byte(x: f32) -> u32 {
 /// 2.6: per-channel byte blend from `a` toward `b` with weight `t` (not clamped first).
 pub fn blend(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
     let (fb, fa) = (weight_byte(t), weight_byte(1.0 - t));
-    std::array::from_fn(|c| (u32::from(a[c]) * fa / 255 + u32::from(b[c]) * fb / 255).min(255) as u8)
+    std::array::from_fn(|c| {
+        (u32::from(a[c]) * fa / 255 + u32::from(b[c]) * fb / 255).min(255) as u8
+    })
 }
 
 /// hud-complete.md 4.3: the speed text's colour from the truck's speed `mps` (m/s). `warning` is `g_hud_speed_warning`
@@ -88,7 +90,9 @@ pub fn blend(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
 /// (warning + N) < trunc(F x |v| x 3.6), the TRUNCATED speed; the ramp t = (F x v_kmh - (warning + N)) / (F x 8.04672)
 /// uses the UNROUNDED speed and is not clamped.
 pub fn speed_colour(mps: f32, limit: Option<u32>, warning: i32, factor: f32) -> [u8; 4] {
-    let Some(limit) = limit.filter(|_| warning >= 0) else { return WHITE };
+    let Some(limit) = limit.filter(|_| warning >= 0) else {
+        return WHITE;
+    };
     let threshold = i64::from(limit) + i64::from(warning);
     let v_kmh = mps.abs() * 3.6;
     if threshold >= (factor * v_kmh) as i64 {
@@ -120,12 +124,32 @@ pub fn map_bottom(strip_text_height: Option<f32>) -> f32 {
 /// hud-complete.md 4.6: the ETA strip's text after its icon: "<arrival clock>; <time left>; <distance> <unit>".
 /// `now_min` game minutes, `left_s` and `metres` the GPS route's shown pair (consumed, not recomputed), `miles` from
 /// `g_mph`, `clock24` from `g_clock_24`. Minutes and km round half up; the distance is km first, then x F, truncated.
-pub fn write_strip<W: Write>(out: &mut W, now_min: u64, left_s: f64, metres: f64, miles: bool, clock24: bool, zone: Option<&str>) {
+pub fn write_strip<W: Write>(
+    out: &mut W,
+    now_min: u64,
+    left_s: f64,
+    metres: f64,
+    miles: bool,
+    clock24: bool,
+    zone: Option<&str>,
+) {
     let left_min = round_minutes(left_s);
-    write_clock(out, local_minutes(now_min + left_min, 0, TIME_ZONES), clock24, zone, TIME_ZONES);
+    write_clock(
+        out,
+        local_minutes(now_min + left_min, 0, TIME_ZONES),
+        clock24,
+        zone,
+        TIME_ZONES,
+    );
     let _ = out.write_str(STRIP_SEPARATOR);
     write_minutes(out, left_min);
-    let _ = write!(out, "{}{} {}", STRIP_SEPARATOR, wts_nav::gps::shown::strip_distance(metres, miles), if miles { "mi" } else { "km" });
+    let _ = write!(
+        out,
+        "{}{} {}",
+        STRIP_SEPARATOR,
+        wts_nav::gps::shown::strip_distance(metres, miles),
+        if miles { "mi" } else { "km" }
+    );
 }
 
 /// hud-complete.md 6.1: money with the plus flag on, for the change display: "+$500", "-$350", "$0".
@@ -161,7 +185,11 @@ impl Finances {
 
     pub fn frame(&mut self, balance: i64, dt_us: i64) -> MoneyShown {
         let Some(timer) = self.timer_us.as_mut() else {
-            *self = Finances { base: balance, last: balance, timer_us: Some(0) };
+            *self = Finances {
+                base: balance,
+                last: balance,
+                timer_us: Some(0),
+            };
             return MoneyShown::Balance(balance);
         };
         if *timer > 0 {
@@ -219,7 +247,11 @@ pub fn write_mass<W: Write>(out: &mut W, kg: f32, mode: u8) {
 
 /// 2.3 and 2.4: "H h M min" (hours unpadded, minutes not zero padded); at 59 minutes or fewer only the minutes.
 pub fn write_minutes<W: Write>(out: &mut W, minutes: u64) {
-    let _ = if minutes > 59 { write!(out, "{} h {} min", minutes / 60, minutes % 60) } else { write!(out, "{minutes} min") };
+    let _ = if minutes > 59 {
+        write!(out, "{} h {} min", minutes / 60, minutes % 60)
+    } else {
+        write!(out, "{minutes} min")
+    };
 }
 
 /// 2.3: the job card's time line from the signed whole minutes left: white without a sign while >= 0, red with "+" and
@@ -265,7 +297,13 @@ pub fn local_minutes(base: u64, zone_hours: i32, time_zones: u8) -> u64 {
 
 /// 2.5: "<weekday> <h>:<mm> <am|pm>" (ATS) or "<weekday> <hh>:<mm>" (ETS2), then the zone name when `g_time_zones` > 1.
 /// Weekday = (minutes / 1440) mod 7, 0 = Monday.
-pub fn write_clock<W: Write>(out: &mut W, local: u64, metric: bool, zone: Option<&str>, time_zones: u8) {
+pub fn write_clock<W: Write>(
+    out: &mut W,
+    local: u64,
+    metric: bool,
+    zone: Option<&str>,
+    time_zones: u8,
+) {
     const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
     let day = DAYS[((local / 1440) % 7) as usize];
     let (h, m) = ((local % 1440) / 60, local % 60);
@@ -273,7 +311,11 @@ pub fn write_clock<W: Write>(out: &mut W, local: u64, metric: bool, zone: Option
         write!(out, "{day} {h:02}:{m:02}")
     } else {
         let h12 = if h % 12 == 0 { 12 } else { h % 12 };
-        write!(out, "{day} {h12}:{m:02} {}", if h < 12 { "am" } else { "pm" })
+        write!(
+            out,
+            "{day} {h12}:{m:02} {}",
+            if h < 12 { "am" } else { "pm" }
+        )
     };
     if let Some(z) = zone.filter(|z| time_zones > 1 && !z.is_empty()) {
         let _ = write!(out, " {z}");
@@ -283,7 +325,11 @@ pub fn write_clock<W: Write>(out: &mut W, local: u64, metric: bool, zone: Option
 /// 3: the dial: (step rpm, full scale rpm, label divisor). Step 1000 with labels in thousands above 3500 rpm, else 500
 /// in hundreds; ticks = ceil(limit / step) + 1, raised to an odd count; full scale = (ticks - 1) x step.
 pub fn dial(rpm_limit: f32) -> (f32, f32, f32) {
-    let (step, divisor) = if rpm_limit > 3500.0 { (1000.0, 1000.0) } else { (500.0, 100.0) };
+    let (step, divisor) = if rpm_limit > 3500.0 {
+        (1000.0, 1000.0)
+    } else {
+        (500.0, 100.0)
+    };
     let mut ticks = (rpm_limit.max(0.0) / step).ceil() as u32 + 1;
     if ticks % 2 == 0 {
         ticks += 1;
@@ -303,7 +349,15 @@ pub fn fuel_warning(v: f32, tank_l: f32, adblue_tank_l: f32, adblue_consumption:
 
 /// 2.9: the gear's name for signed index g (no names from the transmission file: those are handed in as `named`).
 /// `reverse` = R, `crawl_f` / `crawl_r` = forward and reverse crawler counts, `auto_prefix` writes "A<n>".
-pub fn write_gear<W: Write>(out: &mut W, g: i32, named: Option<&str>, reverse: u32, crawl_f: u32, crawl_r: u32, auto_prefix: bool) {
+pub fn write_gear<W: Write>(
+    out: &mut W,
+    g: i32,
+    named: Option<&str>,
+    reverse: u32,
+    crawl_f: u32,
+    crawl_r: u32,
+    auto_prefix: bool,
+) {
     if let Some(n) = named {
         let _ = out.write_str(n);
         return;
@@ -325,7 +379,11 @@ pub fn write_gear<W: Write>(out: &mut W, g: i32, named: Option<&str>, reverse: u
         g => {
             let g = g as u32;
             if g > crawl_f {
-                if auto_prefix { write!(out, "A{}", g - crawl_f) } else { write!(out, "{}", g - crawl_f) }
+                if auto_prefix {
+                    write!(out, "A{}", g - crawl_f)
+                } else {
+                    write!(out, "{}", g - crawl_f)
+                }
             } else if crawl_f > 1 {
                 write!(out, "C{g}")
             } else {
@@ -344,7 +402,11 @@ pub fn fatigue(x: f32) -> (f32, bool) {
 /// or below. Returns whether it is red (text `clr_red`, icon `clr_red`; else text `clr_txt`, icon `clr_white`).
 pub fn write_break<W: Write>(out: &mut W, y: i64) -> bool {
     let y = y.max(0) as u64;
-    let _ = if y <= 59 { write!(out, "{y} min") } else { write!(out, "{} h", (y + 30) / 60) };
+    let _ = if y <= 59 {
+        write!(out, "{y} min")
+    } else {
+        write!(out, "{} h", (y + 30) / 60)
+    };
     y == 0
 }
 
@@ -383,7 +445,11 @@ impl DamageBar {
     /// Once a frame with this frame's polled percent and the frame time in µs.
     pub fn frame(&mut self, now: u32, dt_us: i64) {
         if !self.shown {
-            *self = DamageBar { v: [now; 3], shown: true, ..DamageBar::default() };
+            *self = DamageBar {
+                v: [now; 3],
+                shown: true,
+                ..DamageBar::default()
+            };
             return;
         }
         match self.state {
@@ -402,7 +468,8 @@ impl DamageBar {
                     self.state = 0;
                 } else if elapsed > Self::DELAY_US {
                     let f = (elapsed - Self::DELAY_US) as f64 / Self::MOVE_US as f64;
-                    self.v[2] = ((1.0 - f) * f64::from(self.v[0]) + f * f64::from(self.v[1])) as u32;
+                    self.v[2] =
+                        ((1.0 - f) * f64::from(self.v[0]) + f * f64::from(self.v[1])) as u32;
                 }
             }
             _ => {}
@@ -423,7 +490,11 @@ impl DamageBar {
     /// Widths of the amber (new, [1]) and red (shown, [2]) layers as fractions of the bar; state 0 draws both at [1].
     pub fn layers(&self) -> (f32, f32) {
         let w = |p: u32| (p as f32 / 100.0).clamp(0.0, 1.0);
-        if self.state == 0 { (w(self.v[1]), w(self.v[1])) } else { (w(self.v[1]), w(self.v[2])) }
+        if self.state == 0 {
+            (w(self.v[1]), w(self.v[1]))
+        } else {
+            (w(self.v[1]), w(self.v[2]))
+        }
     }
 }
 
@@ -445,7 +516,11 @@ impl DamageCache {
     /// Once a frame; returns the event to send, if any.
     pub fn frame(&mut self, v: u32, dt_us: i64) -> Option<(u32, u32)> {
         if !self.started {
-            *self = DamageCache { value: v, started: true, ..DamageCache::default() };
+            *self = DamageCache {
+                value: v,
+                started: true,
+                ..DamageCache::default()
+            };
             return None;
         }
         let mut event = None;
@@ -478,7 +553,11 @@ pub mod feed {
 
     static FUEL: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
     static FUEL_WARN: AtomicU32 = AtomicU32::new(0);
-    static DAMAGE: [AtomicU32; 3] = [AtomicU32::new(f32::NAN.to_bits()), AtomicU32::new(f32::NAN.to_bits()), AtomicU32::new(f32::NAN.to_bits())];
+    static DAMAGE: [AtomicU32; 3] = [
+        AtomicU32::new(f32::NAN.to_bits()),
+        AtomicU32::new(f32::NAN.to_bits()),
+        AtomicU32::new(f32::NAN.to_bits()),
+    ];
     static FATIGUE: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
     static BREAK_MIN: AtomicI32 = AtomicI32::new(i32::MIN);
     static JOB_MIN: AtomicI32 = AtomicI32::new(i32::MIN);
@@ -488,7 +567,10 @@ pub mod feed {
     /// hud.rs at start: the transmission's reverse count and crawler counts (2.9). The crawler counts are not read
     /// from the transmission files yet (the spec does not name the attributes), so callers pass 0.
     pub fn gearbox(reverse: u32, crawl_f: u32, crawl_r: u32) {
-        GEARBOX.store(reverse.min(255) | crawl_f.min(255) << 8 | crawl_r.min(255) << 16, Relaxed);
+        GEARBOX.store(
+            reverse.min(255) | crawl_f.min(255) << 8 | crawl_r.min(255) << 16,
+            Relaxed,
+        );
     }
     pub fn gearbox_now() -> (u32, u32, u32) {
         let g = GEARBOX.load(Relaxed);
@@ -511,8 +593,15 @@ pub mod feed {
     static MPH_CVAR: AtomicU32 = AtomicU32::new(u32::MAX);
     /// Play hook (play.rs, before the save hook takes `--profile DIR`): reads `g_mph` from `DIR/config.cfg`.
     pub fn profile_units(args: &[String]) {
-        let Some(dir) = args.iter().position(|a| a == "--profile").and_then(|i| args.get(i + 1)) else { return };
-        let text = std::fs::read_to_string(std::path::Path::new(dir).join("config.cfg")).unwrap_or_default();
+        let Some(dir) = args
+            .iter()
+            .position(|a| a == "--profile")
+            .and_then(|i| args.get(i + 1))
+        else {
+            return;
+        };
+        let text = std::fs::read_to_string(std::path::Path::new(dir).join("config.cfg"))
+            .unwrap_or_default();
         if let Some(v) = super::cvar(&text, "g_mph") {
             MPH_CVAR.store(u32::from(v != "0"), Relaxed);
         }
@@ -575,7 +664,10 @@ pub mod feed {
     static TRAILER: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
     #[allow(dead_code)] // called by the rules hook
     pub fn trailer(present: bool, cargo_kg: f32) {
-        TRAILER.store(if present { cargo_kg.max(0.0) } else { -1.0f32 }.to_bits(), Relaxed);
+        TRAILER.store(
+            if present { cargo_kg.max(0.0) } else { -1.0f32 }.to_bits(),
+            Relaxed,
+        );
     }
     /// (trailer reference set, its cargo kg), or None while nothing has been handed in.
     pub fn trailer_now() -> Option<(bool, f32)> {
@@ -587,7 +679,7 @@ pub mod feed {
     }
 
     /// Rules hook: fuel fraction v (1 = full) and the warning of 2.8.
-#[allow(dead_code)] // called by other lanes' hooks (see the module doc)
+    #[allow(dead_code)] // called by other lanes' hooks (see the module doc)
     pub fn fuel(v: f32, warning: bool) {
         FUEL.store(v.to_bits(), Relaxed);
         FUEL_WARN.store(u32::from(warning), Relaxed);
@@ -597,29 +689,36 @@ pub mod feed {
     }
 
     /// Rules hook: truck (already the max of 2.2), trailer and cargo damage fractions.
-#[allow(dead_code)] // called by other lanes' hooks (see the module doc)
+    #[allow(dead_code)] // called by other lanes' hooks (see the module doc)
     pub fn damage(truck: f32, trailer: f32, cargo: f32) {
         for (a, v) in DAMAGE.iter().zip([truck, trailer, cargo]) {
             a.store(v.to_bits(), Relaxed);
         }
     }
     pub fn damage_now() -> Option<[f32; 3]> {
-        let v = [get(&DAMAGE[0])?, get(&DAMAGE[1]).unwrap_or(0.0), get(&DAMAGE[2]).unwrap_or(0.0)];
+        let v = [
+            get(&DAMAGE[0])?,
+            get(&DAMAGE[1]).unwrap_or(0.0),
+            get(&DAMAGE[2]).unwrap_or(0.0),
+        ];
         Some(v)
     }
 
     /// Rules hook, 2.10: x = fatigue / max driving time, y = minutes to the mandatory break.
-#[allow(dead_code)] // called by other lanes' hooks (see the module doc)
+    #[allow(dead_code)] // called by other lanes' hooks (see the module doc)
     pub fn fatigue(x: f32, y: i32) {
         FATIGUE.store(x.to_bits(), Relaxed);
         BREAK_MIN.store(y, Relaxed);
     }
     pub fn fatigue_now() -> Option<(f32, i32)> {
-        Some((get(&FATIGUE)?, Some(BREAK_MIN.load(Relaxed)).filter(|&y| y != i32::MIN)?))
+        Some((
+            get(&FATIGUE)?,
+            Some(BREAK_MIN.load(Relaxed)).filter(|&y| y != i32::MIN)?,
+        ))
     }
 
     /// Job lane, 2.3: the job's signed whole minutes left (negative: late); `None` when the job has no deadline.
-#[allow(dead_code)] // called by other lanes' hooks (see the module doc)
+    #[allow(dead_code)] // called by other lanes' hooks (see the module doc)
     pub fn job_minutes(m: Option<i32>) {
         JOB_MIN.store(m.unwrap_or(i32::MIN), Relaxed);
     }
@@ -676,8 +775,16 @@ mod tests {
 
     #[test]
     fn eta_modes_and_rounding() {
-        assert_eq!([next_eta_mode(0), next_eta_mode(1), next_eta_mode(2)], [1, 2, 1]);
-        assert!(strip_shown(true, 3, 1) && !strip_shown(true, 2, 1) && !strip_shown(true, 3, 0) && !strip_shown(false, 3, 2));
+        assert_eq!(
+            [next_eta_mode(0), next_eta_mode(1), next_eta_mode(2)],
+            [1, 2, 1]
+        );
+        assert!(
+            strip_shown(true, 3, 1)
+                && !strip_shown(true, 2, 1)
+                && !strip_shown(true, 3, 0)
+                && !strip_shown(false, 3, 2)
+        );
         assert_eq!(round_minutes(89.9), 1);
         assert_eq!(round_minutes(29.9), 0);
         assert_eq!(round_minutes(30.0), 1);
@@ -687,11 +794,26 @@ mod tests {
     fn clock_with_zones() {
         // Friday 9:40 = day 4.
         let base = 4 * 1440 + 9 * 60 + 40;
-        assert_eq!(text(|b| write_clock(b, local_minutes(base, -8, 0), false, Some("PDT"), 0)), "Fri 9:40 am");
-        assert_eq!(text(|b| write_clock(b, local_minutes(base, -8, 1), false, Some("PDT"), 1)), "Fri 1:40 am");
-        assert_eq!(text(|b| write_clock(b, local_minutes(base, -10, 2), false, Some("PDT"), 2)), "Thu 11:40 pm PDT");
-        assert_eq!(text(|b| write_clock(b, 13 * 60 + 5, true, None, 2)), "Mon 13:05");
-        assert_eq!(text(|b| write_clock(b, 12 * 60, false, None, 0)), "Mon 12:00 pm");
+        assert_eq!(
+            text(|b| write_clock(b, local_minutes(base, -8, 0), false, Some("PDT"), 0)),
+            "Fri 9:40 am"
+        );
+        assert_eq!(
+            text(|b| write_clock(b, local_minutes(base, -8, 1), false, Some("PDT"), 1)),
+            "Fri 1:40 am"
+        );
+        assert_eq!(
+            text(|b| write_clock(b, local_minutes(base, -10, 2), false, Some("PDT"), 2)),
+            "Thu 11:40 pm PDT"
+        );
+        assert_eq!(
+            text(|b| write_clock(b, 13 * 60 + 5, true, None, 2)),
+            "Mon 13:05"
+        );
+        assert_eq!(
+            text(|b| write_clock(b, 12 * 60, false, None, 0)),
+            "Mon 12:00 pm"
+        );
     }
 
     #[test]
@@ -748,7 +870,6 @@ mod tests {
         assert!(write_break(&mut b, -5));
         assert_eq!(b.as_str(), "0 min");
     }
-
 }
 
 #[cfg(test)]
@@ -761,7 +882,6 @@ mod limit_and_prefix_tests {
         assert!(!auto_prefix(1) && !auto_prefix(2));
         assert!(auto_prefix(7)); // clamped to 3, as stock clamps g_trans
     }
-
 }
 
 /// The value of `uset <name> "<value>"` in a `config.cfg` text (the last one wins, as the game reads the file in order).
@@ -769,7 +889,8 @@ pub fn cvar<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     text.lines()
         .filter_map(|l| {
             let mut w = l.split_whitespace();
-            (w.next()? == "uset" && w.next()? == name).then(|| w.next().map(|v| v.trim_matches('"')))?
+            (w.next()? == "uset" && w.next()? == name)
+                .then(|| w.next().map(|v| v.trim_matches('"')))?
         })
         .last()
 }
@@ -783,9 +904,11 @@ mod units_tests {
         assert_eq!(super::cvar(cfg, "g_pounds"), None);
         // km/h: 55 mph lane (24.5872 m/s) reads 89 on the sign, a 100 km/h speed 100.
         assert_eq!(super::display_speed(24.5872, super::unit_factor(true)), 89);
-        assert_eq!(super::display_speed(100.0 / 3.6, super::unit_factor(true)), 100);
+        assert_eq!(
+            super::display_speed(100.0 / 3.6, super::unit_factor(true)),
+            100
+        );
     }
-
 }
 
 /// hud-complete.md 3: the `g_pounds` value parser: "lb" 1 (lb and long tons), "lb_short" 2 (lb and short tons),
@@ -924,8 +1047,14 @@ mod hud_complete_tests {
         let over = |g: u8| (0.8 * 30.0 + 0.2 * f32::from(g)).round() as u8;
         assert_eq!([over(168), over(157), over(125)], [58, 55, 49]);
         // Not a background (base+1): the speed box backing and the card's grey row keep their own alpha.
-        assert_eq!(panel_colour(1301, [0x59, 0x59, 0x59, 0x9A], 0.8), [0x59, 0x59, 0x59, 0x9A]);
-        assert_eq!(panel_colour(7002, [0x59, 0x59, 0x59, 0x9A], 0.8), [0x59, 0x59, 0x59, 0x9A]);
+        assert_eq!(
+            panel_colour(1301, [0x59, 0x59, 0x59, 0x9A], 0.8),
+            [0x59, 0x59, 0x59, 0x9A]
+        );
+        assert_eq!(
+            panel_colour(7002, [0x59, 0x59, 0x59, 0x9A], 0.8),
+            [0x59, 0x59, 0x59, 0x9A]
+        );
         // Clamped to 0..1.
         assert_eq!(panel_colour(1001, [30, 30, 30, 255], 1.7)[3], 255);
         assert_eq!(panel_colour(1001, [30, 30, 30, 255], -1.0)[3], 0);
@@ -947,9 +1076,15 @@ mod hud_complete_tests {
         let s = text(|b| write_strip(b, 814, 265.0 * 60.0, 334_400.0, true, false, None));
         assert_eq!(s, "Mon 5:59 pm; 4 h 25 min; 207 mi");
         // Slot 5: at the drop, "Mon 1:50 pm; 0 min; 0 mi" at minute 830.
-        assert_eq!(text(|b| write_strip(b, 830, 10.0, 200.0, true, false, None)), "Mon 1:50 pm; 0 min; 0 mi");
+        assert_eq!(
+            text(|b| write_strip(b, 830, 10.0, 200.0, true, false, None)),
+            "Mon 1:50 pm; 0 min; 0 mi"
+        );
         // g_mph 0: km.
-        assert_eq!(text(|b| write_strip(b, 814, 265.0 * 60.0, 334_400.0, false, false, None)), "Mon 5:59 pm; 4 h 25 min; 334 km");
+        assert_eq!(
+            text(|b| write_strip(b, 814, 265.0 * 60.0, 334_400.0, false, false, None)),
+            "Mon 5:59 pm; 4 h 25 min; 334 km"
+        );
     }
 
     #[test]
@@ -1028,8 +1163,18 @@ mod hud_complete_tests {
         let mut b = TextBuf::<96>::new();
         assert_eq!(write_job_time(&mut b, 1406 - 814), WHITE);
         assert_eq!(b.as_str(), "9 h 52 min");
-        assert_eq!(text(|b| { write_job_time(b, 1406 - 791); }), "10 h 15 min");
-        assert_eq!(text(|b| { write_job_time(b, 1406 - 830); }), "9 h 36 min");
+        assert_eq!(
+            text(|b| {
+                write_job_time(b, 1406 - 791);
+            }),
+            "10 h 15 min"
+        );
+        assert_eq!(
+            text(|b| {
+                write_job_time(b, 1406 - 830);
+            }),
+            "9 h 36 min"
+        );
         // Late: minute 1420 -> "+14 min" in clr_red.
         let mut b = TextBuf::<96>::new();
         assert_eq!(write_job_time(&mut b, 1406 - 1420), RED);
@@ -1102,13 +1247,26 @@ mod hud_complete_tests {
 
     #[test]
     fn s10_9_slot_4_values_and_groups() {
-        assert_eq!([damage_percent(0.0799), damage_percent(0.0251), damage_percent(0.0)], [7, 2, 0]);
+        assert_eq!(
+            [
+                damage_percent(0.0799),
+                damage_percent(0.0251),
+                damage_percent(0.0)
+            ],
+            [7, 2, 0]
+        );
         // Coupled or uncoupled (the reference survives): all three groups.
-        assert_eq!(damage_groups(true, true, 18_869.5, true), [true, true, true]);
+        assert_eq!(
+            damage_groups(true, true, 18_869.5, true),
+            [true, true, true]
+        );
         assert_eq!(damage_groups(true, true, 0.0, true), [true, true, true]);
         // No trailer object, no job: the truck group only.
         assert_eq!(damage_groups(true, false, 0.0, false), [true, false, false]);
-        assert_eq!(damage_groups(true, true, 0.00005, false), [true, true, false]);
+        assert_eq!(
+            damage_groups(true, true, 0.00005, false),
+            [true, true, false]
+        );
     }
 
     // 4.5 and 10.10: the break text.
@@ -1117,8 +1275,18 @@ mod hud_complete_tests {
         let mut b = TextBuf::<48>::new();
         assert!(!write_break(&mut b, 810));
         assert_eq!(b.as_str(), "14 h");
-        assert_eq!(text(|b| { write_break(b, 809); }), "13 h");
-        assert_eq!(text(|b| { write_break(b, 59); }), "59 min");
+        assert_eq!(
+            text(|b| {
+                write_break(b, 809);
+            }),
+            "13 h"
+        );
+        assert_eq!(
+            text(|b| {
+                write_break(b, 59);
+            }),
+            "59 min"
+        );
         let mut b = TextBuf::<48>::new();
         assert!(write_break(&mut b, 0));
         assert_eq!(b.as_str(), "0 min");
@@ -1135,7 +1303,10 @@ mod hud_complete_tests {
         assert_eq!(unit_factor(false), MPH);
         assert!((MPH - 0.621_371_2).abs() < 1e-6);
         assert_eq!(unit_factor(true), 1.0);
-        assert_eq!(cvar("uset g_adviser_alpha \"0.8\"\n", "g_adviser_alpha"), Some("0.8"));
+        assert_eq!(
+            cvar("uset g_adviser_alpha \"0.8\"\n", "g_adviser_alpha"),
+            Some("0.8")
+        );
         assert_eq!(cvar("uset g_clock_24 \"0\"\n", "g_clock_24"), Some("0"));
     }
 

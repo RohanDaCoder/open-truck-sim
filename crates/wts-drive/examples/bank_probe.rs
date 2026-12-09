@@ -27,9 +27,15 @@ fn take(args: &mut Vec<String>, name: &str) -> Option<String> {
 
 fn main() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let game = take(&mut args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
-    let cook = PathBuf::from(take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()));
-    let cache = PathBuf::from(take(&mut args, "--cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()));
+    let game = take(&mut args, "--game")
+        .or_else(|| std::env::var("WTS_GAME").ok())
+        .unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let cook = PathBuf::from(
+        take(&mut args, "--cook").unwrap_or_else(|| "A:/dev/cache/wts-cook-3002".into()),
+    );
+    let cache = PathBuf::from(
+        take(&mut args, "--cache").unwrap_or_else(|| "A:/dev/cache/wts-world".into()),
+    );
     let map = take(&mut args, "--map").unwrap_or_else(|| "usa".into());
     let v: Vec<f64> = args.iter().filter_map(|a| a.parse().ok()).collect();
     anyhow::ensure!(v.len() == 4, "usage: bank_probe X Z DX DZ");
@@ -52,7 +58,13 @@ fn main() -> Result<()> {
         match ground.cast([px, 80.0, pz], [0.0, -1.0, 0.0], 120.0) {
             Some(h) => {
                 let y = 80.0 - f64::from(h.distance);
-                let slope = last.map_or(String::new(), |(_, ly)| format!("  step {:+.3} m ({:+.2} deg)", y - ly, (y - ly).atan2(1.0).to_degrees()));
+                let slope = last.map_or(String::new(), |(_, ly)| {
+                    format!(
+                        "  step {:+.3} m ({:+.2} deg)",
+                        y - ly,
+                        (y - ly).atan2(1.0).to_degrees()
+                    )
+                });
                 println!("right {off:+3.0} m  y {y:8.3}{slope}");
                 last = Some((off, y));
             }

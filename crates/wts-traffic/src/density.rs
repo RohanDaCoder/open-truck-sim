@@ -107,29 +107,78 @@ impl Density {
                 continue;
             }
             // The first str_param that is not a `key: value` line names the type and its tags (train-spawning.md 5).
-            let Some(line) = u.all("str_params").map(|s| s.split('#').next().unwrap_or("").trim().trim_matches('"').to_string()).find(|s| !s.contains(':')) else { continue };
-            let (kind, tags) = line.split_once(' ').map_or((line.clone(), String::new()), |(a, b)| (a.to_string(), b.trim().to_string()));
+            let Some(line) = u
+                .all("str_params")
+                .map(|s| {
+                    s.split('#')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .trim_matches('"')
+                        .to_string()
+                })
+                .find(|s| !s.contains(':'))
+            else {
+                continue;
+            };
+            let (kind, tags) = line
+                .split_once(' ')
+                .map_or((line.clone(), String::new()), |(a, b)| {
+                    (a.to_string(), b.trim().to_string())
+                });
             // Road vehicles only: trams and trains spawn in trains.rs.
-            if kind.starts_with("tram") || kind.starts_with("train") || tags.split_whitespace().any(|t| t == "context") {
+            if kind.starts_with("tram")
+                || kind.starts_with("train")
+                || tags.split_whitespace().any(|t| t == "context")
+            {
                 continue;
             }
             // Speed class (3.6 table): car for these, truck (truck*, bus, fire, medical) for the rest.
-            let truck = !matches!(kind.as_str(), "car" | "car_custom" | "truck_light" | "police" | "escort_front" | "escort_back");
-            let nums: Vec<f32> = u.all("num_params").filter_map(|s| s.split('#').next().and_then(|x| x.trim().parse().ok())).collect();
-            let mut table: Vec<[f32; 3]> = nums.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+            let truck = !matches!(
+                kind.as_str(),
+                "car" | "car_custom" | "truck_light" | "police" | "escort_front" | "escort_back"
+            );
+            let nums: Vec<f32> = u
+                .all("num_params")
+                .filter_map(|s| s.split('#').next().and_then(|x| x.trim().parse().ok()))
+                .collect();
+            let mut table: Vec<[f32; 3]> =
+                nums.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
             table.sort_by(|a, b| a[0].total_cmp(&b[0]));
             let lanes = u.get("lanes").and_then(|l| {
-                let v: Vec<f32> = l.split('#').next()?.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+                let v: Vec<f32> = l
+                    .split('#')
+                    .next()?
+                    .split_whitespace()
+                    .filter_map(|x| x.parse().ok())
+                    .collect();
                 (v.len() == 3).then(|| [v[0], v[1], v[2]])
             });
-            let rule = Rule { name: u.name.clone(), truck, vtype: kind, tags, table, lanes: lanes.unwrap_or(LANES_DEFAULT) };
+            let rule = Rule {
+                name: u.name.clone(),
+                truck,
+                vtype: kind,
+                tags,
+                table,
+                lanes: lanes.unwrap_or(LANES_DEFAULT),
+            };
             if rule.active() {
                 index.insert(u.name.clone(), rules.len() as u16);
                 rules.push(rule);
             }
         }
         // Rules expand through `additional_rules[]`, recursively (train-spawning.md Answers 1).
-        let extra: HashMap<String, Vec<String>> = units(vfs, "def/world/traffic_rules.sii").iter().map(|u| (u.name.clone(), u.all("additional_rules").map(|r| r.trim().to_string()).collect())).collect();
+        let extra: HashMap<String, Vec<String>> = units(vfs, "def/world/traffic_rules.sii")
+            .iter()
+            .map(|u| {
+                (
+                    u.name.clone(),
+                    u.all("additional_rules")
+                        .map(|r| r.trim().to_string())
+                        .collect(),
+                )
+            })
+            .collect();
         let expand = |roots: Vec<String>| {
             let (mut seen, mut stack) = (Vec::<String>::new(), roots);
             while let Some(r) = stack.pop() {
@@ -147,17 +196,31 @@ impl Density {
             let list: Vec<u16> = all.iter().filter_map(|r| index.get(r).copied()).collect();
             let urban = all.iter().any(|r| r == "traffic_rule.urban_area");
             if !list.is_empty() || urban {
-                by_area.insert(name.trim_start_matches("traffic_rule.").to_string(), (list, urban));
+                by_area.insert(
+                    name.trim_start_matches("traffic_rule.").to_string(),
+                    (list, urban),
+                );
             }
         }
         let mut by_lane = HashMap::new();
         for u in units(vfs, "def/world/traffic_lane.sii") {
-            let list: Vec<u16> = expand(u.all("traffic_rules").map(|r| r.trim().to_string()).collect()).iter().filter_map(|r| index.get(r).copied()).collect();
+            let list: Vec<u16> = expand(
+                u.all("traffic_rules")
+                    .map(|r| r.trim().to_string())
+                    .collect(),
+            )
+            .iter()
+            .filter_map(|r| index.get(r).copied())
+            .collect();
             if !list.is_empty() {
                 by_lane.insert(u.name.clone(), list);
             }
         }
-        Density { rules, by_lane, by_area }
+        Density {
+            rules,
+            by_lane,
+            by_area,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -177,7 +240,11 @@ pub fn pick_lane(p: [f32; 3], n: u8, r: f32, r2: f32) -> u8 {
     if r < p[0] + p[1] {
         return 1;
     }
-    if n == 3 { 2 } else { 2 + ((r2 * f32::from(n - 2)) as u8).min(n - 3) }
+    if n == 3 {
+        2
+    } else {
+        2 + ((r2 * f32::from(n - 2)) as u8).min(n - 3)
+    }
 }
 
 /// The rules of one spawn lane (traffic.md Answers 2026-12-08, A2): for each vehicle type that has an
@@ -200,7 +267,14 @@ mod tests {
     fn rule(table: &[[f32; 3]]) -> Rule {
         let mut table = table.to_vec();
         table.sort_by(|a, b| a[0].total_cmp(&b[0]));
-        Rule { name: String::new(), truck: false, vtype: "car".into(), tags: String::new(), table, lanes: LANES_DEFAULT }
+        Rule {
+            name: String::new(),
+            truck: false,
+            vtype: "car".into(),
+            tags: String::new(),
+            table,
+            lanes: LANES_DEFAULT,
+        }
     }
 
     #[test]
@@ -229,9 +303,21 @@ mod tests {
     fn area_rule_of_a_type_replaces_the_lane_rules_of_that_type() {
         // Rules: 0 s_car_h (lane), 1 s_truck_h (lane), 2 s_car_u (area), 3 s_medical_u (area).
         let types = [0b0101, 0b0010, 0b1000];
-        assert_eq!(merge_rules(0b0011, 0b1100, &types), 0b1110, "s_car_h dropped, s_truck_h kept");
-        assert_eq!(merge_rules(0b0011, 0, &types), 0b0011, "outside every area: lane rules only");
-        assert_eq!(merge_rules(0b0011, 0b1000, &types), 0b1011, "an area with no car rule leaves s_car_h");
+        assert_eq!(
+            merge_rules(0b0011, 0b1100, &types),
+            0b1110,
+            "s_car_h dropped, s_truck_h kept"
+        );
+        assert_eq!(
+            merge_rules(0b0011, 0, &types),
+            0b0011,
+            "outside every area: lane rules only"
+        );
+        assert_eq!(
+            merge_rules(0b0011, 0b1000, &types),
+            0b1011,
+            "an area with no car rule leaves s_car_h"
+        );
     }
 
     #[test]

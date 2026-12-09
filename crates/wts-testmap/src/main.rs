@@ -8,8 +8,8 @@
 //!
 //! File layouts come from `rw-scsmap` (community map-docs wiki, see that crate).
 
-use anyhow::{bail, Context, Result};
-use rw_scsmap::files::{data_kinds, DataFile, DataPayload, Desc, LayerFile, Mbd, Sector};
+use anyhow::{Context, Result, bail};
+use rw_scsmap::files::{DataFile, DataPayload, Desc, LayerFile, Mbd, Sector, data_kinds};
 use rw_scsmap::items::{Item, ItemData};
 use rw_scsmap::{Header, Node};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -41,7 +41,12 @@ pub struct Piece {
 }
 
 pub fn sectors(x0: i32, z0: i32, x1: i32, z1: i32) -> [f64; 4] {
-    [f64::from(x0) * SECTOR, f64::from(z0) * SECTOR, f64::from(x1 + 1) * SECTOR, f64::from(z1 + 1) * SECTOR]
+    [
+        f64::from(x0) * SECTOR,
+        f64::from(z0) * SECTOR,
+        f64::from(x1 + 1) * SECTOR,
+        f64::from(z1 + 1) * SECTOR,
+    ]
 }
 
 /// A road end cut open at a piece border.
@@ -137,17 +142,25 @@ fn take(args: &mut Vec<String>, flag: &str) -> Option<String> {
 }
 
 pub fn node_pos(n: &Node) -> [f64; 3] {
-    [n.position[0].to_f64(), n.position[1].to_f64(), n.position[2].to_f64()]
+    [
+        n.position[0].to_f64(),
+        n.position[1].to_f64(),
+        n.position[2].to_f64(),
+    ]
 }
 
 fn main() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let game: PathBuf =
-        take(&mut args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| DEFAULT_GAME.into()).into();
+    let game: PathBuf = take(&mut args, "--game")
+        .or_else(|| std::env::var("WTS_GAME").ok())
+        .unwrap_or_else(|| DEFAULT_GAME.into())
+        .into();
     let src_map = take(&mut args, "--src-map").unwrap_or_else(|| "usa".into());
     match args.first().map(String::as_str) {
         Some("survey") => {
-            let top = take(&mut args, "--top").and_then(|t| t.parse().ok()).unwrap_or(20);
+            let top = take(&mut args, "--top")
+                .and_then(|t| t.parse().ok())
+                .unwrap_or(20);
             let by_fuel = args.iter().any(|a| a == "--fuel");
             return survey::survey(&Vfs::open(&game)?, &src_map, top, by_fuel);
         }
@@ -156,7 +169,11 @@ fn main() -> Result<()> {
             return survey::quads(&Vfs::open(&game)?, &src_map, f(1)?, f(2)?, f(3)?);
         }
         Some("where") => {
-            let n = |i: usize| args.get(i).and_then(|a| a.parse::<i32>().ok()).context("where X Z (sector numbers)");
+            let n = |i: usize| {
+                args.get(i)
+                    .and_then(|a| a.parse::<i32>().ok())
+                    .context("where X Z (sector numbers)")
+            };
             return survey::where_rule(&Vfs::open(&game)?, &src_map, n(1)?, n(2)?);
         }
         Some("build") => {}
@@ -164,10 +181,11 @@ fn main() -> Result<()> {
             "usage: wts-testmap build --out DIR [--game DIR] [--src-map usa] [--name otstest] [--plan block|loop]\n       wts-testmap survey [--top N]\n       wts-testmap where X Z"
         ),
     }
-    let out: PathBuf = take(&mut args, "--out").context("--out DIR is required")?.into();
+    let out: PathBuf = take(&mut args, "--out")
+        .context("--out DIR is required")?
+        .into();
     let name = take(&mut args, "--name").unwrap_or_else(|| "otstest".into());
     let plan_name = take(&mut args, "--plan").unwrap_or_else(|| "loop".into());
-
 
     let t0 = std::time::Instant::now();
     let vfs = Vfs::open(&game).with_context(|| game.display().to_string())?;
@@ -192,17 +210,28 @@ fn main() -> Result<()> {
             }
             for p in slot {
                 let cut = cut_piece(&vfs, &defs, &src_map, p, &mut world)?;
-                let ok = plan_name != "loop" || join::through(&cut).iter().any(|w| !plain || (w.0.sig == PLAIN_SIG && w.1.sig == PLAIN_SIG));
+                let ok = plan_name != "loop"
+                    || join::through(&cut)
+                        .iter()
+                        .any(|w| !plain || (w.0.sig == PLAIN_SIG && w.1.sig == PLAIN_SIG));
                 if ok {
                     if !plain && plan_name == "loop" {
-                        eprintln!("warning: piece {}: no place has a plain two-lane road across; lanes will not meet at its joins", p.name);
+                        eprintln!(
+                            "warning: piece {}: no place has a plain two-lane road across; lanes will not meet at its joins",
+                            p.name
+                        );
                     }
                     taken = Some(cut);
                     break;
                 }
             }
         }
-        cuts.push(taken.with_context(|| format!("piece {}: none of its places has a road across", slot[0].name))?);
+        cuts.push(taken.with_context(|| {
+            format!(
+                "piece {}: none of its places has a road across",
+                slot[0].name
+            )
+        })?);
     }
     let joined = join::place_and_join(cuts, &mut world, plan_name == "loop")?;
     let written = write_map(&world, &map_dir)?;
@@ -221,7 +250,12 @@ fn main() -> Result<()> {
     let mbd_bytes = vfs.read(&format!("map/{src_map}.mbd"))?;
     let mut mbd = Mbd::parse(&mbd_bytes).map_err(|e| anyhow::anyhow!("{src_map}.mbd: {e:?}"))?;
     if let Some(s) = &joined.start {
-        mbd.body.start_position = [s.position[0] as f32, s.position[1] as f32, s.position[2] as f32, mbd.body.start_position[3]];
+        mbd.body.start_position = [
+            s.position[0] as f32,
+            s.position[1] as f32,
+            s.position[2] as f32,
+            mbd.body.start_position[3],
+        ];
     }
     std::fs::write(out.join("map").join(format!("{name}.mbd")), mbd.to_bytes())?;
 
@@ -235,7 +269,10 @@ fn main() -> Result<()> {
         connector_roads: joined.connector_roads,
         written_sectors: written,
     };
-    std::fs::write(out.join("testmap.json"), serde_json::to_string_pretty(&manifest)?)?;
+    std::fs::write(
+        out.join("testmap.json"),
+        serde_json::to_string_pretty(&manifest)?,
+    )?;
     // The same poses as a spots file for `ots parity` and `wts-baseline` (camera and mask as in bench/parity-spots.json).
     let spots = serde_json::json!({
         "map": name, "time": "13 0", "weather": "0", "size": "1920x1080", "radius": 1500,
@@ -245,10 +282,21 @@ fn main() -> Result<()> {
             "id": p.name, "name": p.name, "kind": "test map piece", "pos": p.position, "forward": p.facing, "regions": {}
         })).collect::<Vec<_>>(),
     });
-    std::fs::write(out.join("spots.json"), serde_json::to_string_pretty(&spots)?)?;
+    std::fs::write(
+        out.join("spots.json"),
+        serde_json::to_string_pretty(&spots)?,
+    )?;
 
-    let kept: usize = manifest.pieces.iter().flat_map(|p| p.items_kept.values()).sum();
-    let dropped: usize = manifest.pieces.iter().flat_map(|p| p.items_dropped.values()).sum();
+    let kept: usize = manifest
+        .pieces
+        .iter()
+        .flat_map(|p| p.items_kept.values())
+        .sum();
+    let dropped: usize = manifest
+        .pieces
+        .iter()
+        .flat_map(|p| p.items_dropped.values())
+        .sum();
     println!(
         "testmap {name}: {} pieces, {} sectors, {kept} items kept, {dropped} cut off at piece borders, {} connector roads, loop {:.0} m, {:.2} s",
         manifest.pieces.len(),
@@ -258,10 +306,16 @@ fn main() -> Result<()> {
         t0.elapsed().as_secs_f64()
     );
     for p in &manifest.poses {
-        println!("pose {} {:.2},{:.2},{:.2} facing {:.3},{:.3}", p.name, p.position[0], p.position[1], p.position[2], p.facing[0], p.facing[1]);
+        println!(
+            "pose {} {:.2},{:.2},{:.2} facing {:.3},{:.3}",
+            p.name, p.position[0], p.position[1], p.position[2], p.facing[0], p.facing[1]
+        );
     }
     if let Some(s) = &manifest.start {
-        println!("start {:.2},{:.2},{:.2},{:.3},{:.3}", s.position[0], s.position[1], s.position[2], s.facing[0], s.facing[1]);
+        println!(
+            "start {:.2},{:.2},{:.2},{:.3},{:.3}",
+            s.position[0], s.position[1], s.position[2], s.facing[0], s.facing[1]
+        );
     }
     println!("manifest {}", out.join("testmap.json").display());
     Ok(())
@@ -312,10 +366,22 @@ pub fn node_dir(n: &Node) -> [f64; 2] {
 fn cut_piece(vfs: &Vfs, defs: &WorldDefs, map: &str, p: &Piece, world: &mut MapOut) -> Result<Cut> {
     let r = p.src;
     let inside = |q: [f64; 3]| q[0] >= r[0] && q[0] < r[2] && q[2] >= r[1] && q[2] < r[3];
-    let (sx0, sz0) = ((r[0] / SECTOR).floor() as i32, (r[1] / SECTOR).floor() as i32);
-    let (sx1, sz1) = (((r[2] - 0.01) / SECTOR).floor() as i32, ((r[3] - 0.01) / SECTOR).floor() as i32);
+    let (sx0, sz0) = (
+        (r[0] / SECTOR).floor() as i32,
+        (r[1] / SECTOR).floor() as i32,
+    );
+    let (sx1, sz1) = (
+        ((r[2] - 0.01) / SECTOR).floor() as i32,
+        ((r[3] - 0.01) / SECTOR).floor() as i32,
+    );
 
-    let mut rep = PieceReport { name: p.name.clone(), what: p.what.clone(), source_map: map.to_string(), source_rect_m: r, ..Default::default() };
+    let mut rep = PieceReport {
+        name: p.name.clone(),
+        what: p.what.clone(),
+        source_map: map.to_string(),
+        source_rect_m: r,
+        ..Default::default()
+    };
     let mut all_items: Vec<(usize, Item)> = Vec::new();
     let mut all_nodes: HashMap<u64, Node> = HashMap::new();
     let mut data: HashMap<u64, DataPayload> = HashMap::new();
@@ -326,7 +392,11 @@ fn cut_piece(vfs: &Vfs, defs: &WorldDefs, map: &str, p: &Piece, world: &mut MapO
         for x in sx0..=sx1 {
             let stem = format!("map/{map}/{}", sector_stem(x, z));
             if !vfs.contains(&format!("{stem}.base")) {
-                eprintln!("piece {}: stock sector {} does not exist", p.name, sector_stem(x, z));
+                eprintln!(
+                    "piece {}: stock sector {} does not exist",
+                    p.name,
+                    sector_stem(x, z)
+                );
                 continue;
             }
             rep.source_sectors.push(sector_stem(x, z));
@@ -336,7 +406,8 @@ fn cut_piece(vfs: &Vfs, defs: &WorldDefs, map: &str, p: &Piece, world: &mut MapO
                 if !vfs.contains(&path) {
                     continue;
                 }
-                let s = Sector::parse(&vfs.read(&path)?).map_err(|e| anyhow::anyhow!("{path}: {e:?}"))?;
+                let s = Sector::parse(&vfs.read(&path)?)
+                    .map_err(|e| anyhow::anyhow!("{path}: {e:?}"))?;
                 if e == 0 {
                     base_kinds = Some(data_kinds(&s));
                 }
@@ -352,14 +423,19 @@ fn cut_piece(vfs: &Vfs, defs: &WorldDefs, map: &str, p: &Piece, world: &mut MapO
                 }
             }
             if let (Some(kinds), true) = (&base_kinds, vfs.contains(&format!("{stem}.data"))) {
-                let d = DataFile::parse(&vfs.read(&format!("{stem}.data"))?, kinds).map_err(|e| anyhow::anyhow!("{stem}.data: {e:?}"))?;
+                let d = DataFile::parse(&vfs.read(&format!("{stem}.data"))?, kinds)
+                    .map_err(|e| anyhow::anyhow!("{stem}.data: {e:?}"))?;
                 data.extend(d.entries);
             }
             if vfs.contains(&format!("{stem}.desc")) && world.desc.is_none() {
-                world.desc = Some(Desc::parse(&vfs.read(&format!("{stem}.desc"))?).map_err(|e| anyhow::anyhow!("{stem}.desc: {e:?}"))?);
+                world.desc = Some(
+                    Desc::parse(&vfs.read(&format!("{stem}.desc"))?)
+                        .map_err(|e| anyhow::anyhow!("{stem}.desc: {e:?}"))?,
+                );
             }
             if vfs.contains(&format!("{stem}.layer")) {
-                let l = LayerFile::parse(&vfs.read(&format!("{stem}.layer"))?).map_err(|e| anyhow::anyhow!("{stem}.layer: {e:?}"))?;
+                let l = LayerFile::parse(&vfs.read(&format!("{stem}.layer"))?)
+                    .map_err(|e| anyhow::anyhow!("{stem}.layer: {e:?}"))?;
                 layer.extend(l.entries);
             }
         }
@@ -370,12 +446,18 @@ fn cut_piece(vfs: &Vfs, defs: &WorldDefs, map: &str, p: &Piece, world: &mut MapO
 
     // Items stay when every node they use lies inside the rectangle, and (for slaves) their prefab stays.
     let node_ok = |u: &u64| *u == 0 || all_nodes.get(u).is_some_and(|n| inside(node_pos(n)));
-    let mut keep: HashSet<u64> =
-        all_items.iter().filter(|(_, i)| i.data.node_uids().iter().all(node_ok)).map(|(_, i)| i.header.uid).collect();
+    let mut keep: HashSet<u64> = all_items
+        .iter()
+        .filter(|(_, i)| i.data.node_uids().iter().all(node_ok))
+        .map(|(_, i)| i.header.uid)
+        .collect();
     loop {
         let gone: Vec<u64> = all_items
             .iter()
-            .filter(|(_, i)| keep.contains(&i.header.uid) && owner_prefab(&i.data).is_some_and(|o| o != 0 && !keep.contains(&o)))
+            .filter(|(_, i)| {
+                keep.contains(&i.header.uid)
+                    && owner_prefab(&i.data).is_some_and(|o| o != 0 && !keep.contains(&o))
+            })
             .map(|(_, i)| i.header.uid)
             .collect();
         if gone.is_empty() {
@@ -392,7 +474,10 @@ fn cut_piece(vfs: &Vfs, defs: &WorldDefs, map: &str, p: &Piece, world: &mut MapO
         nodes: HashMap::new(),
         data: HashMap::new(),
         layer: HashMap::new(),
-        vis_children: vis_children.into_iter().filter(|u| keep.contains(u)).collect(),
+        vis_children: vis_children
+            .into_iter()
+            .filter(|u| keep.contains(u))
+            .collect(),
         ins: Vec::new(),
         outs: Vec::new(),
         drivable: HashSet::new(),
@@ -401,10 +486,14 @@ fn cut_piece(vfs: &Vfs, defs: &WorldDefs, map: &str, p: &Piece, world: &mut MapO
     for (e, mut item) in all_items {
         let uid = item.header.uid;
         if !keep.contains(&uid) {
-            *rep.items_dropped.entry(item.data.name().to_string()).or_default() += 1;
+            *rep.items_dropped
+                .entry(item.data.name().to_string())
+                .or_default() += 1;
             continue;
         }
-        *rep.items_kept.entry(item.data.name().to_string()).or_default() += 1;
+        *rep.items_kept
+            .entry(item.data.name().to_string())
+            .or_default() += 1;
         match &mut item.data {
             ItemData::Prefab(pf) => {
                 pf.head.slave_uids.retain(|u| keep.contains(u));
@@ -416,23 +505,54 @@ fn cut_piece(vfs: &Vfs, defs: &WorldDefs, map: &str, p: &Piece, world: &mut MapO
             ItemData::VisibilityArea(v) => v.child_uids.retain(|u| keep.contains(u)),
             ItemData::Road(road)
                 if e == 0
-                    && defs.road_looks.get(&road.road_look.to_string()).is_some_and(|u| u.all("lanes_right").any(|l| l.starts_with("traffic_lane.road"))) =>
+                    && defs
+                        .road_looks
+                        .get(&road.road_look.to_string())
+                        .is_some_and(|u| {
+                            u.all("lanes_right")
+                                .any(|l| l.starts_with("traffic_lane.road"))
+                        }) =>
             {
                 cut.drivable.insert(uid);
                 let sig = lane_sig(defs, &road.road_look.to_string());
                 // A road whose neighbour was cut off is an open end the loop can join.
-                if let (Some(a), Some(b)) = (all_nodes.get(&road.node0_uid), all_nodes.get(&road.node1_uid)) {
+                if let (Some(a), Some(b)) = (
+                    all_nodes.get(&road.node0_uid),
+                    all_nodes.get(&road.node1_uid),
+                ) {
                     let (pa, pb) = (node_pos(a), node_pos(b));
                     let chord = [pb[0] - pa[0], pb[2] - pa[2]];
                     let along = |n: &Node| {
                         let d = node_dir(n);
-                        if d[0] * chord[0] + d[1] * chord[1] < 0.0 { [-d[0], -d[1]] } else { d }
+                        if d[0] * chord[0] + d[1] * chord[1] < 0.0 {
+                            [-d[0], -d[1]]
+                        } else {
+                            d
+                        }
                     };
-                    if a.backward_item_uid != 0 && !keep.contains(&a.backward_item_uid) && a.forward_item_uid == uid {
-                        cut.ins.push(End { node: a.uid, road: uid, pos: pa, dir: along(a), sig });
+                    if a.backward_item_uid != 0
+                        && !keep.contains(&a.backward_item_uid)
+                        && a.forward_item_uid == uid
+                    {
+                        cut.ins.push(End {
+                            node: a.uid,
+                            road: uid,
+                            pos: pa,
+                            dir: along(a),
+                            sig,
+                        });
                     }
-                    if b.forward_item_uid != 0 && !keep.contains(&b.forward_item_uid) && b.backward_item_uid == uid {
-                        cut.outs.push(End { node: b.uid, road: uid, pos: pb, dir: along(b), sig });
+                    if b.forward_item_uid != 0
+                        && !keep.contains(&b.forward_item_uid)
+                        && b.backward_item_uid == uid
+                    {
+                        cut.outs.push(End {
+                            node: b.uid,
+                            road: uid,
+                            pos: pb,
+                            dir: along(b),
+                            sig,
+                        });
                     }
                 }
             }
@@ -496,19 +616,54 @@ fn write_map(world: &MapOut, dir: &Path) -> Result<Vec<String>> {
             let sector = Sector {
                 header: header.clone(),
                 items: items.iter().map(|i| (*i).clone()).collect(),
-                nodes: uids.iter().filter_map(|u| world.nodes.get(u).cloned()).collect(),
-                visibility_area_children: world.vis_children.iter().copied().filter(|u| own.contains(u)).collect(),
+                nodes: uids
+                    .iter()
+                    .filter_map(|u| world.nodes.get(u).cloned())
+                    .collect(),
+                visibility_area_children: world
+                    .vis_children
+                    .iter()
+                    .copied()
+                    .filter(|u| own.contains(u))
+                    .collect(),
             };
             std::fs::write(dir.join(format!("{stem}.{}", EXTS[e])), sector.to_bytes())?;
         }
-        let entries: Vec<(u64, DataPayload)> =
-            parts[0].iter().filter_map(|i| world.data.get(&i.header.uid).map(|d| (i.header.uid, d.clone()))).collect();
-        std::fs::write(dir.join(format!("{stem}.data")), DataFile { header: header.clone(), entries }.to_bytes())?;
-        let entries: Vec<(u64, u8)> =
-            parts.iter().flatten().filter_map(|i| world.layer.get(&i.header.uid).map(|l| (i.header.uid, *l))).collect();
-        std::fs::write(dir.join(format!("{stem}.layer")), LayerFile { header: header.clone(), entries }.to_bytes())?;
+        let entries: Vec<(u64, DataPayload)> = parts[0]
+            .iter()
+            .filter_map(|i| {
+                world
+                    .data
+                    .get(&i.header.uid)
+                    .map(|d| (i.header.uid, d.clone()))
+            })
+            .collect();
+        std::fs::write(
+            dir.join(format!("{stem}.data")),
+            DataFile {
+                header: header.clone(),
+                entries,
+            }
+            .to_bytes(),
+        )?;
+        let entries: Vec<(u64, u8)> = parts
+            .iter()
+            .flatten()
+            .filter_map(|i| world.layer.get(&i.header.uid).map(|l| (i.header.uid, *l)))
+            .collect();
+        std::fs::write(
+            dir.join(format!("{stem}.layer")),
+            LayerFile {
+                header: header.clone(),
+                entries,
+            }
+            .to_bytes(),
+        )?;
         if let Some(d) = &world.desc {
-            std::fs::write(dir.join(format!("{stem}.desc")), survey::desc_for(d, *x, *z).to_bytes())?;
+            std::fs::write(
+                dir.join(format!("{stem}.desc")),
+                survey::desc_for(d, *x, *z).to_bytes(),
+            )?;
         }
         written.push(stem);
     }
@@ -534,11 +689,24 @@ fn lane_sig(defs: &WorldDefs, look: &str) -> u64 {
         }
     }
     let plain = defs.road_looks.get(look).is_some_and(|u| {
-        u.all("lanes_left").count() == 1 && u.all("lanes_right").count() == 1 && ["road_offset", "lane_offsets_left", "lane_offsets_right"].iter().all(|k| u.all(k).next().is_none())
+        u.all("lanes_left").count() == 1
+            && u.all("lanes_right").count() == 1
+            && ["road_offset", "lane_offsets_left", "lane_offsets_right"]
+                .iter()
+                .all(|k| u.all(k).next().is_none())
     });
     let sig = if plain { PLAIN_SIG } else { h.finish() | 2 };
-    if std::env::var_os("WTS_TESTMAP_SIGS").is_some() && let Some(u) = defs.road_looks.get(look) {
-        eprintln!("sig {sig:016x} {look} L{} R{} off {:?} shifts {:?} {:?}", u.all("lanes_left").count(), u.all("lanes_right").count(), u.all("road_offset").collect::<Vec<_>>(), u.all("lane_offsets_left").collect::<Vec<_>>(), u.all("lane_offsets_right").collect::<Vec<_>>());
+    if std::env::var_os("WTS_TESTMAP_SIGS").is_some()
+        && let Some(u) = defs.road_looks.get(look)
+    {
+        eprintln!(
+            "sig {sig:016x} {look} L{} R{} off {:?} shifts {:?} {:?}",
+            u.all("lanes_left").count(),
+            u.all("lanes_right").count(),
+            u.all("road_offset").collect::<Vec<_>>(),
+            u.all("lane_offsets_left").collect::<Vec<_>>(),
+            u.all("lane_offsets_right").collect::<Vec<_>>()
+        );
     }
     sig
 }

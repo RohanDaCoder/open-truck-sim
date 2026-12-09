@@ -243,7 +243,10 @@ impl Wire for Curve {
     fn write(&self, w: &mut Writer) {
         match self {
             Self::Single(curve) => {
-                assert!(w.version < 907, "single-scheme curve cannot be written as version 907");
+                assert!(
+                    w.version < 907,
+                    "single-scheme curve cannot be written as version 907"
+                );
                 w.put(curve);
             }
             Self::Multi(curve) => {

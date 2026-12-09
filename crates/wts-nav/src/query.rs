@@ -64,7 +64,10 @@ pub struct RouteScratch {
 impl RouteScratch {
     /// Working memory for a search that may also use hidden and secret items.
     pub fn allowing_hidden() -> Self {
-        Self { allow_hidden: true, ..Self::default() }
+        Self {
+            allow_hidden: true,
+            ..Self::default()
+        }
     }
 }
 
@@ -109,7 +112,10 @@ impl Graph {
         }
         let gx = (p[0] / CELL_SIZE).floor() as i32;
         let gz = (p[2] / CELL_SIZE).floor() as i32;
-        let (fx, fz) = (p[0] - f64::from(gx) * CELL_SIZE, p[2] - f64::from(gz) * CELL_SIZE);
+        let (fx, fz) = (
+            p[0] - f64::from(gx) * CELL_SIZE,
+            p[2] - f64::from(gz) * CELL_SIZE,
+        );
         let border = fx.min(CELL_SIZE - fx).min(fz).min(CELL_SIZE - fz) as f32;
         let mut best = f32::INFINITY;
         let mut found: Option<(usize, f32, i32, i32)> = None;
@@ -121,19 +127,35 @@ impl Graph {
                 }
             }
             for dz in -ring..=ring {
-                let step = if dz.abs() == ring { 1 } else { (2 * ring).max(1) };
+                let step = if dz.abs() == ring {
+                    1
+                } else {
+                    (2 * ring).max(1)
+                };
                 let mut dx = -ring;
                 while dx <= ring {
                     let (cx, cz) = (gx + dx, gz + dz);
                     if let Some((start, count)) = self.cell(cx, cz) {
                         let (sx, sz) = (cx.div_euclid(CELLS), cz.div_euclid(CELLS));
-                        let q = [(p[0] - f64::from(sx) * SECTOR_SIZE) as f32, p[1] as f32, (p[2] - f64::from(sz) * SECTOR_SIZE) as f32];
+                        let q = [
+                            (p[0] - f64::from(sx) * SECTOR_SIZE) as f32,
+                            p[1] as f32,
+                            (p[2] - f64::from(sz) * SECTOR_SIZE) as f32,
+                        ];
                         for i in start as usize..(start + count) as usize {
                             let s = &self.segs[i];
-                            let d = [s.b[0] - s.a[0], (s.b[1] - s.a[1]) * y_weight, s.b[2] - s.a[2]];
+                            let d = [
+                                s.b[0] - s.a[0],
+                                (s.b[1] - s.a[1]) * y_weight,
+                                s.b[2] - s.a[2],
+                            ];
                             let w = [q[0] - s.a[0], (q[1] - s.a[1]) * y_weight, q[2] - s.a[2]];
                             let dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-                            let t = if dd > 0.0 { ((w[0] * d[0] + w[1] * d[1] + w[2] * d[2]) / dd).clamp(0.0, 1.0) } else { 0.0 };
+                            let t = if dd > 0.0 {
+                                ((w[0] * d[0] + w[1] * d[1] + w[2] * d[2]) / dd).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
                             let r = [w[0] - d[0] * t, w[1] - d[1] * t, w[2] - d[2] * t];
                             let d2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
                             if d2 < best && self.edges[s.edge as usize].flags & need == need {
@@ -149,12 +171,18 @@ impl Graph {
         let (i, t, sx, sz) = found?;
         let s = &self.segs[i];
         let at = [0, 1, 2].map(|k| s.a[k] + (s.b[k] - s.a[k]) * t);
-        let len = ((s.b[0] - s.a[0]).powi(2) + (s.b[1] - s.a[1]).powi(2) + (s.b[2] - s.a[2]).powi(2)).sqrt();
+        let len =
+            ((s.b[0] - s.a[0]).powi(2) + (s.b[1] - s.a[1]).powi(2) + (s.b[2] - s.a[2]).powi(2))
+                .sqrt();
         Some(Hit {
             edge: s.edge,
             s: s.s0 + len * t,
             distance: best.sqrt(),
-            position: [f64::from(sx) * SECTOR_SIZE + f64::from(at[0]), f64::from(at[1]), f64::from(sz) * SECTOR_SIZE + f64::from(at[2])],
+            position: [
+                f64::from(sx) * SECTOR_SIZE + f64::from(at[0]),
+                f64::from(at[1]),
+                f64::from(sz) * SECTOR_SIZE + f64::from(at[2]),
+            ],
         })
     }
 
@@ -178,14 +206,22 @@ impl Graph {
             left -= len;
         }
         [-1.0f64, 1.0].map(|side| {
-            let p = [hit.position[0] - f64::from(along[1]) * 4.5 * side, hit.position[1], hit.position[2] + f64::from(along[0]) * 4.5 * side];
-            self.nearest(p, y_weight).filter(|h| h.edge != hit.edge && h.distance < 2.5)
+            let p = [
+                hit.position[0] - f64::from(along[1]) * 4.5 * side,
+                hit.position[1],
+                hit.position[2] + f64::from(along[0]) * 4.5 * side,
+            ];
+            self.nearest(p, y_weight)
+                .filter(|h| h.edge != hit.edge && h.distance < 2.5)
         })
     }
 
     /// The first lane continuation of an edge, if any.
     pub fn first_continuation(&self, edge: u32) -> Option<u32> {
-        self.successors(edge).iter().find(|&&v| link::kind(v) == link::CONTINUE).map(|&v| link::edge(v))
+        self.successors(edge)
+            .iter()
+            .find(|&&v| link::kind(v) == link::CONTINUE)
+            .map(|&v| link::edge(v))
     }
 
     /// Writes the centerline for the next `meters` from distance `s` along
@@ -194,7 +230,14 @@ impl Graph {
     /// returning `None` ends the look-ahead there. The first point is the
     /// start position; the last one lies exactly `meters` ahead unless the
     /// lane ended or `out` filled up first.
-    pub fn ahead(&self, edge: u32, s: f32, meters: f32, next: &mut dyn FnMut(&Graph, u32) -> Option<u32>, out: &mut [LanePoint]) -> usize {
+    pub fn ahead(
+        &self,
+        edge: u32,
+        s: f32,
+        meters: f32,
+        next: &mut dyn FnMut(&Graph, u32) -> Option<u32>,
+        out: &mut [LanePoint],
+    ) -> usize {
         let mut n = 0;
         let mut edge = edge;
         let mut skip = s.max(0.0);
@@ -206,9 +249,18 @@ impl Graph {
             }
             let o = self.origin(e.sector);
             let pts = self.local_points(edge);
-            let world = |p: [f32; 3]| [o[0] + f64::from(p[0]), f64::from(p[1]), o[1] + f64::from(p[2])];
+            let world = |p: [f32; 3]| {
+                [
+                    o[0] + f64::from(p[0]),
+                    f64::from(p[1]),
+                    o[1] + f64::from(p[2]),
+                ]
+            };
             for w in pts.windows(2) {
-                let len = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2) + (w[1][2] - w[0][2]).powi(2)).sqrt();
+                let len = ((w[1][0] - w[0][0]).powi(2)
+                    + (w[1][1] - w[0][1]).powi(2)
+                    + (w[1][2] - w[0][2]).powi(2))
+                .sqrt();
                 if skip >= len && len > 0.0 {
                     skip -= len;
                     continue;
@@ -218,13 +270,25 @@ impl Graph {
                     if out.is_empty() {
                         return 0;
                     }
-                    out[0] = LanePoint { position: world(lerp(if len > 0.0 { skip / len } else { 0.0 })), edge, distance: 0.0 };
+                    out[0] = LanePoint {
+                        position: world(lerp(if len > 0.0 { skip / len } else { 0.0 })),
+                        edge,
+                        distance: 0.0,
+                    };
                     n = 1;
                 }
                 let left = len - skip;
                 if done + left >= meters {
                     if n < out.len() {
-                        out[n] = LanePoint { position: world(lerp(if len > 0.0 { (skip + meters - done) / len } else { 1.0 })), edge, distance: meters };
+                        out[n] = LanePoint {
+                            position: world(lerp(if len > 0.0 {
+                                (skip + meters - done) / len
+                            } else {
+                                1.0
+                            })),
+                            edge,
+                            distance: meters,
+                        };
                         n += 1;
                     }
                     return n;
@@ -234,7 +298,11 @@ impl Graph {
                 if n >= out.len() {
                     return n;
                 }
-                out[n] = LanePoint { position: world(w[1]), edge, distance: done };
+                out[n] = LanePoint {
+                    position: world(w[1]),
+                    edge,
+                    distance: done,
+                };
                 n += 1;
             }
             match next(self, edge) {
@@ -247,7 +315,8 @@ impl Graph {
     #[inline]
     fn start_distance(&self, edge: u32, goal: [f64; 3]) -> f32 {
         let p = self.point(edge, 0);
-        ((p[0] - goal[0]).powi(2) + (p[1] - goal[1]).powi(2) + (p[2] - goal[2]).powi(2)).sqrt() as f32
+        ((p[0] - goal[0]).powi(2) + (p[1] - goal[1]).powi(2) + (p[2] - goal[2]).powi(2)).sqrt()
+            as f32
     }
 
     /// Shortest route between two lane positions (A* over lane edges; the
@@ -259,12 +328,21 @@ impl Graph {
     /// the start by lane changes alone is entered at `from.s` or later. A target
     /// on such a lane but behind `from.s` (the start lane included) is reached by
     /// driving on and coming back, never by changing lanes backward.
-    pub fn route(&self, from: Hit, to: Hit, scratch: &mut RouteScratch, path: &mut Vec<u32>) -> Option<RouteInfo> {
+    pub fn route(
+        &self,
+        from: Hit,
+        to: Hit,
+        scratch: &mut RouteScratch,
+        path: &mut Vec<u32>,
+    ) -> Option<RouteInfo> {
         wts_trace::zone!("nav route");
         path.clear();
         if from.edge == to.edge && to.s >= from.s {
             path.push(from.edge);
-            return Some(RouteInfo { length: f64::from(to.s - from.s), expanded: 0 });
+            return Some(RouteInfo {
+                length: f64::from(to.s - from.s),
+                expanded: 0,
+            });
         }
         let n = self.edges.len();
         if scratch.visits.len() != n {
@@ -282,7 +360,11 @@ impl Graph {
         let heap = &mut scratch.heap;
         heap.clear();
         // Spec world-content-2.md section 22.1: the planner never enters a hidden or secret item (offers set allow_hidden).
-        let hidden = |t: u32| self.edges[t as usize].flags & crate::eflag::HIDDEN != 0 && t != to.edge && !allow_hidden;
+        let hidden = |t: u32| {
+            self.edges[t as usize].flags & crate::eflag::HIDDEN != 0
+                && t != to.edge
+                && !allow_hidden
+        };
         // The lanes the start reaches by lane changes alone: (edge, cost at its start, index of the lane changed from).
         let mut beside = [(NONE, 0.0f32, NONE); BESIDE];
         beside[0] = (from.edge, -from.s, NONE);
@@ -292,7 +374,11 @@ impl Graph {
             let (e, cost, _) = beside[i];
             for &v in self.successors(e) {
                 let t = link::edge(v);
-                if link::kind(v) != link::CONTINUE && beside_len < BESIDE && !hidden(t) && !beside[..beside_len].iter().any(|b| b.0 == t) {
+                if link::kind(v) != link::CONTINUE
+                    && beside_len < BESIDE
+                    && !hidden(t)
+                    && !beside[..beside_len].iter().any(|b| b.0 == t)
+                {
                     beside[beside_len] = (t, cost + LANE_CHANGE_COST, i as u32);
                     beside_len += 1;
                 }
@@ -308,10 +394,22 @@ impl Graph {
         let landmarks = self.alt.len() == n * WIDTH;
         let mut goal_row = [0.0f32; WIDTH];
         if landmarks {
-            goal_row.copy_from_slice(&self.alt[to.edge as usize * WIDTH..to.edge as usize * WIDTH + WIDTH]);
+            goal_row.copy_from_slice(
+                &self.alt[to.edge as usize * WIDTH..to.edge as usize * WIDTH + WIDTH],
+            );
         }
-        let estimate = |e: u32| if landmarks { bound(&self.alt, e as usize, &goal_row) } else { self.start_distance(e, goal) };
-        let relax = |visits: &mut [Visit], heap: &mut BinaryHeap<Reverse<u64>>, t: u32, ng: f32, parent: u32| {
+        let estimate = |e: u32| {
+            if landmarks {
+                bound(&self.alt, e as usize, &goal_row)
+            } else {
+                self.start_distance(e, goal)
+            }
+        };
+        let relax = |visits: &mut [Visit],
+                     heap: &mut BinaryHeap<Reverse<u64>>,
+                     t: u32,
+                     ng: f32,
+                     parent: u32| {
             let ti = t as usize;
             if hidden(t) {
                 return;
@@ -339,7 +437,13 @@ impl Graph {
                 let length = self.edges[e as usize].length;
                 for &v in self.successors(e) {
                     if link::kind(v) == link::CONTINUE {
-                        relax(visits, heap, link::edge(v), cost + length, BESIDE_TAG | k as u32);
+                        relax(
+                            visits,
+                            heap,
+                            link::edge(v),
+                            cost + length,
+                            BESIDE_TAG | k as u32,
+                        );
                     }
                 }
             }
@@ -373,14 +477,23 @@ impl Graph {
                     at = visits[at as usize].parent;
                 }
                 path.reverse();
-                return Some(RouteInfo { length: f64::from(visits[ei].cost) + f64::from(to.s), expanded });
+                return Some(RouteInfo {
+                    length: f64::from(visits[ei].cost) + f64::from(to.s),
+                    expanded,
+                });
             }
             visits[ei].state = run << 1 | 1;
             expanded += 1;
             let g = visits[ei].cost;
             let edge = &self.edges[ei];
-            for &v in &self.succ[edge.succ_start as usize..edge.succ_start as usize + edge.succ_count as usize] {
-                let step = if link::kind(v) == link::CONTINUE { edge.length } else { LANE_CHANGE_COST };
+            for &v in &self.succ
+                [edge.succ_start as usize..edge.succ_start as usize + edge.succ_count as usize]
+            {
+                let step = if link::kind(v) == link::CONTINUE {
+                    edge.length
+                } else {
+                    LANE_CHANGE_COST
+                };
                 relax(visits, heap, link::edge(v), g + step, e);
             }
         }
@@ -396,19 +509,58 @@ mod tests {
     /// Two parallel lanes A (z 0) and B (z 4), 100 m along +x, joined by lane
     /// changes both ways; a loop lane L runs from the end of A back to the start of B.
     fn two_lanes() -> Graph {
-        let lane = |first_point: u32, succ_start: u32, succ_count: u8, length: f32| Edge { first_point, succ_start, succ_count, length, point_count: 2, ..bytemuck::Zeroable::zeroed() };
+        let lane = |first_point: u32, succ_start: u32, succ_count: u8, length: f32| Edge {
+            first_point,
+            succ_start,
+            succ_count,
+            length,
+            point_count: 2,
+            ..bytemuck::Zeroable::zeroed()
+        };
         let loop_len = (100.0f32 * 100.0 + 16.0).sqrt();
         Graph {
-            sectors: vec![SectorInfo { x: 0, z: 0, edge_start: 0, edge_count: 3, point_start: 0, point_count: 6 }].into(),
-            points: vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [0.0, 0.0, 4.0], [100.0, 0.0, 4.0], [100.0, 0.0, 0.0], [0.0, 0.0, 4.0]].into(),
-            edges: vec![lane(0, 0, 2, 100.0), lane(2, 2, 1, 100.0), lane(4, 3, 1, loop_len)].into(),
-            succ: vec![2, link::CHANGE_LEFT << link::SHIFT | 1, link::CHANGE_RIGHT << link::SHIFT, 1].into(),
+            sectors: vec![SectorInfo {
+                x: 0,
+                z: 0,
+                edge_start: 0,
+                edge_count: 3,
+                point_start: 0,
+                point_count: 6,
+            }]
+            .into(),
+            points: vec![
+                [0.0, 0.0, 0.0],
+                [100.0, 0.0, 0.0],
+                [0.0, 0.0, 4.0],
+                [100.0, 0.0, 4.0],
+                [100.0, 0.0, 0.0],
+                [0.0, 0.0, 4.0],
+            ]
+            .into(),
+            edges: vec![
+                lane(0, 0, 2, 100.0),
+                lane(2, 2, 1, 100.0),
+                lane(4, 3, 1, loop_len),
+            ]
+            .into(),
+            succ: vec![
+                2,
+                link::CHANGE_LEFT << link::SHIFT | 1,
+                link::CHANGE_RIGHT << link::SHIFT,
+                1,
+            ]
+            .into(),
             ..Graph::default()
         }
     }
 
     fn hit(edge: u32, s: f32) -> Hit {
-        Hit { edge, s, distance: 0.0, position: [0.0; 3] }
+        Hit {
+            edge,
+            s,
+            distance: 0.0,
+            position: [0.0; 3],
+        }
     }
 
     #[test]
@@ -417,16 +569,30 @@ mod tests {
         let loop_len = f64::from((100.0f32 * 100.0 + 16.0).sqrt());
         let (mut scratch, mut path) = (RouteScratch::default(), Vec::new());
         // Changing lanes ahead of the start is fine.
-        let r = g.route(hit(0, 10.0), hit(1, 80.0), &mut scratch, &mut path).expect("route");
+        let r = g
+            .route(hit(0, 10.0), hit(1, 80.0), &mut scratch, &mut path)
+            .expect("route");
         assert_eq!(path, [0, 1]);
         assert!((r.length - 75.0).abs() < 1e-3, "{}", r.length);
         // The target lies beside and behind the start: around the loop, not 70 m backward.
-        let r = g.route(hit(0, 80.0), hit(1, 10.0), &mut scratch, &mut path).expect("route");
+        let r = g
+            .route(hit(0, 80.0), hit(1, 10.0), &mut scratch, &mut path)
+            .expect("route");
         assert_eq!(path, [0, 2, 1]);
-        assert!((r.length - (20.0 + loop_len + 10.0)).abs() < 1e-3, "{}", r.length);
+        assert!(
+            (r.length - (20.0 + loop_len + 10.0)).abs() < 1e-3,
+            "{}",
+            r.length
+        );
         // Behind on the start lane itself: around the loop and back over, not A -> B -> A in place.
-        let r = g.route(hit(0, 80.0), hit(0, 10.0), &mut scratch, &mut path).expect("route");
+        let r = g
+            .route(hit(0, 80.0), hit(0, 10.0), &mut scratch, &mut path)
+            .expect("route");
         assert_eq!(path, [0, 2, 1, 0]);
-        assert!((r.length - (20.0 + loop_len + 5.0 + 10.0)).abs() < 1e-3, "{}", r.length);
+        assert!(
+            (r.length - (20.0 + loop_len + 5.0 + 10.0)).abs() < 1e-3,
+            "{}",
+            r.length
+        );
     }
 }

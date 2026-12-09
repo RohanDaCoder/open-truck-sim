@@ -55,7 +55,13 @@ pub struct SpeedCentering {
 
 impl SteeringFeel for SpeedCentering {
     fn feel(&self) -> Feel {
-        Feel { steering_torque: -self.steer.clamp(-1.0, 1.0), speed: self.speed.abs(), engine_rpm: self.engine_rpm, engine_load: self.throttle.clamp(0.0, 1.0), surface: 0.0 }
+        Feel {
+            steering_torque: -self.steer.clamp(-1.0, 1.0),
+            speed: self.speed.abs(),
+            engine_rpm: self.engine_rpm,
+            engine_load: self.throttle.clamp(0.0, 1.0),
+            surface: 0.0,
+        }
     }
 }
 
@@ -86,7 +92,11 @@ pub struct FfbFrame {
 impl FfbFrame {
     /// True when the frame asks the device for nothing.
     pub fn is_zero(&self) -> bool {
-        self.constant == 0.0 && self.spring == 0.0 && self.damper == 0.0 && self.road.amplitude == 0.0 && self.engine.amplitude == 0.0
+        self.constant == 0.0
+            && self.spring == 0.0
+            && self.damper == 0.0
+            && self.road.amplitude == 0.0
+            && self.engine.amplitude == 0.0
     }
 
     /// Every magnitude times `k`; frequencies stay.
@@ -95,8 +105,14 @@ impl FfbFrame {
             constant: self.constant * k,
             spring: self.spring * k,
             damper: self.damper * k,
-            road: Rumble { amplitude: self.road.amplitude * k, hz: self.road.hz },
-            engine: Rumble { amplitude: self.engine.amplitude * k, hz: self.engine.hz },
+            road: Rumble {
+                amplitude: self.road.amplitude * k,
+                hz: self.road.hz,
+            },
+            engine: Rumble {
+                amplitude: self.engine.amplitude * k,
+                hz: self.engine.hz,
+            },
         }
     }
 }
@@ -112,11 +128,35 @@ pub struct FfbCommand {
 impl Words<8> for FfbCommand {
     fn to_words(&self) -> [u32; 8] {
         let f = &self.frame;
-        [f.constant.to_bits(), f.spring.to_bits(), f.damper.to_bits(), f.road.amplitude.to_bits(), f.road.hz.to_bits(), f.engine.amplitude.to_bits(), f.engine.hz.to_bits(), self.serial]
+        [
+            f.constant.to_bits(),
+            f.spring.to_bits(),
+            f.damper.to_bits(),
+            f.road.amplitude.to_bits(),
+            f.road.hz.to_bits(),
+            f.engine.amplitude.to_bits(),
+            f.engine.hz.to_bits(),
+            self.serial,
+        ]
     }
     fn from_words(w: &[u32; 8]) -> Self {
         let f = |i: usize| f32::from_bits(w[i]);
-        FfbCommand { frame: FfbFrame { constant: f(0), spring: f(1), damper: f(2), road: Rumble { amplitude: f(3), hz: f(4) }, engine: Rumble { amplitude: f(5), hz: f(6) } }, serial: w[7] }
+        FfbCommand {
+            frame: FfbFrame {
+                constant: f(0),
+                spring: f(1),
+                damper: f(2),
+                road: Rumble {
+                    amplitude: f(3),
+                    hz: f(4),
+                },
+                engine: Rumble {
+                    amplitude: f(5),
+                    hz: f(6),
+                },
+            },
+            serial: w[7],
+        }
     }
 }
 
@@ -142,7 +182,15 @@ pub struct FfbGains {
 
 impl Default for FfbGains {
     fn default() -> Self {
-        FfbGains { master: 0.5, centering_low: 0.2, centering_high: 0.6, spring: 0.0, damper: 0.1, road: 0.1, engine: 0.05 }
+        FfbGains {
+            master: 0.5,
+            centering_low: 0.2,
+            centering_high: 0.6,
+            spring: 0.0,
+            damper: 0.1,
+            road: 0.1,
+            engine: 0.05,
+        }
     }
 }
 
@@ -164,19 +212,47 @@ pub const CENTERING_FULL_SPEED: f32 = 25.0;
 /// Everything is then scaled by `master` and clamped. The rumble shapes are
 /// ours, not measured from the stock game.
 pub fn mix(feel: &Feel, gains: &FfbGains) -> FfbFrame {
-    let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+    let unit = |v: f32| {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
     let master = unit(gains.master);
-    let speed = if feel.speed.is_finite() { feel.speed.abs() } else { 0.0 };
+    let speed = if feel.speed.is_finite() {
+        feel.speed.abs()
+    } else {
+        0.0
+    };
     let t = (speed / CENTERING_FULL_SPEED).min(1.0);
     let centering = unit(gains.centering_low) * (1.0 - t) + unit(gains.centering_high) * t;
-    let torque = if feel.steering_torque.is_finite() { feel.steering_torque.clamp(-1.0, 1.0) } else { 0.0 };
+    let torque = if feel.steering_torque.is_finite() {
+        feel.steering_torque.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
     let running = feel.engine_rpm.is_finite() && feel.engine_rpm > 50.0;
     FfbFrame {
         constant: (torque * centering * master).clamp(-1.0, 1.0),
         spring: unit(gains.spring) * master,
         damper: unit(gains.damper) * master,
-        road: Rumble { amplitude: unit(gains.road) * unit(feel.surface) * (speed / 10.0).min(1.0) * master, hz: (8.0 + 1.5 * speed).min(60.0) },
-        engine: Rumble { amplitude: if running { unit(gains.engine) * (0.3 + 0.7 * unit(feel.engine_load)) * master } else { 0.0 }, hz: if running { (feel.engine_rpm / 20.0).clamp(5.0, 200.0) } else { 0.0 } },
+        road: Rumble {
+            amplitude: unit(gains.road) * unit(feel.surface) * (speed / 10.0).min(1.0) * master,
+            hz: (8.0 + 1.5 * speed).min(60.0),
+        },
+        engine: Rumble {
+            amplitude: if running {
+                unit(gains.engine) * (0.3 + 0.7 * unit(feel.engine_load)) * master
+            } else {
+                0.0
+            },
+            hz: if running {
+                (feel.engine_rpm / 20.0).clamp(5.0, 200.0)
+            } else {
+                0.0
+            },
+        },
     }
 }
 
@@ -194,7 +270,11 @@ pub struct FfbTiming {
 
 impl Default for FfbTiming {
     fn default() -> Self {
-        FfbTiming { fade_s: 0.25, stale_s: 0.2, slew_per_s: 20.0 }
+        FfbTiming {
+            fade_s: 0.25,
+            stale_s: 0.2,
+            slew_per_s: 20.0,
+        }
     }
 }
 
@@ -214,7 +294,13 @@ pub struct FfbScheduler {
 
 impl FfbScheduler {
     pub fn new(timing: FfbTiming) -> Self {
-        FfbScheduler { timing, target: FfbFrame::default(), age: f32::INFINITY, level: 0.0, constant: 0.0 }
+        FfbScheduler {
+            timing,
+            target: FfbFrame::default(),
+            age: f32::INFINITY,
+            level: 0.0,
+            constant: 0.0,
+        }
     }
 
     /// One tick of `dt` seconds. `fresh` is the frame that arrived since the
@@ -230,11 +316,23 @@ impl FfbScheduler {
             None => self.age += dt,
         }
         let on = active && self.age < self.timing.stale_s;
-        let step = if self.timing.fade_s > 0.0 { dt / self.timing.fade_s } else { 1.0 };
-        self.level = if on { (self.level + step).min(1.0) } else { (self.level - step).max(0.0) };
+        let step = if self.timing.fade_s > 0.0 {
+            dt / self.timing.fade_s
+        } else {
+            1.0
+        };
+        self.level = if on {
+            (self.level + step).min(1.0)
+        } else {
+            (self.level - step).max(0.0)
+        };
         let want = self.target.constant.clamp(-1.0, 1.0) * self.level;
         let max = self.timing.slew_per_s * dt;
-        self.constant = if (want - self.constant).abs() <= max { want } else { self.constant + max.copysign(want - self.constant) };
+        self.constant = if (want - self.constant).abs() <= max {
+            want
+        } else {
+            self.constant + max.copysign(want - self.constant)
+        };
         if self.level == 0.0 {
             // Nothing may outlast the fade, the slew limit included.
             self.constant = 0.0;
@@ -262,7 +360,19 @@ mod tests {
     const DT: f32 = 0.004;
 
     fn full() -> FfbFrame {
-        FfbFrame { constant: 0.8, spring: 0.5, damper: 0.4, road: Rumble { amplitude: 0.3, hz: 30.0 }, engine: Rumble { amplitude: 0.2, hz: 75.0 } }
+        FfbFrame {
+            constant: 0.8,
+            spring: 0.5,
+            damper: 0.4,
+            road: Rumble {
+                amplitude: 0.3,
+                hz: 30.0,
+            },
+            engine: Rumble {
+                amplitude: 0.2,
+                hz: 75.0,
+            },
+        }
     }
 
     fn run(s: &mut FfbScheduler, frame: Option<FfbFrame>, active: bool, seconds: f32) -> FfbFrame {
@@ -275,37 +385,135 @@ mod tests {
 
     #[test]
     fn command_round_trips_through_the_slot_words() {
-        let c = FfbCommand { frame: full(), serial: 77 };
+        let c = FfbCommand {
+            frame: full(),
+            serial: 77,
+        };
         assert_eq!(FfbCommand::from_words(&c.to_words()), c);
     }
 
     #[test]
     fn centering_follows_speed_between_the_two_gains() {
-        let g = FfbGains { master: 1.0, centering_low: 0.2, centering_high: 0.8, spring: 0.0, damper: 0.0, road: 0.0, engine: 0.0 };
-        let at = |speed: f32| mix(&SpeedCentering { steer: 1.0, speed, ..Default::default() }.feel(), &g).constant;
+        let g = FfbGains {
+            master: 1.0,
+            centering_low: 0.2,
+            centering_high: 0.8,
+            spring: 0.0,
+            damper: 0.0,
+            road: 0.0,
+            engine: 0.0,
+        };
+        let at = |speed: f32| {
+            mix(
+                &SpeedCentering {
+                    steer: 1.0,
+                    speed,
+                    ..Default::default()
+                }
+                .feel(),
+                &g,
+            )
+            .constant
+        };
         assert!((at(0.0) + 0.2).abs() < 1e-6);
         assert!((at(12.5) + 0.5).abs() < 1e-6);
         assert!((at(25.0) + 0.8).abs() < 1e-6);
         assert!((at(60.0) + 0.8).abs() < 1e-6);
         // Steering left is pushed right, the centre is left alone.
-        assert!(mix(&SpeedCentering { steer: -1.0, speed: 25.0, ..Default::default() }.feel(), &g).constant > 0.0);
-        assert_eq!(mix(&SpeedCentering { steer: 0.0, speed: 25.0, ..Default::default() }.feel(), &g).constant, 0.0);
+        assert!(
+            mix(
+                &SpeedCentering {
+                    steer: -1.0,
+                    speed: 25.0,
+                    ..Default::default()
+                }
+                .feel(),
+                &g
+            )
+            .constant
+                > 0.0
+        );
+        assert_eq!(
+            mix(
+                &SpeedCentering {
+                    steer: 0.0,
+                    speed: 25.0,
+                    ..Default::default()
+                }
+                .feel(),
+                &g
+            )
+            .constant,
+            0.0
+        );
     }
 
     #[test]
     fn master_gain_scales_everything_and_zero_silences() {
-        let feel = Feel { steering_torque: -1.0, speed: 20.0, engine_rpm: 1200.0, engine_load: 1.0, surface: 1.0 };
-        let g = FfbGains { master: 1.0, centering_low: 1.0, centering_high: 1.0, spring: 0.6, damper: 0.4, road: 0.5, engine: 0.5 };
+        let feel = Feel {
+            steering_torque: -1.0,
+            speed: 20.0,
+            engine_rpm: 1200.0,
+            engine_load: 1.0,
+            surface: 1.0,
+        };
+        let g = FfbGains {
+            master: 1.0,
+            centering_low: 1.0,
+            centering_high: 1.0,
+            spring: 0.6,
+            damper: 0.4,
+            road: 0.5,
+            engine: 0.5,
+        };
         let a = mix(&feel, &g);
         let b = mix(&feel, &FfbGains { master: 0.5, ..g });
-        assert!((b.constant - a.constant * 0.5).abs() < 1e-6 && (b.spring - 0.3).abs() < 1e-6 && (b.damper - 0.2).abs() < 1e-6);
-        assert!((b.road.amplitude - a.road.amplitude * 0.5).abs() < 1e-6 && (b.engine.amplitude - a.engine.amplitude * 0.5).abs() < 1e-6);
+        assert!(
+            (b.constant - a.constant * 0.5).abs() < 1e-6
+                && (b.spring - 0.3).abs() < 1e-6
+                && (b.damper - 0.2).abs() < 1e-6
+        );
+        assert!(
+            (b.road.amplitude - a.road.amplitude * 0.5).abs() < 1e-6
+                && (b.engine.amplitude - a.engine.amplitude * 0.5).abs() < 1e-6
+        );
         assert!((a.engine.hz - 60.0).abs() < 1e-4 && (a.road.hz - 38.0).abs() < 1e-4);
         assert!(mix(&feel, &FfbGains { master: 0.0, ..g }).is_zero());
         // Engine off: no engine rumble. Bad numbers from the truck: no force.
-        assert_eq!(mix(&Feel { engine_rpm: 0.0, ..feel }, &g).engine.amplitude, 0.0);
-        assert_eq!(mix(&Feel { steering_torque: f32::NAN, ..feel }, &g).constant, 0.0);
-        assert!(mix(&Feel { steering_torque: -9.0, ..feel }, &g).constant >= -1.0);
+        assert_eq!(
+            mix(
+                &Feel {
+                    engine_rpm: 0.0,
+                    ..feel
+                },
+                &g
+            )
+            .engine
+            .amplitude,
+            0.0
+        );
+        assert_eq!(
+            mix(
+                &Feel {
+                    steering_torque: f32::NAN,
+                    ..feel
+                },
+                &g
+            )
+            .constant,
+            0.0
+        );
+        assert!(
+            mix(
+                &Feel {
+                    steering_torque: -9.0,
+                    ..feel
+                },
+                &g
+            )
+            .constant
+                >= -1.0
+        );
     }
 
     #[test]
@@ -313,9 +521,17 @@ mod tests {
         let mut s = FfbScheduler::new(FfbTiming::default());
         assert!(s.silent());
         let first = s.step(Some(full()), true, DT);
-        assert!(first.constant > 0.0 && first.constant < 0.1, "the first tick is not a kick: {}", first.constant);
+        assert!(
+            first.constant > 0.0 && first.constant < 0.1,
+            "the first tick is not a kick: {}",
+            first.constant
+        );
         let out = run(&mut s, Some(full()), true, 0.5);
-        assert!((out.constant - 0.8).abs() < 1e-4 && (out.spring - 0.5).abs() < 1e-4 && (out.road.amplitude - 0.3).abs() < 1e-4);
+        assert!(
+            (out.constant - 0.8).abs() < 1e-4
+                && (out.spring - 0.5).abs() < 1e-4
+                && (out.road.amplitude - 0.3).abs() < 1e-4
+        );
         assert_eq!(out.road.hz, 30.0);
     }
 
@@ -337,7 +553,11 @@ mod tests {
             }
             assert!(ticks < 1000);
         }
-        assert!(ticks as f32 * DT <= 0.25 + 2.0 * DT, "faded in {} s", ticks as f32 * DT);
+        assert!(
+            ticks as f32 * DT <= 0.25 + 2.0 * DT,
+            "faded in {} s",
+            ticks as f32 * DT
+        );
         // And back in when play resumes.
         assert!(run(&mut s, Some(full()), true, 0.5).constant > 0.79);
     }
@@ -354,9 +574,18 @@ mod tests {
 
     #[test]
     fn the_constant_force_is_slew_limited() {
-        let mut s = FfbScheduler::new(FfbTiming { slew_per_s: 10.0, ..FfbTiming::default() });
-        let right = FfbFrame { constant: 1.0, ..Default::default() };
-        let left = FfbFrame { constant: -1.0, ..Default::default() };
+        let mut s = FfbScheduler::new(FfbTiming {
+            slew_per_s: 10.0,
+            ..FfbTiming::default()
+        });
+        let right = FfbFrame {
+            constant: 1.0,
+            ..Default::default()
+        };
+        let left = FfbFrame {
+            constant: -1.0,
+            ..Default::default()
+        };
         run(&mut s, Some(right), true, 0.5);
         let mut prev = 1.0f32;
         for _ in 0..100 {
@@ -370,7 +599,10 @@ mod tests {
     #[test]
     fn output_is_always_within_the_device_range() {
         let mut s = FfbScheduler::new(FfbTiming::default());
-        let wild = FfbFrame { constant: 40.0, ..full() };
+        let wild = FfbFrame {
+            constant: 40.0,
+            ..full()
+        };
         for _ in 0..500 {
             let out = s.step(Some(wild), true, DT);
             assert!(out.constant.abs() <= 1.0);

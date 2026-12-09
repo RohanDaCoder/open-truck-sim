@@ -64,7 +64,11 @@ fn mix(mut x: u64) -> u64 {
 }
 
 fn before(s: &Spot, m: f64) -> [f64; 3] {
-    [s.position[0] - s.heading[0] * m, s.position[1], s.position[2] - s.heading[1] * m]
+    [
+        s.position[0] - s.heading[0] * m,
+        s.position[1],
+        s.position[2] - s.heading[1] * m,
+    ]
 }
 
 /// Pick-ups at load points, on by default since the correction of 2026-12-07 (the trailer ahead of the
@@ -83,8 +87,23 @@ pub fn load_points_on() -> bool {
 /// only where a yard has no other. `None`: no load point fits (the game refuses such a job).
 pub fn load_point(site: &Site, length_m: f32, draw: u64) -> Option<usize> {
     let fits = |s: &Spot| s.is_load() && s.length_m().is_none_or(|l| l >= length_m);
-    let untyped: Vec<usize> = site.spots.iter().enumerate().filter(|(_, s)| fits(s) && s.group() == 0).map(|(i, _)| i).collect();
-    let pool = if untyped.is_empty() { site.spots.iter().enumerate().filter(|(_, s)| fits(s)).map(|(i, _)| i).collect() } else { untyped };
+    let untyped: Vec<usize> = site
+        .spots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| fits(s) && s.group() == 0)
+        .map(|(i, _)| i)
+        .collect();
+    let pool = if untyped.is_empty() {
+        site.spots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| fits(s))
+            .map(|(i, _)| i)
+            .collect()
+    } else {
+        untyped
+    };
     (!pool.is_empty()).then(|| pool[(mix(draw) % pool.len() as u64) as usize])
 }
 
@@ -96,11 +115,20 @@ pub fn load_point(site: &Site, length_m: f32, draw: u64) -> Option<usize> {
 /// load point: its first easy unloading place, the trailer facing `heading`
 /// as before the spec, where the road is looked for behind the node.
 pub fn leave(graph: &Graph, site: &Site, length_m: f32, draw: u64) -> Option<(Hit, Option<usize>)> {
-    let (pickup, p) = match load_points_on().then(|| load_point(site, length_m, draw)).flatten() {
+    let (pickup, p) = match load_points_on()
+        .then(|| load_point(site, length_m, draw))
+        .flatten()
+    {
         Some(i) => (Some(i), before(&site.spots[i], LEAVE_M)),
         None => {
-            let i = site.spots.iter().position(|s| s.is_unload() && s.difficulty() == spot::EASY);
-            (i, i.map_or(site.position, |i| before(&site.spots[i], -LEAVE_M)))
+            let i = site
+                .spots
+                .iter()
+                .position(|s| s.is_unload() && s.difficulty() == spot::EASY);
+            (
+                i,
+                i.map_or(site.position, |i| before(&site.spots[i], -LEAVE_M)),
+            )
         }
     };
     Some((graph.nearest_with(p, 1.0, eflag::TO_MAIN)?, pickup))
@@ -115,7 +143,14 @@ pub fn is_unload(s: &Spot) -> bool {
 /// one, else easy, else hard. In the game the player picks the class; the live
 /// job measured for the parking spec offered medium.
 pub fn class(site: &Site, group: u8) -> u8 {
-    [spot::MEDIUM, spot::EASY, spot::HARD].into_iter().find(|d| site.spots.iter().any(|s| s.is_unload() && s.group() == group && s.difficulty() == *d)).unwrap_or(spot::MEDIUM)
+    [spot::MEDIUM, spot::EASY, spot::HARD]
+        .into_iter()
+        .find(|d| {
+            site.spots
+                .iter()
+                .any(|s| s.is_unload() && s.group() == group && s.difficulty() == *d)
+        })
+        .unwrap_or(spot::MEDIUM)
 }
 
 /// Where a truck bound for `site` leaves the road: the lane at the yard's gate
@@ -133,7 +168,13 @@ pub fn arrive(graph: &Graph, site: &Site) -> Option<(Hit, Option<usize>)> {
     // another street), and taking them by lane distance sent every job to
     // such a yard to the wrong place. So the places with the lowest number
     // (0: none) are the ones a route leads to.
-    let group = site.spots.iter().filter(|s| is_unload(s)).map(Spot::group).min().unwrap_or(0);
+    let group = site
+        .spots
+        .iter()
+        .filter(|s| is_unload(s))
+        .map(Spot::group)
+        .min()
+        .unwrap_or(0);
     let class = class(site, group);
     let fits = |s: &Spot| s.is_unload() && s.group() == group && s.difficulty() == class;
     // The yard's gate first: the lane where a road joins the company's prefab, and of the places
@@ -142,9 +183,19 @@ pub fn arrive(graph: &Graph, site: &Site) -> Option<(Hit, Option<usize>)> {
     // (HMS Machinery, Bakersfield: 30 m behind the fence against 80 m to the gate).
     let mut gate: Option<(Hit, Option<usize>, f64)> = None;
     for g in &site.gates {
-        let Some(hit) = graph.nearest_with(*g, 1.0, eflag::FROM_MAIN).filter(|h| h.distance < GATE_LANE_M) else { continue };
+        let Some(hit) = graph
+            .nearest_with(*g, 1.0, eflag::FROM_MAIN)
+            .filter(|h| h.distance < GATE_LANE_M)
+        else {
+            continue;
+        };
         let away = |s: &Spot| (s.position[0] - g[0]).hypot(s.position[2] - g[2]);
-        let place = site.spots.iter().enumerate().filter(|(_, s)| fits(s)).min_by(|a, b| away(a.1).total_cmp(&away(b.1)));
+        let place = site
+            .spots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| fits(s))
+            .min_by(|a, b| away(a.1).total_cmp(&away(b.1)));
         let d = place.map_or(0.0, |(_, s)| away(s));
         if gate.as_ref().is_none_or(|b| d < b.2) {
             gate = Some((hit, place.map(|(i, _)| i), d));
@@ -186,33 +237,70 @@ pub fn road_m(graph: &Graph, from: Hit, to: Hit) -> Option<f64> {
 /// The offers of every yard of `city`, sorted by source company and road
 /// distance. `scale` is the map's scale (metres of the real world per metre
 /// of map: 20 for ATS, 19 for ETS2, as SCS states them).
-pub fn offers(defs: &Defs, sites: &[Site], graph: &Graph, jobs: &Jobs, city: &str, seed: u64, scale: f64) -> Vec<Offer> {
+pub fn offers(
+    defs: &Defs,
+    sites: &[Site],
+    graph: &Graph,
+    jobs: &Jobs,
+    city: &str,
+    seed: u64,
+    scale: f64,
+) -> Vec<Offer> {
     struct Pick {
         cargo: String,
         source: usize,
         dest: usize,
     }
-    let takes = |site: &Site, cargo: &str| defs.companies.get(&site.company).is_some_and(|c| c.cargo_in.iter().any(|x| x == cargo));
+    let takes = |site: &Site, cargo: &str| {
+        defs.companies
+            .get(&site.company)
+            .is_some_and(|c| c.cargo_in.iter().any(|x| x == cargo))
+    };
     let mut picks: Vec<Pick> = Vec::new();
     for (si, site) in sites.iter().enumerate().filter(|(_, s)| s.city == city) {
-        let Some(company) = defs.companies.get(&site.company) else { continue };
+        let Some(company) = defs.companies.get(&site.company) else {
+            continue;
+        };
         // The yard's cargoes in an order the seed decides.
-        let mut cargoes: Vec<&String> = company.cargo_out.iter().filter(|c| defs.cargoes.get(*c).is_some_and(|c| defs.trailer_for(c).is_some())).collect();
-        cargoes.sort_by_key(|c| mix(seed ^ mix(si as u64) ^ c.bytes().fold(0u64, |h, b| mix(h ^ u64::from(b)))));
+        let mut cargoes: Vec<&String> = company
+            .cargo_out
+            .iter()
+            .filter(|c| {
+                defs.cargoes
+                    .get(*c)
+                    .is_some_and(|c| defs.trailer_for(c).is_some())
+            })
+            .collect();
+        cargoes.sort_by_key(|c| {
+            mix(seed ^ mix(si as u64) ^ c.bytes().fold(0u64, |h, b| mix(h ^ u64::from(b))))
+        });
         let mut made = 0;
         for cargo in cargoes {
             if made == PER_YARD {
                 break;
             }
-            let away = |i: usize| (sites[i].position[0] - site.position[0]).hypot(sites[i].position[2] - site.position[2]);
-            let mut to: Vec<usize> = (0..sites.len()).filter(|&i| i != si && takes(&sites[i], cargo)).collect();
+            let away = |i: usize| {
+                (sites[i].position[0] - site.position[0])
+                    .hypot(sites[i].position[2] - site.position[2])
+            };
+            let mut to: Vec<usize> = (0..sites.len())
+                .filter(|&i| i != si && takes(&sites[i], cargo))
+                .collect();
             if to.is_empty() {
                 continue;
             }
             to.sort_by(|&a, &b| away(a).total_cmp(&away(b)));
-            let among = if made < PER_YARD / 2 { to.len().min(NEAR) } else { to.len() };
+            let among = if made < PER_YARD / 2 {
+                to.len().min(NEAR)
+            } else {
+                to.len()
+            };
             let dest = to[(mix(seed ^ mix(si as u64 + 1) ^ made as u64) % among as u64) as usize];
-            picks.push(Pick { cargo: cargo.clone(), source: si, dest });
+            picks.push(Pick {
+                cargo: cargo.clone(),
+                source: si,
+                dest,
+            });
             made += 1;
         }
     }
@@ -221,15 +309,37 @@ pub fn offers(defs: &Defs, sites: &[Site], graph: &Graph, jobs: &Jobs, city: &st
         let trailer = defs.trailer_for(cargo)?;
         let (units, cargo_kg) = defs.load_of(cargo, &defs.trailers[trailer]);
         // The game draws the load point from its running random state; ours is a hash of the job.
-        let draw = mix(seed ^ mix(p.source as u64 + 2) ^ p.cargo.bytes().fold(0u64, |h, b| mix(h ^ u64::from(b))));
+        let draw = mix(seed
+            ^ mix(p.source as u64 + 2)
+            ^ p.cargo.bytes().fold(0u64, |h, b| mix(h ^ u64::from(b))));
         let (from, pickup) = leave(graph, &sites[p.source], defs.trailers[trailer].length, draw)?;
         let (to, unload) = arrive(graph, &sites[p.dest])?;
         let road_m = road_m(graph, from, to)?;
         let map_km = road_m * scale / 1000.0;
-        Some(Offer { cargo: p.cargo.clone(), source: p.source, dest: p.dest, trailer, units, cargo_kg, road_m, map_km, pay: defs.pay(cargo, units, map_km), drawn: defs.drawable(trailer), from, to, pickup, unload })
+        Some(Offer {
+            cargo: p.cargo.clone(),
+            source: p.source,
+            dest: p.dest,
+            trailer,
+            units,
+            cargo_kg,
+            road_m,
+            map_km,
+            pay: defs.pay(cargo, units, map_km),
+            drawn: defs.drawable(trailer),
+            from,
+            to,
+            pickup,
+            unload,
+        })
     });
     let mut out: Vec<Offer> = made.into_iter().flatten().collect();
-    out.sort_by(|a, b| (&sites[a.source].company, a.source).cmp(&(&sites[b.source].company, b.source)).then(a.road_m.total_cmp(&b.road_m)).then(a.cargo.cmp(&b.cargo)));
+    out.sort_by(|a, b| {
+        (&sites[a.source].company, a.source)
+            .cmp(&(&sites[b.source].company, b.source))
+            .then(a.road_m.total_cmp(&b.road_m))
+            .then(a.cargo.cmp(&b.cargo))
+    });
     out
 }
 
@@ -238,18 +348,42 @@ mod tests {
     use super::*;
 
     fn site(flags: &[u32]) -> Site {
-        let spots = flags.iter().map(|&flags| Spot { position: [0.0; 3], heading: [0.0, 1.0], flags }).collect();
-        Site { company: String::new(), city: String::new(), position: [0.0; 3], spots, gates: Vec::new(), prefab: 0, uid: 0, timed: false }
+        let spots = flags
+            .iter()
+            .map(|&flags| Spot {
+                position: [0.0; 3],
+                heading: [0.0, 1.0],
+                flags,
+            })
+            .collect();
+        Site {
+            company: String::new(),
+            city: String::new(),
+            position: [0.0; 3],
+            spots,
+            gates: Vec::new(),
+            prefab: 0,
+            uid: 0,
+            timed: false,
+        }
     }
 
     #[test]
     fn load_points_by_the_spec() {
         // Load bit 0x4, length code in bits 4 to 7 (14 m plus the code, 15 any), type in bits 16 to 19.
-        let (unload, short, long, any, typed) = (0x1, 0x4 | 0x10, 0x4 | 0x50, 0x4 | 0xF0, 0x4 | 0xF0 | 0x6_0000);
+        let (unload, short, long, any, typed) = (
+            0x1,
+            0x4 | 0x10,
+            0x4 | 0x50,
+            0x4 | 0xF0,
+            0x4 | 0xF0 | 0x6_0000,
+        );
         // A 16.2 m trailer: 15 m is too short, 19 m and any length fit, the unloading place never does.
         let s = site(&[unload, short, long, any]);
         let picked: Vec<usize> = (0..64).filter_map(|d| load_point(&s, 16.2, d)).collect();
-        assert!(picked.iter().all(|&i| i == 2 || i == 3) && picked.contains(&2) && picked.contains(&3));
+        assert!(
+            picked.iter().all(|&i| i == 2 || i == 3) && picked.contains(&2) && picked.contains(&3)
+        );
         // Difficulty bits do not matter for a load point.
         assert_eq!(load_point(&site(&[0x4 | 0x3 | 0xF0]), 16.2, 0), Some(0));
         // Places that name no type first; a typed place only where there is no other.

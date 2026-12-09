@@ -213,7 +213,13 @@ pub fn write_fields(out: &mut String, fields: &[Field]) {
         if i > 0 {
             out.push(',');
         }
-        let _ = write!(out, "{{\"name\":\"{}\",\"type\":\"{}\",\"count\":{},\"unit\":", f.name, f.ty.name(), f.count);
+        let _ = write!(
+            out,
+            "{{\"name\":\"{}\",\"type\":\"{}\",\"count\":{},\"unit\":",
+            f.name,
+            f.ty.name(),
+            f.count
+        );
         write_str(out, f.unit);
         out.push('}');
     }
@@ -222,7 +228,11 @@ pub fn write_fields(out: &mut String, fields: &[Field]) {
 
 /// Parses one JSON document.
 pub fn parse(text: &str) -> Result<Value, String> {
-    let mut p = Parser { s: text.as_bytes(), i: 0, depth: 0 };
+    let mut p = Parser {
+        s: text.as_bytes(),
+        i: 0,
+        depth: 0,
+    };
     let v = p.value()?;
     p.ws();
     if p.i != p.s.len() {
@@ -259,7 +269,9 @@ impl Parser<'_> {
 
     fn value(&mut self) -> Result<Value, String> {
         self.ws();
-        let Some(&c) = self.s.get(self.i) else { return self.err("unexpected end") };
+        let Some(&c) = self.s.get(self.i) else {
+            return self.err("unexpected end");
+        };
         match c {
             b'n' if self.eat("null") => Ok(Value::Null),
             b't' if self.eat("true") => Ok(Value::Bool(true)),
@@ -270,13 +282,22 @@ impl Parser<'_> {
                 if self.depth > 64 {
                     return self.err("nesting too deep");
                 }
-                let v = if c == b'[' { self.array() } else { self.object() };
+                let v = if c == b'[' {
+                    self.array()
+                } else {
+                    self.object()
+                };
                 self.depth -= 1;
                 v
             }
             b'-' | b'0'..=b'9' => {
                 let start = self.i;
-                while self.i < self.s.len() && matches!(self.s[self.i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
+                while self.i < self.s.len()
+                    && matches!(
+                        self.s[self.i],
+                        b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'
+                    )
+                {
                     self.i += 1;
                 }
                 let text = std::str::from_utf8(&self.s[start..self.i]).unwrap();
@@ -345,8 +366,13 @@ impl Parser<'_> {
     }
 
     fn hex4(&mut self) -> Result<u32, String> {
-        let Some(h) = self.s.get(self.i..self.i + 4) else { return self.err("short \\u escape") };
-        let Some(v) = std::str::from_utf8(h).ok().and_then(|h| u32::from_str_radix(h, 16).ok()) else {
+        let Some(h) = self.s.get(self.i..self.i + 4) else {
+            return self.err("short \\u escape");
+        };
+        let Some(v) = std::str::from_utf8(h)
+            .ok()
+            .and_then(|h| u32::from_str_radix(h, 16).ok())
+        else {
             return self.err("bad \\u escape");
         };
         self.i += 4;
@@ -357,12 +383,16 @@ impl Parser<'_> {
         self.i += 1;
         let mut out = Vec::new();
         loop {
-            let Some(&c) = self.s.get(self.i) else { return self.err("unterminated string") };
+            let Some(&c) = self.s.get(self.i) else {
+                return self.err("unterminated string");
+            };
             self.i += 1;
             match c {
                 b'"' => break,
                 b'\\' => {
-                    let Some(&e) = self.s.get(self.i) else { return self.err("unterminated string") };
+                    let Some(&e) = self.s.get(self.i) else {
+                        return self.err("unterminated string");
+                    };
                     self.i += 1;
                     let ch = match e {
                         b'"' => '"',
@@ -405,7 +435,16 @@ mod tests {
     #[test]
     fn floats_round_trip_bit_exact() {
         let mut x = 0x9E37_79B9_7F4A_7C15u64;
-        let mut cases = vec![0.0, -0.0, 0.1, 1e300, 5e-324, f64::MAX, f64::MIN_POSITIVE, 1.0 / 3.0];
+        let mut cases = vec![
+            0.0,
+            -0.0,
+            0.1,
+            1e300,
+            5e-324,
+            f64::MAX,
+            f64::MIN_POSITIVE,
+            1.0 / 3.0,
+        ];
         for _ in 0..20_000 {
             x ^= x << 13;
             x ^= x >> 7;
@@ -420,10 +459,18 @@ mod tests {
             for hex in [false, true] {
                 s.clear();
                 write_f64(&mut s, v, hex);
-                assert_eq!(parse(&s).unwrap().as_f64().unwrap().to_bits(), v.to_bits(), "{s}");
+                assert_eq!(
+                    parse(&s).unwrap().as_f64().unwrap().to_bits(),
+                    v.to_bits(),
+                    "{s}"
+                );
                 s.clear();
                 write_f32(&mut s, v as f32, hex);
-                assert_eq!(parse(&s).unwrap().as_f32().unwrap().to_bits(), (v as f32).to_bits(), "{s}");
+                assert_eq!(
+                    parse(&s).unwrap().as_f32().unwrap().to_bits(),
+                    (v as f32).to_bits(),
+                    "{s}"
+                );
             }
         }
         s.clear();
@@ -431,7 +478,10 @@ mod tests {
         assert_eq!(parse(&s).unwrap().as_f64(), Some(f64::NEG_INFINITY));
         s.clear();
         write_f64(&mut s, f64::from_bits(0x7ff8_0000_dead_beef), true);
-        assert_eq!(parse(&s).unwrap().as_f64().unwrap().to_bits(), 0x7ff8_0000_dead_beef);
+        assert_eq!(
+            parse(&s).unwrap().as_f64().unwrap().to_bits(),
+            0x7ff8_0000_dead_beef
+        );
     }
 
     #[test]

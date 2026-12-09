@@ -38,11 +38,20 @@ pub struct Notices {
 }
 
 fn blend(a: [u8; 4], k: f32) -> [u8; 4] {
-    [a[0], a[1], a[2], (f32::from(a[3]) * k.clamp(0.0, 1.0)).round() as u8]
+    [
+        a[0],
+        a[1],
+        a[2],
+        (f32::from(a[3]) * k.clamp(0.0, 1.0)).round() as u8,
+    ]
 }
 
 fn step(v: f32, on: bool, dt: f32) -> f32 {
-    if on { (v + dt / FADE_IN).min(1.0) } else { (v - dt / FADE_OUT).max(0.0) }
+    if on {
+        (v + dt / FADE_IN).min(1.0)
+    } else {
+        (v - dt / FADE_OUT).max(0.0)
+    }
 }
 
 /// Lines a wrapped text has at most; the rest joins the last line.
@@ -51,7 +60,10 @@ const MAX_LINES: usize = 8;
 /// Greedy word wrap of `text` (words split by single spaces) without allocation: the byte ranges
 /// of its lines and their count. `too_wide` says whether a candidate line overflows; a single
 /// word that overflows still gets its own line.
-fn wrap(text: &str, mut too_wide: impl FnMut(&str) -> bool) -> ([(usize, usize); MAX_LINES], usize) {
+fn wrap(
+    text: &str,
+    mut too_wide: impl FnMut(&str) -> bool,
+) -> ([(usize, usize); MAX_LINES], usize) {
     let mut lines = [(0, 0); MAX_LINES];
     let (mut n, mut start, mut end) = (0, 0, 0);
     let mut at = 0;
@@ -74,7 +86,12 @@ impl Notices {
     pub fn update(&mut self, dt: f64, engine: bool) {
         // The two settings, read once: this runs every frame, and `var_os` allocates on Windows.
         static SETTINGS: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
-        let (hints, notices) = *SETTINGS.get_or_init(|| (std::env::var_os("OTS_HINTS").is_none_or(|v| v != "0"), std::env::var_os("OTS_NOTICES").is_none_or(|v| v != "0")));
+        let (hints, notices) = *SETTINGS.get_or_init(|| {
+            (
+                std::env::var_os("OTS_HINTS").is_none_or(|v| v != "0"),
+                std::env::var_os("OTS_NOTICES").is_none_or(|v| v != "0"),
+            )
+        });
         if !self.used && !engine && hints && JOB_ON.load(Ordering::Relaxed) {
             self.active = true;
             self.used = true;
@@ -103,10 +120,19 @@ impl Notices {
             let y = 40.0 * u;
             o.rect(x, y, ww, hh, blend(BG_DARK, self.centre));
             o.rect(x, y + hh - 4.0 * u, ww, 4.0 * u, blend(AMBER, self.centre));
-            for (i, line) in ["Engine off.", "Press E to start the engine."].iter().enumerate() {
+            for (i, line) in ["Engine off.", "Press E to start the engine."]
+                .iter()
+                .enumerate()
+            {
                 let face = if i == 0 { medium } else { small };
                 let tw = o.text_width(face, line);
-                o.text(face, x + (ww - tw) / 2.0, y + 8.0 * u + i as f32 * 26.0 * u, blend(TEXT, self.centre), line);
+                o.text(
+                    face,
+                    x + (ww - tw) / 2.0,
+                    y + 8.0 * u + i as f32 * 26.0 * u,
+                    blend(TEXT, self.centre),
+                    line,
+                );
             }
         }
         if self.tutorial > 0.0 {
@@ -116,10 +142,28 @@ impl Notices {
             o.rect(x, top, ww, 66.0 * u, blend(BG_MAIN, k));
             o.rect(x, top + 66.0 * u, ww, 114.0 * u, blend(BG_DARK, k));
             // The hint icon: a placeholder disc with an "i" (the real icon is a texture), amber as in the stock shot.
-            o.rect(27.0 * u, top + 15.0 * u, 36.0 * u, 36.0 * u, blend(AMBER, k));
+            o.rect(
+                27.0 * u,
+                top + 15.0 * u,
+                36.0 * u,
+                36.0 * u,
+                blend(AMBER, k),
+            );
             let iw = o.text_width(medium, "i");
-            o.text(medium, 27.0 * u + (36.0 * u - iw) / 2.0, top + 15.0 * u + 4.0 * u, blend(BG_MAIN, k), "i");
-            o.text(medium, 73.0 * u, top + 20.0 * u, blend(TEXT, k), "Start the ignition");
+            o.text(
+                medium,
+                27.0 * u + (36.0 * u - iw) / 2.0,
+                top + 15.0 * u + 4.0 * u,
+                blend(BG_MAIN, k),
+                "i",
+            );
+            o.text(
+                medium,
+                73.0 * u,
+                top + 20.0 * u,
+                blend(TEXT, k),
+                "Start the ignition",
+            );
             // Body: wrapped to 336 design units.
             let mut y = top + 80.0 * u;
             const BODY: &str = "Use E to start the ignition.";
@@ -129,8 +173,17 @@ impl Notices {
                 y += 22.0 * u;
             }
             // Progress bar on the seam: fills over the fade-out delay (direction is a placeholder).
-            let fill = self.done_for.map_or(0.0, |t| (t / LINGER) as f32).clamp(0.0, 1.0);
-            o.rect(x, top + 65.0 * u, ww * fill, 2.0 * u, blend([255, 255, 255, 255], k));
+            let fill = self
+                .done_for
+                .map_or(0.0, |t| (t / LINGER) as f32)
+                .clamp(0.0, 1.0);
+            o.rect(
+                x,
+                top + 65.0 * u,
+                ww * fill,
+                2.0 * u,
+                blend([255, 255, 255, 255], k),
+            );
         }
     }
 }
@@ -147,8 +200,14 @@ mod tests {
     /// The tutorial body wraps word by word into fixed ranges (it used to build Strings every frame).
     #[test]
     fn wrap_breaks_between_words() {
-        assert_eq!(lines("Use E to start the ignition.", 100), ["Use E to start the ignition."]);
-        assert_eq!(lines("Use E to start the ignition.", 12), ["Use E to", "start the", "ignition."]);
+        assert_eq!(
+            lines("Use E to start the ignition.", 100),
+            ["Use E to start the ignition."]
+        );
+        assert_eq!(
+            lines("Use E to start the ignition.", 12),
+            ["Use E to", "start the", "ignition."]
+        );
         assert_eq!(lines("overlong word", 3), ["overlong", "word"]);
         assert_eq!(lines("", 10), [""]);
     }

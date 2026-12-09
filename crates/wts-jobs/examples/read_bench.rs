@@ -26,7 +26,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use wts_jobs::io::{FileHandle, Io, IoBuf, ReadBackend, ReadDone, ReadRange, ThreadedReads, read_full};
+use wts_jobs::io::{
+    FileHandle, Io, IoBuf, ReadBackend, ReadDone, ReadRange, ThreadedReads, read_full,
+};
 use wts_jobs::{Counter, Jobs, Priority, process_cpu_seconds};
 
 const BATCH: usize = 32;
@@ -42,7 +44,17 @@ impl Rng {
     }
 }
 
-fn row(what: &str, mode: &str, size: usize, qd: &str, secs: f64, cpu: f64, ops: u64, bytes: u64, wait_ns: u64) {
+fn row(
+    what: &str,
+    mode: &str,
+    size: usize,
+    qd: &str,
+    secs: f64,
+    cpu: f64,
+    ops: u64,
+    bytes: u64,
+    wait_ns: u64,
+) {
     println!(
         "| {what} | {mode} | {} KB | {qd} | {:.0} | {:.0} | {:.1} | {:.0} |",
         size / 1024,
@@ -64,7 +76,17 @@ fn bench_std(file: &FileHandle, mode: &str, size: usize, slots: u64, run: Durati
         bytes += n as u64;
     }
     let secs = t.elapsed();
-    row("std::fs", mode, size, "1", secs.as_secs_f64(), process_cpu_seconds() - cpu, ops, bytes, secs.as_nanos() as u64);
+    row(
+        "std::fs",
+        mode,
+        size,
+        "1",
+        secs.as_secs_f64(),
+        process_cpu_seconds() - cpu,
+        ops,
+        bytes,
+        secs.as_nanos() as u64,
+    );
 }
 
 /// What the chains of one row share.
@@ -87,7 +109,8 @@ struct Run {
 
 impl Run {
     fn count(&self, r: &ReadDone, sent: Instant) {
-        self.wait_ns.fetch_add(sent.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        self.wait_ns
+            .fetch_add(sent.elapsed().as_nanos() as u64, Ordering::Relaxed);
         match r.result {
             Ok(n) => {
                 self.ops.fetch_add(1, Ordering::Relaxed);
@@ -108,10 +131,18 @@ fn chain(run: Arc<Run>, mut rng: Rng, buf: IoBuf) {
     }
     let offset = rng.next() % run.slots * 4096;
     let (r2, sent) = (run.clone(), Instant::now());
-    run.io.read_then(&run.file, offset, run.size, buf, Priority::Streaming, "bench read", move |r| {
-        r2.count(&r, sent);
-        chain(r2, rng, r.buf);
-    });
+    run.io.read_then(
+        &run.file,
+        offset,
+        run.size,
+        buf,
+        Priority::Streaming,
+        "bench read",
+        move |r| {
+            r2.count(&r, sent);
+            chain(r2, rng, r.buf);
+        },
+    );
 }
 
 /// One batch of [`BATCH`] ranges; the job of the last range to finish starts
@@ -125,17 +156,37 @@ fn batch(run: Arc<Run>) {
     let bufs = std::mem::take(&mut *run.bufs.lock().unwrap());
     run.out.store(bufs.len(), Ordering::SeqCst);
     let (r2, sent) = (run.clone(), Instant::now());
-    let ranges = bufs.into_iter().map(|buf| ReadRange { offset: rng.next() % run.slots * 4096, len: run.size, buf });
-    run.io.read_many_then(&run.file, ranges, Priority::Streaming, "bench batch", move |_, r| {
-        r2.count(&r, sent);
-        r2.bufs.lock().unwrap().push(r.buf);
-        if r2.out.fetch_sub(1, Ordering::SeqCst) == 1 {
-            batch(r2.clone());
-        }
+    let ranges = bufs.into_iter().map(|buf| ReadRange {
+        offset: rng.next() % run.slots * 4096,
+        len: run.size,
+        buf,
     });
+    run.io.read_many_then(
+        &run.file,
+        ranges,
+        Priority::Streaming,
+        "bench batch",
+        move |_, r| {
+            r2.count(&r, sent);
+            r2.bufs.lock().unwrap().push(r.buf);
+            if r2.out.fetch_sub(1, Ordering::SeqCst) == 1 {
+                batch(r2.clone());
+            }
+        },
+    );
 }
 
-fn bench_io(io: &Io, jobs: &Jobs, file: &FileHandle, mode: &str, size: usize, qd: usize, batched: bool, slots: u64, time: Duration) {
+fn bench_io(
+    io: &Io,
+    jobs: &Jobs,
+    file: &FileHandle,
+    mode: &str,
+    size: usize,
+    qd: usize,
+    batched: bool,
+    slots: u64,
+    time: Duration,
+) {
     let run = Arc::new(Run {
         io: io.clone(),
         file: file.clone(),
@@ -147,7 +198,11 @@ fn bench_io(io: &Io, jobs: &Jobs, file: &FileHandle, mode: &str, size: usize, qd
         bytes: AtomicU64::new(0),
         wait_ns: AtomicU64::new(0),
         errors: AtomicU64::new(0),
-        bufs: Mutex::new(if batched { (0..BATCH).map(|_| IoBuf::new(size)).collect() } else { Vec::new() }),
+        bufs: Mutex::new(if batched {
+            (0..BATCH).map(|_| IoBuf::new(size)).collect()
+        } else {
+            Vec::new()
+        }),
         out: AtomicUsize::new(0),
         seed: AtomicU64::new(0x5DEE_CE66D),
     });
@@ -158,16 +213,28 @@ fn bench_io(io: &Io, jobs: &Jobs, file: &FileHandle, mode: &str, size: usize, qd
     } else {
         for i in 0..qd {
             run.live.add(1);
-            chain(run.clone(), Rng(0x9E37_79B9_7F4A_7C15 ^ ((i as u64 + 1) << 20)), IoBuf::new(size));
+            chain(
+                run.clone(),
+                Rng(0x9E37_79B9_7F4A_7C15 ^ ((i as u64 + 1) << 20)),
+                IoBuf::new(size),
+            );
         }
     }
     std::thread::sleep(time);
     let (secs, cpu) = (t.elapsed().as_secs_f64(), process_cpu_seconds() - cpu);
-    let (ops, bytes, wait) = (run.ops.load(Ordering::Relaxed), run.bytes.load(Ordering::Relaxed), run.wait_ns.load(Ordering::Relaxed));
+    let (ops, bytes, wait) = (
+        run.ops.load(Ordering::Relaxed),
+        run.bytes.load(Ordering::Relaxed),
+        run.wait_ns.load(Ordering::Relaxed),
+    );
     run.stop.store(true, Ordering::SeqCst);
     jobs.wait(&run.live);
     assert_eq!(run.errors.load(Ordering::Relaxed), 0, "read errors");
-    let depth = if batched { format!("batch {BATCH}") } else { qd.to_string() };
+    let depth = if batched {
+        format!("batch {BATCH}")
+    } else {
+        qd.to_string()
+    };
     row("io", mode, size, &depth, secs, cpu, ops, bytes, wait);
 }
 
@@ -193,7 +260,9 @@ fn backends() -> Vec<Arc<dyn ReadBackend>> {
     {
         use wts_jobs::io::{IoRingReads, IocpReads};
         v.push(Arc::new(IocpReads::new().expect("completion port")));
-        v.push(Arc::new(IocpReads::with_spin(Duration::ZERO).expect("completion port")));
+        v.push(Arc::new(
+            IocpReads::with_spin(Duration::ZERO).expect("completion port"),
+        ));
         match IoRingReads::new() {
             Ok(r) => v.push(Arc::new(r)),
             Err(e) => println!("no I/O ring backend: {e}"),
@@ -204,14 +273,22 @@ fn backends() -> Vec<Arc<dyn ReadBackend>> {
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    let path = PathBuf::from(a.first().map_or("A:/dev/wts-targets/wts-jobs/read_bench.tmp", |s| s.as_str()));
+    let path = PathBuf::from(
+        a.first()
+            .map_or("A:/dev/wts-targets/wts-jobs/read_bench.tmp", |s| s.as_str()),
+    );
     let mb: u64 = a.get(1).map_or(2048, |s| s.parse().expect("SIZE_MB"));
     let run = Duration::from_secs_f64(a.get(2).map_or(1.0, |s| s.parse().expect("SECONDS")));
     let threads: usize = a.get(3).map_or(8, |s| s.parse().expect("IO_THREADS"));
 
     let t = Instant::now();
     write_file(&path, mb);
-    println!("file {} ({mb} MB, written in {:.1} s), {threads} I/O threads, {:.1} s per row", path.display(), t.elapsed().as_secs_f64(), run.as_secs_f64());
+    println!(
+        "file {} ({mb} MB, written in {:.1} s), {threads} I/O threads, {:.1} s per row",
+        path.display(),
+        t.elapsed().as_secs_f64(),
+        run.as_secs_f64()
+    );
 
     let jobs = Jobs::new(4);
     let header = || {
@@ -225,7 +302,12 @@ fn main() {
         header();
         let io = Io::with_backend(&jobs, 1, false, Arc::new(ThreadedReads));
         for mode in ["OS cache", "unbuffered"] {
-            let file = if mode == "OS cache" { io.open(&path) } else { io.open_unbuffered(&path) }.expect("open");
+            let file = if mode == "OS cache" {
+                io.open(&path)
+            } else {
+                io.open_unbuffered(&path)
+            }
+            .expect("open");
             for size in [4096usize, 256 * 1024] {
                 bench_std(&file, mode, size, slots_for(size), run, &mut rng);
             }
@@ -237,13 +319,38 @@ fn main() {
         println!("\nbackend: {}", io.backend_name());
         header();
         for mode in ["OS cache", "unbuffered"] {
-            let file = if mode == "OS cache" { io.open(&path) } else { io.open_unbuffered(&path) }.expect("open");
+            let file = if mode == "OS cache" {
+                io.open(&path)
+            } else {
+                io.open_unbuffered(&path)
+            }
+            .expect("open");
             for size in [4096usize, 256 * 1024] {
                 for qd in [1usize, 8, 32] {
-                    bench_io(&io, &jobs, &file, mode, size, qd, false, slots_for(size), run);
+                    bench_io(
+                        &io,
+                        &jobs,
+                        &file,
+                        mode,
+                        size,
+                        qd,
+                        false,
+                        slots_for(size),
+                        run,
+                    );
                 }
                 if size == 4096 {
-                    bench_io(&io, &jobs, &file, mode, size, BATCH, true, slots_for(size), run);
+                    bench_io(
+                        &io,
+                        &jobs,
+                        &file,
+                        mode,
+                        size,
+                        BATCH,
+                        true,
+                        slots_for(size),
+                        run,
+                    );
                 }
             }
         }

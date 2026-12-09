@@ -36,11 +36,54 @@ pub struct Careers {
 
 impl Careers {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(vfs: &Vfs, assets: &mut Assets, locale: &Locale, templates: &Templates, o: &mut Overlay, r: &mut Renderer, profiles: Vec<Profile>) -> anyhow::Result<Careers> {
-        let mut screen = Screen::load(vfs, "/ui/profile_select.sii", assets, locale, templates, o, r)?;
-        screen.add_text(vfs, assets, locale, o, r, CARD, "txt.profile.slot", &["", "/material/ui/driver/empty", "", "", "", "FF808080"], [605.0, 835.0, 649.0, 349.0], 40);
-        screen.add_button(vfs, assets, locale, templates, o, r, BACK, "btn.normal", "@@back@@", [40.0, 240.0, 67.0, 37.0], 60);
-        let mut c = Careers { screen, profiles, index: 0 };
+    pub fn new(
+        vfs: &Vfs,
+        assets: &mut Assets,
+        locale: &Locale,
+        templates: &Templates,
+        o: &mut Overlay,
+        r: &mut Renderer,
+        profiles: Vec<Profile>,
+    ) -> anyhow::Result<Careers> {
+        let mut screen = Screen::load(
+            vfs,
+            "/ui/profile_select.sii",
+            assets,
+            locale,
+            templates,
+            o,
+            r,
+        )?;
+        screen.add_text(
+            vfs,
+            assets,
+            locale,
+            o,
+            r,
+            CARD,
+            "txt.profile.slot",
+            &["", "/material/ui/driver/empty", "", "", "", "FF808080"],
+            [605.0, 835.0, 649.0, 349.0],
+            40,
+        );
+        screen.add_button(
+            vfs,
+            assets,
+            locale,
+            templates,
+            o,
+            r,
+            BACK,
+            "btn.normal",
+            "@@back@@",
+            [40.0, 240.0, 67.0, 37.0],
+            60,
+        );
+        let mut c = Careers {
+            screen,
+            profiles,
+            index: 0,
+        };
         c.sync();
         Ok(c)
     }
@@ -54,10 +97,25 @@ impl Careers {
             }
         }
         let (name, level, company, km) = match self.profiles.get(self.index) {
-            Some(p) => (p.name.clone(), format!("XP {}", p.experience), p.company_name.clone(), format!("{} km", p.distance_km)),
+            Some(p) => (
+                p.name.clone(),
+                format!("XP {}", p.experience),
+                p.company_name.clone(),
+                format!("{} km", p.distance_km),
+            ),
             None => (String::new(), String::new(), String::new(), String::new()),
         };
-        self.screen.set_args(CARD, &[&name, "/material/ui/driver/empty", &level, &company, &km, "FF808080"]);
+        self.screen.set_args(
+            CARD,
+            &[
+                &name,
+                "/material/ui/driver/empty",
+                &level,
+                &company,
+                &km,
+                "FF808080",
+            ],
+        );
     }
 
     pub fn arrow(&mut self, dir: i32) {

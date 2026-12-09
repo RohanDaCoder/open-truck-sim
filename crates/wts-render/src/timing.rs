@@ -100,10 +100,32 @@ pub struct PassTimes {
 }
 
 impl PassTimes {
-    pub const NAMES: [&'static str; 10] = ["upload", "cull", "shadow", "opaque", "cutout", "sky", "blend", "gpu_total", "cpu_record", "cpu_submit"];
+    pub const NAMES: [&'static str; 10] = [
+        "upload",
+        "cull",
+        "shadow",
+        "opaque",
+        "cutout",
+        "sky",
+        "blend",
+        "gpu_total",
+        "cpu_record",
+        "cpu_submit",
+    ];
 
     pub fn as_array(&self) -> [f64; 10] {
-        [self.upload_ms, self.cull_ms, self.shadow_ms, self.opaque_ms, self.cutout_ms, self.sky_ms, self.blend_ms, self.total_ms, self.record_ms, self.submit_ms]
+        [
+            self.upload_ms,
+            self.cull_ms,
+            self.shadow_ms,
+            self.opaque_ms,
+            self.cutout_ms,
+            self.sky_ms,
+            self.blend_ms,
+            self.total_ms,
+            self.record_ms,
+            self.submit_ms,
+        ]
     }
 }
 
@@ -119,8 +141,22 @@ pub(crate) struct PassTimer {
 
 impl PassTimer {
     pub fn new(d: &ash::Device, timestamp_period_ns: f32) -> Result<Self> {
-        let pool = unsafe { d.create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(MARKS), None)? };
-        Ok(PassTimer { pool, period_ms: f64::from(timestamp_period_ns) / 1e6, submit_ms: Cell::new(0.0), record_ms: 0.0, binds: BindCounts::default(), last: PassTimes::default() })
+        let pool = unsafe {
+            d.create_query_pool(
+                &vk::QueryPoolCreateInfo::default()
+                    .query_type(vk::QueryType::TIMESTAMP)
+                    .query_count(MARKS),
+                None,
+            )?
+        };
+        Ok(PassTimer {
+            pool,
+            period_ms: f64::from(timestamp_period_ns) / 1e6,
+            submit_ms: Cell::new(0.0),
+            record_ms: 0.0,
+            binds: BindCounts::default(),
+            last: PassTimes::default(),
+        })
     }
 
     /// Resets the marks and writes mark 0. First thing in the frame's command buffer.
@@ -133,13 +169,22 @@ impl PassTimer {
 
     pub fn mark(&self, d: &ash::Device, cb: vk::CommandBuffer, index: u32) {
         debug_assert!(index > 0 && index < MARKS);
-        unsafe { d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::ALL_COMMANDS, self.pool, index) };
+        unsafe {
+            d.cmd_write_timestamp2(cb, vk::PipelineStageFlags2::ALL_COMMANDS, self.pool, index)
+        };
     }
 
     /// Reads the marks of a frame the GPU has finished.
     pub fn read(&mut self, d: &ash::Device) -> Result<()> {
         let mut t = [0u64; MARKS as usize];
-        unsafe { d.get_query_pool_results(self.pool, 0, &mut t, vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT)? };
+        unsafe {
+            d.get_query_pool_results(
+                self.pool,
+                0,
+                &mut t,
+                vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+            )?
+        };
         let ms = |a: usize, b: usize| t[b].saturating_sub(t[a]) as f64 * self.period_ms;
         self.last = PassTimes {
             upload_ms: ms(0, 1),

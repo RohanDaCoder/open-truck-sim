@@ -179,7 +179,13 @@ mod tests {
 
     #[test]
     fn token_decodes_what_it_encodes() {
-        for name in ["usa", "road_look_1", "zzzzzzzzzzzz", "____________", "a0_9z"] {
+        for name in [
+            "usa",
+            "road_look_1",
+            "zzzzzzzzzzzz",
+            "____________",
+            "a0_9z",
+        ] {
             assert_eq!(name.parse::<Token>().unwrap().to_string(), name);
         }
     }

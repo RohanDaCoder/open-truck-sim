@@ -30,7 +30,9 @@ mod cruise;
 use anyhow::{Context, Result, bail};
 use wts_drive::collision::{CollisionWorld, SectorCollision};
 use wts_drive::truck::SteeringMode;
-use wts_drive::{TICK_HZ, TrailerChoice, TrailerSpec, Truck, TruckChoice, TruckSpec, TruckState, Tuning};
+use wts_drive::{
+    TICK_HZ, TrailerChoice, TrailerSpec, Truck, TruckChoice, TruckSpec, TruckState, Tuning,
+};
 use wts_formats::vfs::Vfs;
 use wts_input::Controls;
 use wts_stream::SectorId;
@@ -54,12 +56,22 @@ fn take(args: &mut Vec<String>, name: &str) -> Option<String> {
 }
 
 fn pad() -> CollisionWorld {
-    let v = [[0.0, 0.0, 0.0], [4000.0, 0.0, 0.0], [4000.0, 0.0, 4000.0], [0.0, 0.0, 4000.0]];
+    let v = [
+        [0.0, 0.0, 0.0],
+        [4000.0, 0.0, 0.0],
+        [4000.0, 0.0, 4000.0],
+        [0.0, 0.0, 4000.0],
+    ];
     let mut world = CollisionWorld::new();
     world.set_known(PAD_Z.map(|z| SectorId::new(PAD_X, z)));
     for z in PAD_Z {
         let origin = [f64::from(PAD_X) * 4000.0, 0.0, f64::from(z) * 4000.0];
-        world.insert(SectorCollision::from_triangles(SectorId::new(PAD_X, z), origin, &v, &[[0, 2, 1], [0, 3, 2]]));
+        world.insert(SectorCollision::from_triangles(
+            SectorId::new(PAD_X, z),
+            origin,
+            &v,
+            &[[0, 2, 1], [0, 3, 2]],
+        ));
     }
     world
 }
@@ -107,13 +119,26 @@ fn tune(tuning: &mut Tuning, key: &str, value: f32) -> bool {
 fn attitude(q: [f32; 4]) -> (f64, f64) {
     let [x, y, z, w] = q.map(f64::from);
     // The chassis looks along its -Z.
-    let f = [-2.0 * (x * z + w * y), -2.0 * (y * z - w * x), -(1.0 - 2.0 * (x * x + y * y))];
+    let f = [
+        -2.0 * (x * z + w * y),
+        -2.0 * (y * z - w * x),
+        -(1.0 - 2.0 * (x * x + y * y)),
+    ];
     (f[0].atan2(-f[2]), f[1].clamp(-1.0, 1.0).asin())
 }
 
 /// Runs one script. `heat` is the brake temperature to start with (None: cold) and gets the
 /// temperature at the end.
-fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script, strip: f64, heat: &mut Option<f32>, trace: bool, trailer: Option<(&TrailerSpec, f32)>) -> Result<Vec<Sample>> {
+fn run(
+    spec: &TruckSpec,
+    tuning: &Tuning,
+    world: &CollisionWorld,
+    script: Script,
+    strip: f64,
+    heat: &mut Option<f32>,
+    trace: bool,
+    trailer: Option<(&TrailerSpec, f32)>,
+) -> Result<Vec<Sample>> {
     let mut truck = Truck::new(spec.clone(), tuning.clone(), START, [0.0, -1.0]);
     if let Some((t, cargo)) = trailer {
         truck.attach_trailer(t.clone(), cargo);
@@ -125,7 +150,10 @@ fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script
     // command: a rate with self-centering (spec 7.3), not a wheel position.
     truck.set_steering_mode(SteeringMode::Relative);
     let mut runner = Runner::new(script, strip);
-    let mut state = TruckState { position: START, ..TruckState::default() };
+    let mut state = TruckState {
+        position: START,
+        ..TruckState::default()
+    };
     let mut samples = Vec::new();
     let every = u64::from(TICK_HZ / SAMPLE_HZ);
     let dt = 1.0 / f64::from(TICK_HZ);
@@ -138,18 +166,34 @@ fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script
     loop {
         let t = tick as f64 * dt;
         let along = START[2] - state.position[2];
-        let cmd = runner.step(&Obs { t, speed: f64::from(state.speed), along });
+        let cmd = runner.step(&Obs {
+            t,
+            speed: f64::from(state.speed),
+            along,
+        });
         // The tick that ended the script is written too, whichever tick it is.
         let Some(cmd) = cmd else {
             if tick % every != 0 {
                 if let Some(last) = samples.last().copied() {
                     let (yaw, pitch) = attitude(state.orientation);
-                    samples.push(Sample { t, speed: f64::from(state.speed), along, side: state.position[0] - START[0], gear: state.gear, rpm: f64::from(state.rpm), yaw, pitch, ..last });
+                    samples.push(Sample {
+                        t,
+                        speed: f64::from(state.speed),
+                        along,
+                        side: state.position[0] - START[0],
+                        gear: state.gear,
+                        rpm: f64::from(state.rpm),
+                        yaw,
+                        pitch,
+                        ..last
+                    });
                 }
             }
             break;
         };
-        let view = world.view(truck.position()).context("the truck left the strip")?;
+        let view = world
+            .view(truck.position())
+            .context("the truck left the strip")?;
         // Neutral: one press of the range selector, from D.
         let gear_down = cmd.neutral && !in_neutral;
         in_neutral = cmd.neutral;
@@ -158,20 +202,46 @@ fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script
         if cmd.press.is_some() {
             cruise::key();
         }
-        let throttle = if script == Script::Cruise { cruise::frame(dt as f32, state.speed, cmd.throttle, cmd.brake) } else { cmd.throttle };
-        state = truck.tick(Controls { throttle, brake: cmd.brake, steer, gear_down, ..Controls::default() }, &view);
+        let throttle = if script == Script::Cruise {
+            cruise::frame(dt as f32, state.speed, cmd.throttle, cmd.brake)
+        } else {
+            cmd.throttle
+        };
+        state = truck.tick(
+            Controls {
+                throttle,
+                brake: cmd.brake,
+                steer,
+                gear_down,
+                ..Controls::default()
+            },
+            &view,
+        );
         tick += 1;
         if trace && cmd.phase == script::phase::ACT {
             let n = state.wheel_count as usize;
-            let rim: Vec<String> = (0..n).map(|i| format!("{:.1}", state.wheel_speed[i])).collect();
-            let load: Vec<String> = (0..n).map(|i| format!("{:.0}", state.wheel_load[i] / 1000.0)).collect();
+            let rim: Vec<String> = (0..n)
+                .map(|i| format!("{:.1}", state.wheel_speed[i]))
+                .collect();
+            let load: Vec<String> = (0..n)
+                .map(|i| format!("{:.0}", state.wheel_load[i] / 1000.0))
+                .collect();
             let tr = truck.trailer_state().map_or(String::new(), |t| {
                 let n = t.wheel_count as usize;
                 let rim: Vec<String> = (0..n).map(|i| format!("{:.1}", t.wheel_speed[i])).collect();
-                let load: Vec<String> = (0..n).map(|i| format!("{:.0}", t.wheel_load[i] / 1000.0)).collect();
+                let load: Vec<String> = (0..n)
+                    .map(|i| format!("{:.0}", t.wheel_load[i] / 1000.0))
+                    .collect();
                 format!(" trailer w {} kN {}", rim.join(" "), load.join(" "))
             });
-            println!("trace {:.3} v {:.2} w {} kN {} T {:.0}{tr}", tick as f64 * dt, state.speed, rim.join(" "), load.join(" "), truck.brake_temperature());
+            println!(
+                "trace {:.3} v {:.2} w {} kN {} T {:.0}{tr}",
+                tick as f64 * dt,
+                state.speed,
+                rim.join(" "),
+                load.join(" "),
+                truck.brake_temperature()
+            );
         }
         if tick % every == 0 {
             let (yaw, pitch) = attitude(state.orientation);
@@ -194,7 +264,10 @@ fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script
             last_speed = speed;
         }
         if !state.position.iter().all(|v| v.is_finite()) || tick > u64::from(TICK_HZ) * 900 {
-            bail!("{}: the truck blew up or ran over 15 minutes", script.name());
+            bail!(
+                "{}: the truck blew up or ran over 15 minutes",
+                script.name()
+            );
         }
     }
     *heat = Some(truck.brake_temperature());
@@ -204,48 +277,96 @@ fn run(spec: &TruckSpec, tuning: &Tuning, world: &CollisionWorld, script: Script
 fn main() -> Result<()> {
     wts_trace::init("main");
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let game = take(&mut args, "--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let game = take(&mut args, "--game")
+        .or_else(|| std::env::var("WTS_GAME").ok())
+        .unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
     let out = PathBuf::from(take(&mut args, "--out").context("--out DIR")?);
     let label = take(&mut args, "--label").unwrap_or_else(|| "default".into());
     let strip: f64 = take(&mut args, "--strip").map_or(Ok(1900.0), |s| s.parse())?;
     let truck_name = take(&mut args, "--truck").unwrap_or_else(|| "kenworth.w900".into());
     let chassis = take(&mut args, "--chassis").unwrap_or_else(|| "6x4_mid".into());
     let engine = take(&mut args, "--engine").unwrap_or_else(|| "isx15_550".into());
-    let transmission = take(&mut args, "--transmission").unwrap_or_else(|| "18_speed_retarder".into());
+    let transmission =
+        take(&mut args, "--transmission").unwrap_or_else(|| "18_speed_retarder".into());
     let scripts: Vec<Script> = match take(&mut args, "--scripts") {
-        Some(list) => list.split(',').map(|n| Script::parse(n).with_context(|| format!("no script {n}"))).collect::<Result<_>>()?,
+        Some(list) => list
+            .split(',')
+            .map(|n| Script::parse(n).with_context(|| format!("no script {n}")))
+            .collect::<Result<_>>()?,
         None => Script::ALL.to_vec(),
     };
     let mut tuning = Tuning::default();
     let (mut sets, mut modeled, mut not_modeled) = (Vec::new(), Vec::new(), Vec::new());
     while let Some(s) = take(&mut args, "--set") {
-        let (k, v) = s.split_once('=').with_context(|| format!("--set {s}: want CVAR=VALUE"))?;
-        if apply(&mut tuning, k, v.parse().with_context(|| s.clone())?) { modeled.push(k.to_string()) } else { not_modeled.push(k.to_string()) }
+        let (k, v) = s
+            .split_once('=')
+            .with_context(|| format!("--set {s}: want CVAR=VALUE"))?;
+        if apply(&mut tuning, k, v.parse().with_context(|| s.clone())?) {
+            modeled.push(k.to_string())
+        } else {
+            not_modeled.push(k.to_string())
+        }
         sets.push(s);
     }
     while let Some(s) = take(&mut args, "--tune") {
-        let (k, v) = s.split_once('=').with_context(|| format!("--tune {s}: want NAME=VALUE"))?;
+        let (k, v) = s
+            .split_once('=')
+            .with_context(|| format!("--tune {s}: want NAME=VALUE"))?;
         if !tune(&mut tuning, k, v.parse().with_context(|| s.clone())?) {
             bail!("--tune {k}: no such tuning number");
         }
         sets.push(format!("tune:{s}"));
     }
     // A coupled trailer: its chassis and `trailer_def` files, and the cargo in kg.
-    let trailer_files = (take(&mut args, "--trailer-chassis"), take(&mut args, "--trailer-def"));
+    let trailer_files = (
+        take(&mut args, "--trailer-chassis"),
+        take(&mut args, "--trailer-def"),
+    );
     let cargo_kg: f32 = take(&mut args, "--cargo-kg").map_or(Ok(0.0), |s| s.parse())?;
-    let carry = args.iter().position(|a| a == "--carry-heat").map(|i| args.remove(i)).is_some();
+    let carry = args
+        .iter()
+        .position(|a| a == "--carry-heat")
+        .map(|i| args.remove(i))
+        .is_some();
     // --trace: print wheel speeds (rad/s), wheel loads and the brake temperature for every tick of the manoeuvre.
-    let trace = args.iter().position(|a| a == "--trace").map(|i| args.remove(i)).is_some();
+    let trace = args
+        .iter()
+        .position(|a| a == "--trace")
+        .map(|i| args.remove(i))
+        .is_some();
     // --dump-spec: print what was read from the game files and stop.
-    let dump = args.iter().position(|a| a == "--dump-spec").map(|i| args.remove(i)).is_some();
+    let dump = args
+        .iter()
+        .position(|a| a == "--dump-spec")
+        .map(|i| args.remove(i))
+        .is_some();
     if !args.is_empty() {
         bail!("unknown arguments: {args:?}");
     }
 
     let vfs = Vfs::open(Path::new(&game)).with_context(|| game.clone())?;
-    let spec = TruckSpec::load(&vfs, &TruckChoice { truck: &truck_name, chassis: Some(&chassis), engine: Some(&engine), transmission: Some(&transmission) })?;
+    let spec = TruckSpec::load(
+        &vfs,
+        &TruckChoice {
+            truck: &truck_name,
+            chassis: Some(&chassis),
+            engine: Some(&engine),
+            transmission: Some(&transmission),
+        },
+    )?;
     let trailer = match &trailer_files {
-        (Some(chassis), Some(definition)) => Some((TrailerSpec::load(&vfs, &TrailerChoice { chassis, definition, tire: None, body: "" })?, cargo_kg)),
+        (Some(chassis), Some(definition)) => Some((
+            TrailerSpec::load(
+                &vfs,
+                &TrailerChoice {
+                    chassis,
+                    definition,
+                    tire: None,
+                    body: "",
+                },
+            )?,
+            cargo_kg,
+        )),
         (None, None) => None,
         _ => bail!("--trailer-chassis and --trailer-def go together"),
     };
@@ -261,38 +382,113 @@ fn main() -> Result<()> {
     for script in scripts {
         // The stock driver teleports back and rests 6 s before the next script of a launch.
         heat = match heat {
-            Some(t) if carry => Some(tuning.ambient_c + (t - tuning.ambient_c) * (-spec.physics.brake_cooling_rate * 6.0).exp()),
+            Some(t) if carry => Some(
+                tuning.ambient_c
+                    + (t - tuning.ambient_c) * (-spec.physics.brake_cooling_rate * 6.0).exp(),
+            ),
             _ => None,
         };
         let brakes_start = heat.unwrap_or(tuning.ambient_c);
-        let samples = run(&spec, &tuning, &world, script, strip, &mut heat, trace, trailer.as_ref().map(|(t, c)| (t, *c)))?;
+        let samples = run(
+            &spec,
+            &tuning,
+            &world,
+            script,
+            strip,
+            &mut heat,
+            trace,
+            trailer.as_ref().map(|(t, c)| (t, *c)),
+        )?;
         let s = shifts(&samples);
         let header: Vec<(String, String)> = vec![
             ("side".into(), "ours".into()),
             ("script".into(), script.name().into()),
             ("inputs".into(), script.inputs().into()),
             ("label".into(), label.clone()),
-            ("settings".into(), if sets.is_empty() { "defaults".into() } else { sets.join(" ") }),
+            (
+                "settings".into(),
+                if sets.is_empty() {
+                    "defaults".into()
+                } else {
+                    sets.join(" ")
+                },
+            ),
             ("settings our tuning has".into(), modeled.join(" ")),
-            ("settings not modeled (no effect here)".into(), not_modeled.join(" ")),
-            ("truck".into(), format!("{} / {} / {} / {}", spec.truck, spec.chassis, spec.engine.name, spec.gearbox.name)),
-            ("forward gears".into(), spec.gearbox.forward.len().to_string()),
-            ("differential ratio".into(), format!("{}", spec.gearbox.final_drive)),
-            ("trailer".into(), trailer.as_ref().map_or("none".into(), |(t, c)| format!("{} ({:.0} kg empty), cargo {c:.0} kg ({:.0} lb)", t.chassis, t.mass_kg, c * 2.204_623))),
+            (
+                "settings not modeled (no effect here)".into(),
+                not_modeled.join(" "),
+            ),
+            (
+                "truck".into(),
+                format!(
+                    "{} / {} / {} / {}",
+                    spec.truck, spec.chassis, spec.engine.name, spec.gearbox.name
+                ),
+            ),
+            (
+                "forward gears".into(),
+                spec.gearbox.forward.len().to_string(),
+            ),
+            (
+                "differential ratio".into(),
+                format!("{}", spec.gearbox.final_drive),
+            ),
+            (
+                "trailer".into(),
+                trailer.as_ref().map_or("none".into(), |(t, c)| {
+                    format!(
+                        "{} ({:.0} kg empty), cargo {c:.0} kg ({:.0} lb)",
+                        t.chassis,
+                        t.mass_kg,
+                        c * 2.204_623
+                    )
+                }),
+            ),
             ("ground".into(), "level strip of our own, no map".into()),
-            ("brake temperature at the start, C".into(), format!("{brakes_start:.0}")),
+            (
+                "brake temperature at the start, C".into(),
+                format!("{brakes_start:.0}"),
+            ),
             ("strip m".into(), format!("{strip}")),
-            ("tick".into(), format!("simulated at {TICK_HZ} Hz, every {} tick written", TICK_HZ / SAMPLE_HZ)),
-            ("steering".into(), "relative (the command is a rate, with self-centering)".into()),
-            ("accel column".into(), "speed difference between written ticks".into()),
-            ("shifts".into(), s.iter().map(|x| format!("{}>{} at {:.2} s {:.1} mph {:.0} rpm", x.from, x.to, x.t, x.speed_mph, x.rpm)).collect::<Vec<_>>().join("; ")),
+            (
+                "tick".into(),
+                format!(
+                    "simulated at {TICK_HZ} Hz, every {} tick written",
+                    TICK_HZ / SAMPLE_HZ
+                ),
+            ),
+            (
+                "steering".into(),
+                "relative (the command is a rate, with self-centering)".into(),
+            ),
+            (
+                "accel column".into(),
+                "speed difference between written ticks".into(),
+            ),
+            (
+                "shifts".into(),
+                s.iter()
+                    .map(|x| {
+                        format!(
+                            "{}>{} at {:.2} s {:.1} mph {:.0} rpm",
+                            x.from, x.to, x.t, x.speed_mph, x.rpm
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            ),
         ];
         let path = out.join(&label).join(format!("{}.csv.gz", script.name()));
         let curve = Curve { header, samples };
         curve.write(&path)?;
         println!("{} / {}: {}", label, script.name(), path.display());
         for m in metrics(script, &curve.samples) {
-            println!("  {:44} {}", m.name, m.value.map_or("-".into(), |v| format!("{v:.*} {}", m.digits, m.unit)));
+            println!(
+                "  {:44} {}",
+                m.name,
+                m.value
+                    .map_or("-".into(), |v| format!("{v:.*} {}", m.digits, m.unit))
+            );
         }
         println!("  shifts: {}", curve.get("shifts").unwrap_or(""));
     }

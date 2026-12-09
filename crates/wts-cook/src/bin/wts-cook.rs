@@ -7,7 +7,6 @@
 //!                 [--bc7-plain]   encode textures that are not block-compressed to BC7 (lossy) instead of storing them exactly
 //!                 [--rg16-narrow] narrow two-channel 16-bit textures to 8 bits a channel instead of storing them exactly
 
-
 //! wts-cook stats  [--cache DIR]
 //! wts-cook verify [--cache DIR] [--threads N]
 //! wts-cook ls     [--game DIR] --path DIR [--path DIR ...]
@@ -62,7 +61,8 @@ struct Args {
 
 fn parse(args: &[String]) -> Result<Args> {
     let mut a = Args {
-        game: std::env::var_os("WTS_GAME").map_or_else(|| PathBuf::from(DEFAULT_GAME), PathBuf::from),
+        game: std::env::var_os("WTS_GAME")
+            .map_or_else(|| PathBuf::from(DEFAULT_GAME), PathBuf::from),
         opts: Options::default(),
         threads: 0,
         paths: Vec::new(),
@@ -96,7 +96,17 @@ fn parse(args: &[String]) -> Result<Args> {
 
 fn dir_size(dir: &Path) -> u64 {
     std::fs::read_dir(dir)
-        .map(|rd| rd.flatten().map(|e| if e.path().is_dir() { dir_size(&e.path()) } else { e.metadata().map_or(0, |m| m.len()) }).sum())
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| {
+                    if e.path().is_dir() {
+                        dir_size(&e.path())
+                    } else {
+                        e.metadata().map_or(0, |m| m.len())
+                    }
+                })
+                .sum()
+        })
         .unwrap_or(0)
 }
 
@@ -137,15 +147,38 @@ fn stats(cache: &Path) -> Result<()> {
             k.2 += u64::from(e.stored_len);
         }
     }
-    println!("cache {}: {} entries, {} unique blobs, {} pack(s), complete {}", cache.display(), head.entry_count, unique.len(), head.pack_count, head.complete == 1);
-    for (name, kind) in [("meshes", KIND_MESH), ("textures", KIND_TEXTURE), ("materials", KIND_MATERIAL)] {
+    println!(
+        "cache {}: {} entries, {} unique blobs, {} pack(s), complete {}",
+        cache.display(),
+        head.entry_count,
+        unique.len(),
+        head.pack_count,
+        head.complete == 1
+    );
+    for (name, kind) in [
+        ("meshes", KIND_MESH),
+        ("textures", KIND_TEXTURE),
+        ("materials", KIND_MATERIAL),
+    ] {
         let k = by_kind[usize::from(kind)];
-        println!("{name:<10} ok {:>6}  failed {:>4}  {:>8.3} GiB raw -> {:>8.3} GiB stored (unique blobs)", k.0, k.3, gib(k.1), gib(k.2));
+        println!(
+            "{name:<10} ok {:>6}  failed {:>4}  {:>8.3} GiB raw -> {:>8.3} GiB stored (unique blobs)",
+            k.0,
+            k.3,
+            gib(k.1),
+            gib(k.2)
+        );
     }
     let formats = all::texture_formats(&store);
-    println!("texture formats ({} kinds; source format, sRGB, cooked format, count):", formats.len());
+    println!(
+        "texture formats ({} kinds; source format, sRGB, cooked format, count):",
+        formats.len()
+    );
     for ((src, srgb, cooked), n) in &formats {
-        println!("  {src:<6} {:<6} -> {cooked:<5} {n:>6}", if *srgb { "sRGB" } else { "linear" });
+        println!(
+            "  {src:<6} {:<6} -> {cooked:<5} {n:>6}",
+            if *srgb { "sRGB" } else { "linear" }
+        );
     }
     println!("size on disk: {:.3} GiB", gib(dir_size(cache)));
     Ok(())
@@ -166,8 +199,11 @@ fn verify(cache: &Path) -> Result<()> {
                 }
                 let ok = match store.blob(e, dec) {
                     Ok(b) => match e.kind {
-                        KIND_MESH => MeshView::new(b).is_some_and(|v| v.header.vertices.count as usize == v.vertices().len()),
-                        KIND_TEXTURE => TextureView::new(b).is_some_and(|v| v.format().is_some() && !v.mip(0).is_empty()),
+                        KIND_MESH => MeshView::new(b).is_some_and(|v| {
+                            v.header.vertices.count as usize == v.vertices().len()
+                        }),
+                        KIND_TEXTURE => TextureView::new(b)
+                            .is_some_and(|v| v.format().is_some() && !v.mip(0).is_empty()),
                         KIND_MATERIAL => MaterialView::new(b).is_some(),
                         _ => false,
                     },
@@ -180,9 +216,15 @@ fn verify(cache: &Path) -> Result<()> {
             },
         )
         .collect();
-    let (ok, bad, bytes) = results.iter().fold((0, 0, 0u64), |a, r| (a.0 + r.0, a.1 + r.1, a.2 + r.2));
+    let (ok, bad, bytes) = results
+        .iter()
+        .fold((0, 0, 0u64), |a, r| (a.0 + r.0, a.1 + r.1, a.2 + r.2));
     let secs = start.elapsed().as_secs_f64();
-    println!("verify: {ok} entries read and checked, {bad} bad, {:.3} GiB decoded in {secs:.2} s ({:.0} MiB/s on all cores)", gib(bytes), bytes as f64 / (1 << 20) as f64 / secs);
+    println!(
+        "verify: {ok} entries read and checked, {bad} bad, {:.3} GiB decoded in {secs:.2} s ({:.0} MiB/s on all cores)",
+        gib(bytes),
+        bytes as f64 / (1 << 20) as f64 / secs
+    );
     if bad > 0 {
         bail!("{bad} bad entries");
     }
@@ -192,11 +234,15 @@ fn verify(cache: &Path) -> Result<()> {
 fn run() -> Result<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
-        bail!("usage: wts-cook all|stats|verify [--game DIR] [--cache DIR] [--budget-secs N] [--level N] [--texture-max N] [--threads N]");
+        bail!(
+            "usage: wts-cook all|stats|verify [--game DIR] [--cache DIR] [--budget-secs N] [--level N] [--texture-max N] [--threads N]"
+        );
     };
     let a = parse(&args[1..])?;
     if a.threads > 0 {
-        rayon::ThreadPoolBuilder::new().num_threads(a.threads).build_global()?;
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(a.threads)
+            .build_global()?;
     }
     below_normal_priority();
     match cmd.as_str() {
@@ -209,12 +255,25 @@ fn run() -> Result<i32> {
             let cache = a.opts.cache.clone();
             // The world never comes without its sign boards: their atlases, frames and
             // fonts are named only under def/sign and font/sign.
-            let mut roots = if a.defs.is_empty() { vec!["def/world".to_string()] } else { a.defs.clone() };
+            let mut roots = if a.defs.is_empty() {
+                vec!["def/world".to_string()]
+            } else {
+                a.defs.clone()
+            };
             if roots.iter().any(|r| r == "def/world") {
-                roots.extend(all::MAP_ROOTS.iter().map(|r| r.to_string()).filter(|r| !a.defs.contains(r) && r != "def/world"));
+                roots.extend(
+                    all::MAP_ROOTS
+                        .iter()
+                        .map(|r| r.to_string())
+                        .filter(|r| !a.defs.contains(r) && r != "def/world"),
+                );
             }
             let sum = all::cook_all_roots(&vfs, a.opts, &roots, true)?;
-            println!("{} archives mounted, {} not mounted", vfs.archive_names().len(), sum.skipped_archives.len());
+            println!(
+                "{} archives mounted, {} not mounted",
+                vfs.archive_names().len(),
+                sum.skipped_archives.len()
+            );
             for (name, why) in &sum.skipped_archives {
                 println!("  NOT MOUNTED {name}: {why}");
             }
@@ -232,7 +291,9 @@ fn run() -> Result<i32> {
             println!("report: {}", cache.join("report.txt").display());
             println!("size on disk: {:.3} GiB", gib(dir_size(&cache)));
             if !sum.complete {
-                println!("INCOMPLETE: the time budget ran out; run the same command again to carry on");
+                println!(
+                    "INCOMPLETE: the time budget ran out; run the same command again to carry on"
+                );
                 return Ok(2);
             }
             Ok(0)
@@ -288,7 +349,10 @@ fn inspect(a: &Args, refs: bool) -> Result<()> {
         let text = String::from_utf8_lossy(&bytes);
         for (n, l) in text.lines().enumerate() {
             let low = l.to_ascii_lowercase();
-            if a.paths.iter().any(|p| low.contains(&p.to_ascii_lowercase())) {
+            if a.paths
+                .iter()
+                .any(|p| low.contains(&p.to_ascii_lowercase()))
+            {
                 println!("{f}:{}: {}", n + 1, l.trim());
             }
         }
@@ -306,25 +370,55 @@ fn check_map(a: &Args) -> Result<i32> {
         let c = wts_formats::stock::check_map(&vfs, name);
         let s = &c.sectors;
         println!("map {name}: {:.1} s", start.elapsed().as_secs_f64());
-        println!("  sector files: {} passed, {} failed, {:.3} GiB round-tripped byte for byte", s.files_passed, s.files_failed, gib(s.bytes_checked));
+        println!(
+            "  sector files: {} passed, {} failed, {:.3} GiB round-tripped byte for byte",
+            s.files_passed,
+            s.files_failed,
+            gib(s.bytes_checked)
+        );
         println!("  by extension: {:?}", s.passed_by_extension);
         println!("  by map version: {:?}", s.passed_by_version);
-        println!("  items: {} of {} types", s.items_by_type.values().sum::<u64>(), s.items_by_type.len());
+        println!(
+            "  items: {} of {} types",
+            s.items_by_type.values().sum::<u64>(),
+            s.items_by_type.len()
+        );
         let mut reasons: std::collections::BTreeMap<String, usize> = Default::default();
         for f in &s.failures {
-            *reasons.entry(format!("{}: {}", f.item_type, f.message.split(" at ").next().unwrap_or(&f.message))).or_default() += 1;
+            *reasons
+                .entry(format!(
+                    "{}: {}",
+                    f.item_type,
+                    f.message.split(" at ").next().unwrap_or(&f.message)
+                ))
+                .or_default() += 1;
         }
         for (why, n) in &reasons {
             println!("    {n}\t{why}");
         }
         for f in s.failures.iter().take(20) {
-            println!("    {} @{:#x} [{}] {}", f.file, f.offset, f.item_type, f.message);
+            println!(
+                "    {} @{:#x} [{}] {}",
+                f.file, f.offset, f.item_type, f.message
+            );
         }
-        println!("  definitions: {} files, {} units of {} types, {} comment-only files, {} files not read", c.def_files, c.def_units, c.def_units_by_kind.len(), c.def_comment_only, c.def_empty.len());
+        println!(
+            "  definitions: {} files, {} units of {} types, {} comment-only files, {} files not read",
+            c.def_files,
+            c.def_units,
+            c.def_units_by_kind.len(),
+            c.def_comment_only,
+            c.def_empty.len()
+        );
         for (f, head) in &c.def_empty {
             println!("    {f}\t{head:?}");
         }
-        println!("  prefab descriptors: {} named, {} failed, versions {:?}", c.ppd_total, c.ppd_failed.len(), c.ppd_by_version);
+        println!(
+            "  prefab descriptors: {} named, {} failed, versions {:?}",
+            c.ppd_total,
+            c.ppd_failed.len(),
+            c.ppd_by_version
+        );
         for (p, why) in c.ppd_failed.iter().take(40) {
             println!("    {p}\t{why}");
         }

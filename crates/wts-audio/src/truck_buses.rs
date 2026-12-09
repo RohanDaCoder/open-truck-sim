@@ -122,7 +122,11 @@ pub fn event_rolloff(path: &str, distance: f32) -> f32 {
 /// less: not read, the [`DISTANCE`] row is used).
 pub fn listener_rolloff(path: &str, min: f32, max: f32, listener: [f32; 3]) -> f32 {
     let d = source_distance(path, listener);
-    if max > 0.0 && max > min { rolloff(min, max, d) } else { event_rolloff(path, d) }
+    if max > 0.0 && max > min {
+        rolloff(min, max, d)
+    } else {
+        event_rolloff(path, d)
+    }
 }
 
 /// Return-bus level in dB of `window_out` at `cabin_out` (spec section 2, `[data]` end points: -6 dB at 0, +4 dB at 1;
@@ -144,7 +148,9 @@ pub(crate) fn window_side_db(cabin_out: f32) -> f32 {
 /// `cabin_rot` has no use in the spec and is not read. The send levels are unknown, so the absolute level is
 /// `interior_sound_volume` times this (spec: where stock applies `interior_sound_volume` was not found).
 pub fn window_gain(cabin_out: f32, wnd_left: f32, wnd_right: f32) -> f32 {
-    let open = db_to_gain(window_out_db(cabin_out)) + (wnd_left.clamp(0.0, 1.0) + wnd_right.clamp(0.0, 1.0)) * db_to_gain(window_side_db(cabin_out));
+    let open = db_to_gain(window_out_db(cabin_out))
+        + (wnd_left.clamp(0.0, 1.0) + wnd_right.clamp(0.0, 1.0))
+            * db_to_gain(window_side_db(cabin_out));
     open / db_to_gain(window_out_db(1.0))
 }
 
@@ -178,7 +184,10 @@ mod tests {
         // A camera 20 m behind the eye.
         let behind = [0.0, 0.0, 20.0];
         let engine = listener_rolloff("event:/engine/engine", 7.5, 300.0, behind);
-        assert!((engine - 7.5 / (0.3136f32 + 2.0449 + 21.46 * 21.46).sqrt()).abs() < 1e-4, "{engine}");
+        assert!(
+            (engine - 7.5 / (0.3136f32 + 2.0449 + 21.46 * 21.46).sqrt()).abs() < 1e-4,
+            "{engine}"
+        );
         // No bank distances: the table row (engine 7.5..200).
         assert!((listener_rolloff("engine/engine", 0.0, 0.0, behind) - engine).abs() < 1e-6);
         // Past the maximum: silent (aero noise 4..8.4 m).
@@ -204,13 +213,19 @@ mod tests {
 
     #[test]
     fn routing_and_distance_follow_the_spec_table() {
-        assert_eq!(event_bus("event:/interior/stick_wipers"), Some(Bus::Interior));
+        assert_eq!(
+            event_bus("event:/interior/stick_wipers"),
+            Some(Bus::Interior)
+        );
         assert_eq!(event_bus("effects/hook_attach"), Some(Bus::Effects));
         assert_eq!(event_bus("horn_air/default"), Some(Bus::Effects));
         assert_eq!(event_bus("engine/exhaust"), Some(Bus::Exhaust));
         assert_eq!(event_bus("engine/engine"), Some(Bus::Engine));
         assert_eq!(event_bus("noise/aero_noise"), Some(Bus::Noise));
-        assert_eq!(distance_range("event:/effects/air_gear_2"), Some((1.0, 20.0)));
+        assert_eq!(
+            distance_range("event:/effects/air_gear_2"),
+            Some((1.0, 20.0))
+        );
         assert_eq!(event_rolloff("horn/default", 0.0), 1.0);
         assert_eq!(event_rolloff("horn/default", 300.0), 0.0);
         assert!((event_rolloff("horn/default", 11.2) - 0.5).abs() < 1e-6);

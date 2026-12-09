@@ -25,7 +25,10 @@ use wts_formats::vfs::Vfs;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cond {
     /// Patterns against the spawn point's area tags; `none` = the first param was `!`.
-    Area { none: bool, patterns: Vec<String> },
+    Area {
+        none: bool,
+        patterns: Vec<String>,
+    },
     City(Vec<String>),
     Country(Vec<String>),
     Region(Vec<String>),
@@ -91,7 +94,8 @@ pub struct Mix {
 
 /// The fixed-seed shuffle of 18.15.1: xorshift128 from (x, y, z, w), j = floor(n u / 2^32), swap i and j.
 pub fn shuffle<T>(list: &mut [T]) {
-    let (mut x, mut y, mut z, mut w): (u32, u32, u32, u32) = (0x2E35_D5FF, 0x33FC_90BE, 0x2FA7_84AE, 0x4920_D57F);
+    let (mut x, mut y, mut z, mut w): (u32, u32, u32, u32) =
+        (0x2E35_D5FF, 0x33FC_90BE, 0x2FA7_84AE, 0x4920_D57F);
     let n = list.len();
     for i in 0..n {
         let t = x ^ (x << 11);
@@ -128,34 +132,65 @@ pub fn glob(pattern: &str, text: &str) -> bool {
 }
 
 fn clean(v: &str) -> String {
-    v.split('#').next().unwrap_or("").trim().trim_matches('"').to_string()
+    v.split('#')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_matches('"')
+        .to_string()
 }
 
 impl Cond {
     fn parse(u: &Unit) -> Cond {
         let strs: Vec<String> = u.all("str_param").map(clean).collect();
-        let nums: Vec<f32> = u.all("num_param").filter_map(|v| clean(v).parse().ok()).collect();
+        let nums: Vec<f32> = u
+            .all("num_param")
+            .filter_map(|v| clean(v).parse().ok())
+            .collect();
         match u.get("type").map(clean).as_deref() {
             Some("area") => {
                 let none = strs.first().is_some_and(|s| s == "!");
-                Cond::Area { none, patterns: strs.into_iter().skip(usize::from(none)).collect() }
+                Cond::Area {
+                    none,
+                    patterns: strs.into_iter().skip(usize::from(none)).collect(),
+                }
             }
             Some("city") => Cond::City(strs),
             Some("country") => Cond::Country(strs),
             Some("region") => Cond::Region(strs),
-            Some("time") => Cond::Time(nums.chunks_exact(2).map(|c| (c[0].max(0.0) as u16, c[1].max(0.0) as u16)).collect()),
+            Some("time") => Cond::Time(
+                nums.chunks_exact(2)
+                    .map(|c| (c[0].max(0.0) as u16, c[1].max(0.0) as u16))
+                    .collect(),
+            ),
             _ => Cond::Pass,
         }
     }
 
     pub fn passes(&self, ctx: &Ctx) -> bool {
         match self {
-            Cond::Area { none: true, patterns } => !patterns.iter().any(|p| ctx.area_tags.iter().any(|t| glob(p, t))),
-            Cond::Area { none: false, patterns } => patterns.iter().any(|p| ctx.area_tags.iter().any(|t| glob(p, t))),
+            Cond::Area {
+                none: true,
+                patterns,
+            } => !patterns
+                .iter()
+                .any(|p| ctx.area_tags.iter().any(|t| glob(p, t))),
+            Cond::Area {
+                none: false,
+                patterns,
+            } => patterns
+                .iter()
+                .any(|p| ctx.area_tags.iter().any(|t| glob(p, t))),
             Cond::City(c) => ctx.city.is_some_and(|x| c.iter().any(|n| n == x)),
             Cond::Country(c) => c.iter().any(|n| n == ctx.country_name),
             Cond::Region(_) => false,
-            Cond::Time(r) => r.iter().any(|&(a, b)| if a <= b { (a..=b).contains(&ctx.minute) } else { ctx.minute >= a || ctx.minute <= b }),
+            Cond::Time(r) => r.iter().any(|&(a, b)| {
+                if a <= b {
+                    (a..=b).contains(&ctx.minute)
+                } else {
+                    ctx.minute >= a || ctx.minute <= b
+                }
+            }),
             Cond::Pass => true,
         }
     }
@@ -163,12 +198,18 @@ impl Cond {
 
 impl Vehicle {
     fn passes(&self, ctx: &Ctx, plain: &[&str], not: &[&str]) -> bool {
-        self.conds.iter().all(|c| c.passes(ctx)) && plain.iter().all(|t| self.tags.iter().any(|x| x == t)) && !not.iter().any(|t| self.tags.iter().any(|x| x == t))
+        self.conds.iter().all(|c| c.passes(ctx))
+            && plain.iter().all(|t| self.tags.iter().any(|x| x == t))
+            && !not.iter().any(|t| self.tags.iter().any(|x| x == t))
     }
 
     /// The paint index for vehicle number r (18.9): round((n - 1) r).
     pub fn color(&self, r: f32) -> usize {
-        if self.colors == 0 { 0 } else { (((self.colors - 1) as f32 * r) + 0.5).floor() as usize }
+        if self.colors == 0 {
+            0
+        } else {
+            (((self.colors - 1) as f32 * r) + 0.5).floor() as usize
+        }
     }
 }
 
@@ -176,11 +217,22 @@ impl Mix {
     pub fn load(vfs: &Vfs) -> Mix {
         let mut mix = Mix::default();
         let mut index: HashMap<String, u32> = HashMap::new();
-        for t in units(vfs, "def/vehicle/traffic_vehicle_type.sii").iter().filter(|u| u.kind == "traffic_vehicle_type") {
+        for t in units(vfs, "def/vehicle/traffic_vehicle_type.sii")
+            .iter()
+            .filter(|u| u.kind == "traffic_vehicle_type")
+        {
             let name = t.name.rsplit('.').next().unwrap_or("").to_string();
-            let path = t.get("storage_path").map(clean).filter(|p| !p.is_empty()).unwrap_or_else(|| format!("def/vehicle/traffic_storage_{name}.sii"));
+            let path = t
+                .get("storage_path")
+                .map(clean)
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| format!("def/vehicle/traffic_storage_{name}.sii"));
             let file = units(vfs, path.trim_start_matches('/'));
-            let conds: HashMap<&str, Cond> = file.iter().filter(|u| u.kind == "traffic_spawn_condition").map(|u| (u.name.as_str(), Cond::parse(u))).collect();
+            let conds: HashMap<&str, Cond> = file
+                .iter()
+                .filter(|u| u.kind == "traffic_spawn_condition")
+                .map(|u| (u.name.as_str(), Cond::parse(u)))
+                .collect();
             let mut all: Vec<u32> = Vec::new();
             for u in file.iter().filter(|u| u.kind == "traffic_vehicle") {
                 if let Some(&i) = index.get(&u.name) {
@@ -190,7 +242,10 @@ impl Mix {
                 let v = Vehicle {
                     unit: u.name.clone(),
                     tags: u.all("tags").map(clean).collect(),
-                    conds: u.all("spawn_condition").filter_map(|c| conds.get(clean(c).as_str()).cloned()).collect(),
+                    conds: u
+                        .all("spawn_condition")
+                        .filter_map(|c| conds.get(clean(c).as_str()).cloned())
+                        .collect(),
                     variants: Vec::new(),
                     prefer_variant: u.get("prefer_variant").is_some_and(|v| clean(v) == "true"),
                     own_ratio: u.get("spawn_ratio").and_then(|v| clean(v).parse().ok()),
@@ -203,7 +258,9 @@ impl Mix {
             // Variants leave the list for their base's, in the order the list is walked.
             let mut base_of: HashMap<u32, u32> = HashMap::new();
             for u in file.iter().filter(|u| u.kind == "traffic_vehicle") {
-                let Some(&b) = index.get(&u.name) else { continue };
+                let Some(&b) = index.get(&u.name) else {
+                    continue;
+                };
                 for v in u.all("variant").map(clean) {
                     if let Some(&vi) = index.get(&v) {
                         base_of.entry(vi).or_insert(b);
@@ -226,19 +283,49 @@ impl Mix {
             }
             shuffle(&mut list);
             mix.by_type.insert(name.clone(), mix.types.len() as u16);
-            mix.types.push(VType { name, speed_class: t.get("speed_class").map(clean).unwrap_or_default(), list, weights: HashMap::new() });
+            mix.types.push(VType {
+                name,
+                speed_class: t.get("speed_class").map(clean).unwrap_or_default(),
+                list,
+                weights: HashMap::new(),
+            });
         }
         // Weights per country id.
         let (files, _) = vfs.list("def/country");
-        for f in files.iter().filter(|f| f.ends_with(".sii") || f.ends_with(".sui")) {
+        for f in files
+            .iter()
+            .filter(|f| f.ends_with(".sii") || f.ends_with(".sui"))
+        {
             let stem = f.rsplit_once('.').map_or(f.as_str(), |x| x.0);
-            let Some(id) = units(vfs, &format!("def/country/{f}")).iter().find_map(|u| u.get("country_id").and_then(|v| clean(v).parse::<u8>().ok())) else { continue };
+            let Some(id) = units(vfs, &format!("def/country/{f}"))
+                .iter()
+                .find_map(|u| {
+                    u.get("country_id")
+                        .and_then(|v| clean(v).parse::<u8>().ok())
+                })
+            else {
+                continue;
+            };
             mix.countries.insert(id, stem.to_string());
-            let ratios: HashMap<String, f32> = units(vfs, &format!("def/country/{stem}/traffic.sii")).iter().filter_map(|u| Some((clean(u.get("object")?), clean(u.get("spawn_ratio")?).parse().ok()?))).collect();
+            let ratios: HashMap<String, f32> =
+                units(vfs, &format!("def/country/{stem}/traffic.sii"))
+                    .iter()
+                    .filter_map(|u| {
+                        Some((
+                            clean(u.get("object")?),
+                            clean(u.get("spawn_ratio")?).parse().ok()?,
+                        ))
+                    })
+                    .collect();
             for t in &mut mix.types {
                 let w = t.list.iter().map(|&i| {
                     let v = &mix.vehicles[i as usize];
-                    ratios.get(&v.unit).copied().or(v.own_ratio).unwrap_or(0.0).max(0.0)
+                    ratios
+                        .get(&v.unit)
+                        .copied()
+                        .or(v.own_ratio)
+                        .unwrap_or(0.0)
+                        .max(0.0)
                 });
                 t.weights.insert(id, w.collect());
             }
@@ -252,15 +339,29 @@ impl Mix {
 
     /// The pick of part A 5 for type `vtype` with the rule's tag string `tags` (`urban !large_city`). `r1`, `r2`, `r3`
     /// are uniforms in [0, 1): the weighted draw, the walk direction, the variant draw.
-    pub fn pick(&self, vtype: u16, tags: &str, ctx: &Ctx, r1: f32, r2: f32, r3: f32) -> Option<Pick> {
+    pub fn pick(
+        &self,
+        vtype: u16,
+        tags: &str,
+        ctx: &Ctx,
+        r1: f32,
+        r2: f32,
+        r3: f32,
+    ) -> Option<Pick> {
         let t = self.types.get(usize::from(vtype))?;
         let weights = t.weights.get(&ctx.country)?;
         let total: f32 = weights.iter().sum();
         if total <= 0.0 || t.list.is_empty() {
             return None;
         }
-        let plain: Vec<&str> = tags.split_whitespace().filter(|x| !x.starts_with('!')).collect();
-        let not: Vec<&str> = tags.split_whitespace().filter_map(|x| x.strip_prefix('!')).collect();
+        let plain: Vec<&str> = tags
+            .split_whitespace()
+            .filter(|x| !x.starts_with('!'))
+            .collect();
+        let not: Vec<&str> = tags
+            .split_whitespace()
+            .filter_map(|x| x.strip_prefix('!'))
+            .collect();
         let mut at = 0usize;
         let mut acc = 0.0;
         let r = r1 * total;
@@ -281,7 +382,12 @@ impl Mix {
             }
             let base = &self.vehicles[t.list[i] as usize];
             let base_ok = base.passes(ctx, &plain, &not);
-            let ok: Vec<u32> = base.variants.iter().copied().filter(|&v| self.vehicles[v as usize].passes(ctx, &plain, &not)).collect();
+            let ok: Vec<u32> = base
+                .variants
+                .iter()
+                .copied()
+                .filter(|&v| self.vehicles[v as usize].passes(ctx, &plain, &not))
+                .collect();
             if !base_ok && ok.is_empty() {
                 continue;
             }
@@ -321,25 +427,51 @@ mod tests {
 
     #[test]
     fn area_none_passes_without_tags() {
-        let c = Cond::Area { none: true, patterns: vec!["plane".into()] };
+        let c = Cond::Area {
+            none: true,
+            patterns: vec!["plane".into()],
+        };
         assert!(c.passes(&Ctx::default()));
         let tags = vec!["plane".to_string()];
-        assert!(!c.passes(&Ctx { area_tags: &tags, ..Ctx::default() }));
-        let any = Cond::Area { none: false, patterns: vec!["company".into()] };
+        assert!(!c.passes(&Ctx {
+            area_tags: &tags,
+            ..Ctx::default()
+        }));
+        let any = Cond::Area {
+            none: false,
+            patterns: vec!["company".into()],
+        };
         assert!(!any.passes(&Ctx::default()));
     }
 
     #[test]
     fn time_wraps_past_midnight() {
         let c = Cond::Time(vec![(1320, 360)]);
-        assert!(c.passes(&Ctx { minute: 1400, ..Ctx::default() }));
-        assert!(c.passes(&Ctx { minute: 100, ..Ctx::default() }));
-        assert!(!c.passes(&Ctx { minute: 720, ..Ctx::default() }));
+        assert!(c.passes(&Ctx {
+            minute: 1400,
+            ..Ctx::default()
+        }));
+        assert!(c.passes(&Ctx {
+            minute: 100,
+            ..Ctx::default()
+        }));
+        assert!(!c.passes(&Ctx {
+            minute: 720,
+            ..Ctx::default()
+        }));
     }
 
     #[test]
     fn paint_ends_have_half_weight() {
-        let v = Vehicle { unit: String::new(), tags: vec![], conds: vec![], variants: vec![], prefer_variant: false, own_ratio: None, colors: 6 };
+        let v = Vehicle {
+            unit: String::new(),
+            tags: vec![],
+            conds: vec![],
+            variants: vec![],
+            prefer_variant: false,
+            own_ratio: None,
+            colors: 6,
+        };
         assert_eq!(v.color(0.0), 0);
         assert_eq!(v.color(0.09), 0);
         assert_eq!(v.color(0.11), 1);
@@ -347,16 +479,39 @@ mod tests {
     }
 
     fn mix_of(n: usize, weights: Vec<f32>) -> Mix {
-        let vehicles = (0..n).map(|i| Vehicle { unit: format!("v{i}"), tags: vec![if i == 1 { "urban".into() } else { "x".into() }], conds: vec![], variants: vec![], prefer_variant: false, own_ratio: None, colors: 1 }).collect();
-        let mut t = VType { name: "car".into(), speed_class: "car".into(), list: (0..n as u32).collect(), weights: HashMap::new() };
+        let vehicles = (0..n)
+            .map(|i| Vehicle {
+                unit: format!("v{i}"),
+                tags: vec![if i == 1 { "urban".into() } else { "x".into() }],
+                conds: vec![],
+                variants: vec![],
+                prefer_variant: false,
+                own_ratio: None,
+                colors: 1,
+            })
+            .collect();
+        let mut t = VType {
+            name: "car".into(),
+            speed_class: "car".into(),
+            list: (0..n as u32).collect(),
+            weights: HashMap::new(),
+        };
         t.weights.insert(1, weights);
-        Mix { vehicles, types: vec![t], by_type: HashMap::new(), countries: HashMap::new() }
+        Mix {
+            vehicles,
+            types: vec![t],
+            by_type: HashMap::new(),
+            countries: HashMap::new(),
+        }
     }
 
     #[test]
     fn weighted_pick_and_walk_to_a_passing_neighbour() {
         let m = mix_of(3, vec![1.0, 1.0, 2.0]);
-        let ctx = Ctx { country: 1, ..Ctx::default() };
+        let ctx = Ctx {
+            country: 1,
+            ..Ctx::default()
+        };
         assert_eq!(m.pick(0, "", &ctx, 0.1, 0.0, 0.0).unwrap().vehicle, 0);
         assert_eq!(m.pick(0, "", &ctx, 0.3, 0.0, 0.0).unwrap().vehicle, 1);
         assert_eq!(m.pick(0, "", &ctx, 0.9, 0.0, 0.0).unwrap().vehicle, 2);
@@ -364,7 +519,20 @@ mod tests {
         assert_eq!(m.pick(0, "urban", &ctx, 0.9, 0.0, 0.0).unwrap().vehicle, 1);
         assert_eq!(m.pick(0, "!x", &ctx, 0.9, 0.9, 0.0).unwrap().vehicle, 1);
         assert!(m.pick(0, "nothing", &ctx, 0.5, 0.0, 0.0).is_none());
-        assert!(m.pick(0, "", &Ctx { country: 2, ..Ctx::default() }, 0.5, 0.0, 0.0).is_none());
+        assert!(
+            m.pick(
+                0,
+                "",
+                &Ctx {
+                    country: 2,
+                    ..Ctx::default()
+                },
+                0.5,
+                0.0,
+                0.0
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -373,7 +541,10 @@ mod tests {
         m.vehicles[0].variants = vec![2];
         m.types[0].list = vec![0, 1];
         m.types[0].weights.insert(1, vec![1.0, 0.0]);
-        let ctx = Ctx { country: 1, ..Ctx::default() };
+        let ctx = Ctx {
+            country: 1,
+            ..Ctx::default()
+        };
         assert_eq!(m.pick(0, "", &ctx, 0.0, 0.0, 0.2).unwrap().vehicle, 2);
         assert_eq!(m.pick(0, "", &ctx, 0.0, 0.0, 0.8).unwrap().vehicle, 0);
         m.vehicles[0].prefer_variant = true;

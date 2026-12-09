@@ -39,9 +39,26 @@ pub(super) struct Stage {
 
 impl Stage {
     pub(super) fn new(ctx: &mut Ctx) -> Result<Self> {
-        let vbuf = ctx.buffer((MAX_MESH_VERTICES * size_of::<MeshVertex>()) as u64, vk::BufferUsageFlags::VERTEX_BUFFER, MemoryLocation::CpuToGpu, "overlay mesh vertices")?;
-        let ibuf = ctx.buffer((MAX_MESH_INDICES * 4) as u64, vk::BufferUsageFlags::INDEX_BUFFER, MemoryLocation::CpuToGpu, "overlay mesh indices")?;
-        Ok(Stage { verts: vec![MeshVertex::zeroed(); MAX_MESH_VERTICES].into_boxed_slice(), idx: vec![0; MAX_MESH_INDICES].into_boxed_slice(), nv: 0, ni: 0, vbuf, ibuf })
+        let vbuf = ctx.buffer(
+            (MAX_MESH_VERTICES * size_of::<MeshVertex>()) as u64,
+            vk::BufferUsageFlags::VERTEX_BUFFER,
+            MemoryLocation::CpuToGpu,
+            "overlay mesh vertices",
+        )?;
+        let ibuf = ctx.buffer(
+            (MAX_MESH_INDICES * 4) as u64,
+            vk::BufferUsageFlags::INDEX_BUFFER,
+            MemoryLocation::CpuToGpu,
+            "overlay mesh indices",
+        )?;
+        Ok(Stage {
+            verts: vec![MeshVertex::zeroed(); MAX_MESH_VERTICES].into_boxed_slice(),
+            idx: vec![0; MAX_MESH_INDICES].into_boxed_slice(),
+            nv: 0,
+            ni: 0,
+            vbuf,
+            ibuf,
+        })
     }
 
     pub(super) fn clear(&mut self) {
@@ -51,7 +68,10 @@ impl Stage {
 
     /// Copies a mesh in: the first index and the base vertex to draw it with. `None` when it does not fit.
     pub(super) fn push(&mut self, verts: &[MeshVertex], indices: &[u32]) -> Option<(u32, i32)> {
-        if self.nv + verts.len() > MAX_MESH_VERTICES || self.ni + indices.len() > MAX_MESH_INDICES || indices.iter().any(|&i| i as usize >= verts.len()) {
+        if self.nv + verts.len() > MAX_MESH_VERTICES
+            || self.ni + indices.len() > MAX_MESH_INDICES
+            || indices.iter().any(|&i| i as usize >= verts.len())
+        {
             return None;
         }
         let at = (self.ni as u32, self.nv as i32);
@@ -61,7 +81,6 @@ impl Stage {
         self.ni += indices.len();
         Some(at)
     }
-
 
     /// The frame's mesh data to the GPU buffers (no command buffer that reads them is running).
     pub(super) fn upload(&mut self) {

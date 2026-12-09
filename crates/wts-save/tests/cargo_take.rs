@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use wts_save::game::{read_units, unit_tree, CargoTake, GameSave};
+use wts_save::game::{CargoTake, GameSave, read_units, unit_tree};
 use wts_save::profile::load_game_file;
 
 fn units(g: &GameSave, id: &str) -> Vec<wts_save::game::TextUnit> {
@@ -15,7 +15,9 @@ fn units(g: &GameSave, id: &str) -> Vec<wts_save::game::TextUnit> {
 
 #[test]
 fn cargo_market_take_matches_stock() {
-    let Ok(dir) = std::env::var("OTS_CARGO_TAKE") else { return };
+    let Ok(dir) = std::env::var("OTS_CARGO_TAKE") else {
+        return;
+    };
     let dir = Path::new(&dir);
     let post = load_game_file(&dir.join("post.sii")).unwrap();
     let mut g = load_game_file(&dir.join("pre.sii")).unwrap();
@@ -27,8 +29,12 @@ fn cargo_market_take_matches_stock() {
     let txt = |f: &'static str| post.text(jb, f).unwrap();
     let place = |f: &'static str| post.place(jb, f).unwrap();
     let company = txt("source_company");
-    let cb = post.block_of(&wts_save::text::parse_id(&company).unwrap()).unwrap();
-    let pre_cb = g.block_of(&wts_save::text::parse_id(&company).unwrap()).unwrap();
+    let cb = post
+        .block_of(&wts_save::text::parse_id(&company).unwrap())
+        .unwrap();
+    let pre_cb = g
+        .block_of(&wts_save::text::parse_id(&company).unwrap())
+        .unwrap();
     let seeds = |s: &GameSave, b: usize| -> Vec<u64> {
         match s.get(b, "cargo_offer_seeds").unwrap() {
             wts_save::bsii::Value::U32Arr(v) => v.iter().map(|&x| u64::from(x)).collect(),
@@ -41,7 +47,10 @@ fn cargo_market_take_matches_stock() {
     // The taken offer: the index whose seed is the job's cargo_model_index.
     let model = int("cargo_model_index") as u64;
     let pre_seeds = seeds(&g, pre_cb);
-    let seed_index = pre_seeds.iter().position(|&s| s == model).expect("taken seed in pre");
+    let seed_index = pre_seeds
+        .iter()
+        .position(|&s| s == model)
+        .expect("taken seed in pre");
     let post_seeds = seeds(&post, cb);
     let lrf = match post.get(jb, "last_reported_fuel").unwrap() {
         wts_save::bsii::Value::F32(b) => f32::from_bits(*b),
@@ -66,7 +75,11 @@ fn cargo_market_take_matches_stock() {
         is_articulated: txt("is_articulated") == "true",
         last_reported_fuel: lrf,
         source_placement: place("source_placement"),
-        targets: [Some(place("target_placement")), None, Some(place("target_placement_hard"))],
+        targets: [
+            Some(place("target_placement")),
+            None,
+            Some(place("target_placement_hard")),
+        ],
         // Measured: stock set the yard's reserved_trailer_slot nil -> 0 at this take.
         reserved_slot: Some(0),
     };
@@ -84,7 +97,11 @@ fn cargo_market_take_matches_stock() {
     let (a, b) = (units(&g, &company), units(&post, &company));
     for (k, _, _) in &b[0].fields {
         if a[0].get(k) != b[0].get(k) {
-            bad.push(format!("company {k}: ours {:?} stock {:?}", a[0].get(k), b[0].get(k)));
+            bad.push(format!(
+                "company {k}: ours {:?} stock {:?}",
+                a[0].get(k),
+                b[0].get(k)
+            ));
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));

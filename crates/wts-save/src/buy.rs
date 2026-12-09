@@ -9,7 +9,12 @@ use crate::bsii::{Block, Id, Struct, Value};
 use crate::game::Error;
 
 /// Screens a first truck unlocks (save-dealer.md 6; `job-offers.md` 5a rules 2 and 8).
-const FIRST_TRUCK_UNLOCKS: [&str; 4] = ["jobs.company", "jobs.online", "screen.truckman", "screen.recruit_map"];
+const FIRST_TRUCK_UNLOCKS: [&str; 4] = [
+    "jobs.company",
+    "jobs.online",
+    "screen.truckman",
+    "screen.recruit_map",
+];
 
 /// One first-truck purchase.
 #[derive(Clone, Debug)]
@@ -48,12 +53,15 @@ impl GameSave {
     pub fn buy_first_truck(&mut self, p: &Purchase) -> Result<Id, Error> {
         let player = self.first("player")?;
         if !self.ids(player, "trucks")?.is_empty() {
-            return Err(Error::Take("the player already owns a truck (later trucks: section 3, not done)".into()));
+            return Err(Error::Take(
+                "the player already owns a truck (later trucks: section 3, not done)".into(),
+            ));
         }
         if self.id(player, "current_job")?.is_some() {
             return Err(Error::Take("the player is on a job".into()));
         }
-        let garage = crate::text::parse_id(&p.garage).ok_or_else(|| Error::Take(format!("bad garage id {}", p.garage)))?;
+        let garage = crate::text::parse_id(&p.garage)
+            .ok_or_else(|| Error::Take(format!("bad garage id {}", p.garage)))?;
         let gb = self.block_of(&garage)?;
         let slots = self.ids(gb, "vehicles")?;
         let slot = self.get(gb, "vehicles").ok().and_then(|v| match v {
@@ -61,26 +69,49 @@ impl GameSave {
             _ => None,
         });
         let Some(slot) = slot else {
-            return Err(Error::Take(format!("{} has no free truck slot ({} slots)", p.garage, slots.len())));
+            return Err(Error::Take(format!(
+                "{} has no free truck slot ({} slots)",
+                p.garage,
+                slots.len()
+            )));
         };
         let Some(root) = p.truck.first().filter(|u| u.kind == "vehicle") else {
-            return Err(Error::Take("the truck's first unit is not a vehicle".into()));
+            return Err(Error::Take(
+                "the truck's first unit is not a vehicle".into(),
+            ));
         };
         let now = self.game_time()?;
 
         // Units: the truck, then one profit log (steps 1, 4, 5).
-        let mut next = self.by_id.keys().filter_map(|i| if let Id::Nameless(n) = i { Some(*n) } else { None }).max().unwrap_or(0) + 0x10;
+        let mut next = self
+            .by_id
+            .keys()
+            .filter_map(|i| {
+                if let Id::Nameless(n) = i {
+                    Some(*n)
+                } else {
+                    None
+                }
+            })
+            .max()
+            .unwrap_or(0)
+            + 0x10;
         let mut fresh = || {
             let id = Id::Nameless(next);
             next += 0x10;
             id
         };
-        let names: HashMap<String, Id> = p.truck.iter().map(|u| (u.name.clone(), fresh())).collect();
+        let names: HashMap<String, Id> =
+            p.truck.iter().map(|u| (u.name.clone(), fresh())).collect();
         let truck_id = names[&root.name].clone();
         let log_id = fresh();
         let mut truck = p.truck.clone();
         truck[0].set("purchase_time", now.to_string());
-        let mut log = TextUnit { kind: "profit_log".into(), name: log_id.to_string(), fields: vec![] };
+        let mut log = TextUnit {
+            kind: "profit_log".into(),
+            name: log_id.to_string(),
+            fields: vec![],
+        };
         log.set("stats_data", "0");
         log.set("acc_distance_free", "0");
         log.set("acc_distance_on_job", "0");
@@ -92,7 +123,12 @@ impl GameSave {
         }
         units.push(self.make_unit(&log, &HashMap::new(), log_id.clone(), &mut new_structs)?);
         let at = self.first("driver_player").unwrap_or(self.doc.blocks.len());
-        let first_unit = self.doc.blocks.iter().position(|b| matches!(b, Block::Unit(_))).unwrap_or(self.doc.blocks.len());
+        let first_unit = self
+            .doc
+            .blocks
+            .iter()
+            .position(|b| matches!(b, Block::Unit(_)))
+            .unwrap_or(self.doc.blocks.len());
         for (i, u) in units.into_iter().enumerate() {
             self.doc.blocks.insert(at + i, Block::Unit(u));
         }
@@ -104,7 +140,10 @@ impl GameSave {
         // Step 3: pay. The dealer only offers Purchase when the price fits the balance.
         let money = self.money()?;
         if money < p.price {
-            return Err(Error::Take(format!("price {} is over the balance {money}", p.price)));
+            return Err(Error::Take(format!(
+                "price {} is over the balance {money}",
+                p.price
+            )));
         }
         self.set_money(money - p.price)?;
 
@@ -120,7 +159,8 @@ impl GameSave {
         self.set(gb, "vehicles", Value::IdArr(slots))?;
 
         // Step 8 and section 2: own and assigned records, both in truck mode, at the HQ spawn point.
-        let city = crate::text::parse_id(&p.city).ok_or_else(|| Error::Take(format!("bad city id {}", p.city)))?;
+        let city = crate::text::parse_id(&p.city)
+            .ok_or_else(|| Error::Take(format!("bad city id {}", p.city)))?;
         let place = Value::Place(self.encode_place(p.spawn.pos, p.spawn.rot));
         self.set_ordinal(player, "my_vehicles_mode", "truck")?;
         if let Some(mine) = self.ids(player, "my_vehicles")?.first().cloned() {
@@ -167,23 +207,35 @@ impl GameSave {
     pub fn buy_trailer(&mut self, p: &TrailerPurchase) -> Result<Id, Error> {
         let player = self.first("player")?;
         let Some(root) = p.trailer.first().filter(|u| u.kind == "trailer") else {
-            return Err(Error::Take("the trailer's first unit is not a trailer".into()));
+            return Err(Error::Take(
+                "the trailer's first unit is not a trailer".into(),
+            ));
         };
         if p.def.kind != "trailer_def" {
-            return Err(Error::Take("the trailer definition is not a trailer_def unit".into()));
+            return Err(Error::Take(
+                "the trailer definition is not a trailer_def unit".into(),
+            ));
         }
-        let garage = crate::text::parse_id(&p.garage).ok_or_else(|| Error::Take(format!("bad garage id {}", p.garage)))?;
+        let garage = crate::text::parse_id(&p.garage)
+            .ok_or_else(|| Error::Take(format!("bad garage id {}", p.garage)))?;
         let gb = self.block_of(&garage)?;
         if !self.has(gb, "trailers") {
             return Err(Error::Take(format!("{} has no trailers list", p.garage)));
         }
         let money = self.money()?;
         if money < p.price {
-            return Err(Error::Take(format!("price {} is over the balance {money}", p.price)));
+            return Err(Error::Take(format!(
+                "price {} is over the balance {money}",
+                p.price
+            )));
         }
 
         // trailer_defs are shared by name: link one the player already has with the same source.
-        let source = p.def.get("source_name").and_then(|v| v.first()).map(|s| s.trim().trim_matches('"').to_string());
+        let source = p
+            .def
+            .get("source_name")
+            .and_then(|v| v.first())
+            .map(|s| s.trim().trim_matches('"').to_string());
         let mut known: HashMap<String, Id> = HashMap::new();
         let mut new_def = true;
         for d in self.ids(player, "trailer_defs")? {
@@ -197,7 +249,11 @@ impl GameSave {
 
         let mut units = p.trailer.clone();
         let log_name = "trailer_utilization_log.new".to_string();
-        let mut log = TextUnit { kind: "trailer_utilization_log".into(), name: log_name.clone(), fields: vec![] };
+        let mut log = TextUnit {
+            kind: "trailer_utilization_log".into(),
+            name: log_name.clone(),
+            fields: vec![],
+        };
         log.set_arr("entries", vec![]);
         log.set("total_driven_distance_km", "0");
         log.set("total_transported_cargoes", "0");
@@ -229,8 +285,25 @@ impl GameSave {
 
     /// Adds `units` (text units naming each other by `name`) as new blocks starting at block `at`, with
     /// fresh nameless ids; `known` maps names to units already in the save. Returns every name's id.
-    fn insert_units(&mut self, units: &[TextUnit], mut known: HashMap<String, Id>, at: usize) -> Result<HashMap<String, Id>, Error> {
-        let mut next = self.by_id.keys().filter_map(|i| if let Id::Nameless(n) = i { Some(*n) } else { None }).max().unwrap_or(0) + 0x10;
+    fn insert_units(
+        &mut self,
+        units: &[TextUnit],
+        mut known: HashMap<String, Id>,
+        at: usize,
+    ) -> Result<HashMap<String, Id>, Error> {
+        let mut next = self
+            .by_id
+            .keys()
+            .filter_map(|i| {
+                if let Id::Nameless(n) = i {
+                    Some(*n)
+                } else {
+                    None
+                }
+            })
+            .max()
+            .unwrap_or(0)
+            + 0x10;
         for u in units {
             known.insert(u.name.clone(), Id::Nameless(next));
             next += 0x10;
@@ -240,7 +313,12 @@ impl GameSave {
         for u in units {
             made.push(self.make_unit(u, &known, known[&u.name].clone(), &mut new_structs)?);
         }
-        let first_unit = self.doc.blocks.iter().position(|b| matches!(b, Block::Unit(_))).unwrap_or(self.doc.blocks.len());
+        let first_unit = self
+            .doc
+            .blocks
+            .iter()
+            .position(|b| matches!(b, Block::Unit(_)))
+            .unwrap_or(self.doc.blocks.len());
         for (i, u) in made.into_iter().enumerate() {
             self.doc.blocks.insert(at + i, Block::Unit(u));
         }

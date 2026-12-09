@@ -60,11 +60,21 @@ fn analyze(stereo: &[f32], skip_frames: usize) -> Stats {
         e2 += (y2000 - y500).powi(2);
         e3 += (m - y2000).powi(2);
     }
-    Stats { rms_db: db((sum2 / n).sqrt()), peak_db: db(peak), b0_db: db((e0 / n).sqrt()), b1_db: db((e1 / n).sqrt()), b2_db: db((e2 / n).sqrt()), b3_db: db((e3 / n).sqrt()) }
+    Stats {
+        rms_db: db((sum2 / n).sqrt()),
+        peak_db: db(peak),
+        b0_db: db((e0 / n).sqrt()),
+        b1_db: db((e1 / n).sqrt()),
+        b2_db: db((e2 / n).sqrt()),
+        b3_db: db((e3 / n).sqrt()),
+    }
 }
 
 fn render_steady(truck: &mut dyn TruckSound, state: TruckSoundState) -> Vec<f32> {
-    let (mut audio, mut mix) = mixer::new(Config { rate: RATE, ..Config::default() });
+    let (mut audio, mut mix) = mixer::new(Config {
+        rate: RATE,
+        ..Config::default()
+    });
     let ticks = (RENDER_SECS * STEP_HZ as f32) as usize;
     let per_tick = (RATE / STEP_HZ) as usize;
     let mut pcm = vec![0.0f32; ticks * per_tick * 2];
@@ -79,8 +89,23 @@ fn render_steady(truck: &mut dyn TruckSound, state: TruckSoundState) -> Vec<f32>
 
 fn state_for(mph: f32, in_cab: bool) -> TruckSoundState {
     let speed = mph / 2.236_936;
-    let (rpm, load, gear, turbo) = if mph < 45.0 { (1150.0, 0.35, 9, 0.25) } else { (1400.0, 0.45, 12, 0.45) };
-    TruckSoundState { engine_on: true, rpm, throttle: load, engine_load: load, turbo, speed, gear, surface: Surface::Asphalt, in_cab, ..TruckSoundState::default() }
+    let (rpm, load, gear, turbo) = if mph < 45.0 {
+        (1150.0, 0.35, 9, 0.25)
+    } else {
+        (1400.0, 0.45, 12, 0.45)
+    };
+    TruckSoundState {
+        engine_on: true,
+        rpm,
+        throttle: load,
+        engine_load: load,
+        turbo,
+        speed,
+        gear,
+        surface: Surface::Asphalt,
+        in_cab,
+        ..TruckSoundState::default()
+    }
 }
 
 fn main() -> Result<()> {
@@ -91,7 +116,9 @@ fn main() -> Result<()> {
         args.drain(i..(i + 2).min(args.len()));
         v
     };
-    let game = take("--game").or_else(|| std::env::var("WTS_GAME").ok()).unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
+    let game = take("--game")
+        .or_else(|| std::env::var("WTS_GAME").ok())
+        .unwrap_or_else(|| "F:/Steam/steamapps/common/American Truck Simulator".into());
     let out_dir = take("--out-dir").map(PathBuf::from);
     let prefix = take("--prefix").unwrap_or_else(|| "measure".into());
     let stock_30 = take("--stock-30");
@@ -101,7 +128,10 @@ fn main() -> Result<()> {
     let read = |p: &str| vfs.read(p).ok();
 
     println!("=== master.bank buses ===");
-    if let (Some(mb), Some(mg)) = (read("sound/master/master.bank"), read("sound/master/master.bank.guids")) {
+    if let (Some(mb), Some(mg)) = (
+        read("sound/master/master.bank"),
+        read("sound/master/master.bank.guids"),
+    ) {
         let mut master = Bank::parse(&mb)?;
         master.apply_guids(&String::from_utf8_lossy(&mg));
         for b in [
@@ -117,14 +147,18 @@ fn main() -> Result<()> {
         ] {
             if let Some(bus) = master.bus_by_name(b) {
                 let chain = master.bus_chain_db(b).unwrap_or(0.0);
-                println!("  {b:36} own {:+5.1} dB  chain {:+5.1} dB", bus.volume_db, chain);
+                println!(
+                    "  {b:36} own {:+5.1} dB  chain {:+5.1} dB",
+                    bus.volume_db, chain
+                );
             }
         }
     }
 
     let synth_bank = Arc::new(SynthBank::new(6));
     let real = Arc::new(OnceLock::<RealSamples>::new());
-    let ev_data = load_event_data(&read, "sound/truck/kenworth_w900.bank").context("load ATS sound banks")?;
+    let ev_data =
+        load_event_data(&read, "sound/truck/kenworth_w900.bank").context("load ATS sound banks")?;
     println!(
         "bus linear gains: engine={:.3}, exhaust={:.3}, turbo={:.3}, noise={:.3}",
         ev_data.buses.engine, ev_data.buses.exhaust, ev_data.buses.turbo, ev_data.buses.noise
@@ -141,14 +175,17 @@ fn main() -> Result<()> {
         ("mix", None, None),
     ];
 
-    println!("\n| Speed | Mode | Layer | Bank RMS | Synth RMS | Gap (S-B) | Bank Peak | Synth Peak | Bands Synth (<120 / 120-500 / 500-2k / >2k) | Bands Bank |");
+    println!(
+        "\n| Speed | Mode | Layer | Bank RMS | Synth RMS | Gap (S-B) | Bank Peak | Synth Peak | Bands Synth (<120 / 120-500 / 500-2k / >2k) | Bands Bank |"
+    );
     println!("|---|---|---|---|---|---|---|---|---|---|---|");
 
     for (mph, tag) in [(30.0f32, "30mph"), (60.0f32, "60mph")] {
         for (in_cab, mode) in [(false, "ext"), (true, "cab")] {
             let st = state_for(mph, in_cab);
             for (lname, sl, el) in layers {
-                let mut ev = EventTruck::from_loaded(&ev_data, synth_bank.clone(), real.clone()).context("init EventTruck")?;
+                let mut ev = EventTruck::from_loaded(&ev_data, synth_bank.clone(), real.clone())
+                    .context("init EventTruck")?;
                 ev.set_solo(el);
                 let pcm_ev = render_steady(&mut ev, st);
 
@@ -160,14 +197,31 @@ fn main() -> Result<()> {
                 let ss = analyze(&pcm_syn, skip);
                 println!(
                     "| {tag} | {mode} | {lname:6} | {:6.1} | {:6.1} | {:+6.1} dB | {:6.1} | {:6.1} | {:5.1}/{:5.1}/{:5.1}/{:5.1} | {:5.1}/{:5.1}/{:5.1}/{:5.1} |",
-                    se.rms_db, ss.rms_db, ss.rms_db - se.rms_db, se.peak_db, ss.peak_db,
-                    ss.b0_db, ss.b1_db, ss.b2_db, ss.b3_db, se.b0_db, se.b1_db, se.b2_db, se.b3_db
+                    se.rms_db,
+                    ss.rms_db,
+                    ss.rms_db - se.rms_db,
+                    se.peak_db,
+                    ss.peak_db,
+                    ss.b0_db,
+                    ss.b1_db,
+                    ss.b2_db,
+                    ss.b3_db,
+                    se.b0_db,
+                    se.b1_db,
+                    se.b2_db,
+                    se.b3_db
                 );
                 if lname == "mix"
                     && let Some(dir) = &out_dir
                 {
-                    std::fs::write(dir.join(format!("{prefix}-{tag}-{mode}-synth.wav")), wav_bytes(RATE, 2, &pcm_syn))?;
-                    std::fs::write(dir.join(format!("{prefix}-{tag}-{mode}-events.wav")), wav_bytes(RATE, 2, &pcm_ev))?;
+                    std::fs::write(
+                        dir.join(format!("{prefix}-{tag}-{mode}-synth.wav")),
+                        wav_bytes(RATE, 2, &pcm_syn),
+                    )?;
+                    std::fs::write(
+                        dir.join(format!("{prefix}-{tag}-{mode}-events.wav")),
+                        wav_bytes(RATE, 2, &pcm_ev),
+                    )?;
                 }
             }
         }
@@ -176,9 +230,16 @@ fn main() -> Result<()> {
     for (label, path) in [("stock-30", stock_30), ("stock-60", stock_60)] {
         if let Some(p) = path {
             let w = decode::wav(&std::fs::read(&p)?)?;
-            let st_buf: Vec<f32> = if w.channels == 2 { w.data.to_vec() } else { w.data.iter().flat_map(|&s| [s, s]).collect() };
+            let st_buf: Vec<f32> = if w.channels == 2 {
+                w.data.to_vec()
+            } else {
+                w.data.iter().flat_map(|&s| [s, s]).collect()
+            };
             let st = analyze(&st_buf, 0);
-            println!("\n{label} ({p}): RMS {:.1} dBFS, Peak {:.1} dBFS, bands {:.1}/{:.1}/{:.1}/{:.1}", st.rms_db, st.peak_db, st.b0_db, st.b1_db, st.b2_db, st.b3_db);
+            println!(
+                "\n{label} ({p}): RMS {:.1} dBFS, Peak {:.1} dBFS, bands {:.1}/{:.1}/{:.1}/{:.1}",
+                st.rms_db, st.peak_db, st.b0_db, st.b1_db, st.b2_db, st.b3_db
+            );
         }
     }
     Ok(())

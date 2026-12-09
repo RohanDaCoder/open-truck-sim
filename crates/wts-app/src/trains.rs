@@ -126,8 +126,25 @@ pub(super) struct TrainsDraw {
 }
 
 fn cook_pieces(pieces: &[&Piece]) -> CookedMesh {
-    let inputs: Vec<MeshInput<'_>> = pieces.iter().map(|p| MeshInput { material: p.material as u32, part: p.part as u32, positions: &p.positions, normals: &p.normals, uvs: &p.uvs, indices: &p.indices }).collect();
-    let extras: Vec<PieceExtra<'_>> = pieces.iter().map(|p| PieceExtra { colors: &p.colors, uv1: &p.uv1, uv2: &p.uv2 }).collect();
+    let inputs: Vec<MeshInput<'_>> = pieces
+        .iter()
+        .map(|p| MeshInput {
+            material: p.material as u32,
+            part: p.part as u32,
+            positions: &p.positions,
+            normals: &p.normals,
+            uvs: &p.uvs,
+            indices: &p.indices,
+        })
+        .collect();
+    let extras: Vec<PieceExtra<'_>> = pieces
+        .iter()
+        .map(|p| PieceExtra {
+            colors: &p.colors,
+            uv1: &p.uv1,
+            uv2: &p.uv2,
+        })
+        .collect();
     cook_mesh_ex(&inputs, &extras)
 }
 
@@ -146,18 +163,38 @@ fn split_lamp(p: &Piece) -> [Piece; 2] {
     halves[0].indices.clear();
     halves[1].indices.clear();
     for tri in p.indices.chunks_exact(3) {
-        let c = tri.iter().map(|&i| p.positions[i as usize][axis]).sum::<f32>() / 3.0;
+        let c = tri
+            .iter()
+            .map(|&i| p.positions[i as usize][axis])
+            .sum::<f32>()
+            / 3.0;
         halves[usize::from(c >= mid)].indices.extend_from_slice(tri);
     }
     halves
 }
 
 fn moved(a: &Model, b: &Model) -> Vec<bool> {
-    a.pieces.iter().zip(&b.pieces).map(|(x, y)| x.positions.iter().zip(&y.positions).any(|(p, q)| (0..3).any(|k| (p[k] - q[k]).abs() > 1e-4))).collect()
+    a.pieces
+        .iter()
+        .zip(&b.pieces)
+        .map(|(x, y)| {
+            x.positions
+                .iter()
+                .zip(&y.positions)
+                .any(|(p, q)| (0..3).any(|k| (p[k] - q[k]).abs() > 1e-4))
+        })
+        .collect()
 }
 
 /// Bakes one gate model: the static pieces, the lamp halves and the moving pieces at sample frames.
-fn bake_gate(vfs: &Vfs, pmd: &str, down: &str, up: &str, meshes: &mut Vec<SharedMesh>, kept: &mut Vec<Arc<CookedMesh>>) -> Result<GateModel> {
+fn bake_gate(
+    vfs: &Vfs,
+    pmd: &str,
+    down: &str,
+    up: &str,
+    meshes: &mut Vec<SharedMesh>,
+    kept: &mut Vec<Arc<CookedMesh>>,
+) -> Result<GateModel> {
     let rest = Model::load(vfs, pmd)?;
     let dclip = Clip::load(vfs, down).with_context(|| down.to_string())?;
     let uclip = Clip::load(vfs, up).with_context(|| up.to_string())?;
@@ -168,25 +205,61 @@ fn bake_gate(vfs: &Vfs, pmd: &str, down: &str, up: &str, meshes: &mut Vec<Shared
         m
     };
     // Which pieces move: any difference between the end poses of the clips and the middle.
-    let (d0, d1, dm) = (posed(&dclip, 0), posed(&dclip, dclip.frames() - 1), posed(&dclip, dclip.frames() / 2));
-    let mv: Vec<bool> = moved(&d0, &d1).iter().zip(moved(&d0, &dm)).map(|(a, b)| *a || b).collect();
+    let (d0, d1, dm) = (
+        posed(&dclip, 0),
+        posed(&dclip, dclip.frames() - 1),
+        posed(&dclip, dclip.frames() / 2),
+    );
+    let mv: Vec<bool> = moved(&d0, &d1)
+        .iter()
+        .zip(moved(&d0, &dm))
+        .map(|(a, b)| *a || b)
+        .collect();
     let abs = format!("/{}", pmd.trim_start_matches('/'));
-    let materials: Vec<String> = rest.desc.materials.first().map(|row| row.iter().map(|m| resolve_material(&abs, m)).collect()).unwrap_or_default();
-    let is_lamp: Vec<bool> = materials.iter().map(|m| Material::load(vfs, m).is_ok_and(|m| m.effect.contains("lamp"))).collect();
+    let materials: Vec<String> = rest
+        .desc
+        .materials
+        .first()
+        .map(|row| row.iter().map(|m| resolve_material(&abs, m)).collect())
+        .unwrap_or_default();
+    let is_lamp: Vec<bool> = materials
+        .iter()
+        .map(|m| Material::load(vfs, m).is_ok_and(|m| m.effect.contains("lamp")))
+        .collect();
     let mut add = |name: String, mesh: CookedMesh| -> u32 {
         let mesh = Arc::new(mesh);
         kept.push(mesh.clone());
-        meshes.push(SharedMesh { key: path_hash(&format!("/play/trains/{name}")), data: mesh });
+        meshes.push(SharedMesh {
+            key: path_hash(&format!("/play/trains/{name}")),
+            data: mesh,
+        });
         meshes.len() as u32 - 1
     };
-    let stat_pieces: Vec<&Piece> = rest.pieces.iter().enumerate().filter(|(i, p)| !mv[*i] && !is_lamp.get(p.material).copied().unwrap_or(false)).map(|(_, p)| p).collect();
-    let stat = (!stat_pieces.is_empty()).then(|| add(format!("{pmd}#static"), cook_pieces(&stat_pieces)));
+    let stat_pieces: Vec<&Piece> = rest
+        .pieces
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| !mv[*i] && !is_lamp.get(p.material).copied().unwrap_or(false))
+        .map(|(_, p)| p)
+        .collect();
+    let stat =
+        (!stat_pieces.is_empty()).then(|| add(format!("{pmd}#static"), cook_pieces(&stat_pieces)));
     let mut lamp = [None, None];
-    let lamps: Vec<&Piece> = rest.pieces.iter().enumerate().filter(|(i, p)| !mv[*i] && is_lamp.get(p.material).copied().unwrap_or(false)).map(|(_, p)| p).collect();
+    let lamps: Vec<&Piece> = rest
+        .pieces
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| !mv[*i] && is_lamp.get(p.material).copied().unwrap_or(false))
+        .map(|(_, p)| p)
+        .collect();
     if !lamps.is_empty() {
         let halves: Vec<[Piece; 2]> = lamps.iter().map(|p| split_lamp(p)).collect();
         for h in 0..2 {
-            let part: Vec<&Piece> = halves.iter().map(|x| &x[h]).filter(|p| !p.indices.is_empty()).collect();
+            let part: Vec<&Piece> = halves
+                .iter()
+                .map(|x| &x[h])
+                .filter(|p| !p.indices.is_empty())
+                .collect();
             if !part.is_empty() {
                 lamp[h] = Some(add(format!("{pmd}#lamp{h}"), cook_pieces(&part)));
             }
@@ -195,7 +268,13 @@ fn bake_gate(vfs: &Vfs, pmd: &str, down: &str, up: &str, meshes: &mut Vec<Shared
     let mut frames = |clip: &Clip, tag: &str, meshes_out: &mut Vec<u32>| {
         for k in 0..GATE_FRAMES {
             let m = posed(clip, sample(clip, k));
-            let part: Vec<&Piece> = m.pieces.iter().enumerate().filter(|(i, _)| mv[*i]).map(|(_, p)| p).collect();
+            let part: Vec<&Piece> = m
+                .pieces
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| mv[*i])
+                .map(|(_, p)| p)
+                .collect();
             if !part.is_empty() {
                 meshes_out.push(add(format!("{pmd}#{tag}{k}"), cook_pieces(&part)));
             }
@@ -205,16 +284,31 @@ fn bake_gate(vfs: &Vfs, pmd: &str, down: &str, up: &str, meshes: &mut Vec<Shared
     frames(&dclip, "down", &mut dv);
     frames(&uclip, "up", &mut uv);
     let visible = rest.desc.visible.first().cloned().unwrap_or_default();
-    Ok(GateModel { stat, lamp, down: dv, up: uv, materials, visible })
+    Ok(GateModel {
+        stat,
+        lamp,
+        down: dv,
+        up: uv,
+        materials,
+        visible,
+    })
 }
 
 /// Which consist kinds to plan and how many of each.
 fn plan_library(vfs: &Vfs, notes: &mut Vec<String>) -> Vec<Entry> {
     let mut out = Vec::new();
-    let kinds: Vec<(ConsistKind, usize)> = vec![(ConsistKind::Cargo, LIBRARY_CARGO), (ConsistKind::Passenger, LIBRARY_PASSENGER)];
+    let kinds: Vec<(ConsistKind, usize)> = vec![
+        (ConsistKind::Cargo, LIBRARY_CARGO),
+        (ConsistKind::Passenger, LIBRARY_PASSENGER),
+    ];
     for (kind, n) in kinds {
         for i in 0..n * 4 {
-            if out.iter().filter(|e: &&Entry| e.passenger == (kind == ConsistKind::Passenger)).count() >= n {
+            if out
+                .iter()
+                .filter(|e: &&Entry| e.passenger == (kind == ConsistKind::Passenger))
+                .count()
+                >= n
+            {
                 break;
             }
             let key = [f64::from(i as u32) * 13.0 + 1.0, 7.0, 3.0];
@@ -222,13 +316,31 @@ fn plan_library(vfs: &Vfs, notes: &mut Vec<String>) -> Vec<Entry> {
                 Ok(units) if units.len() > 1 => {
                     let mut centers = Vec::with_capacity(units.len());
                     for (k, u) in units.iter().enumerate() {
-                        let c = if k == 0 { -f64::from(u.hook_front) } else { centers[k - 1] + f64::from(units[k - 1].hook_rear) - f64::from(u.hook_front) };
+                        let c = if k == 0 {
+                            -f64::from(u.hook_front)
+                        } else {
+                            centers[k - 1] + f64::from(units[k - 1].hook_rear)
+                                - f64::from(u.hook_front)
+                        };
                         centers.push(c);
                     }
                     let last = units.last().unwrap();
                     let len = centers[units.len() - 1] + f64::from(last.hook_rear);
-                    let max_speed = if units[0].max_speed > 0.0 { f64::from(units[0].max_speed) / 3.6 } else { 20.0 };
-                    out.push(Entry { passenger: kind == ConsistKind::Passenger, wire: false, units, centers, len, max_speed, first: 0, in_use: false });
+                    let max_speed = if units[0].max_speed > 0.0 {
+                        f64::from(units[0].max_speed) / 3.6
+                    } else {
+                        20.0
+                    };
+                    out.push(Entry {
+                        passenger: kind == ConsistKind::Passenger,
+                        wire: false,
+                        units,
+                        centers,
+                        len,
+                        max_speed,
+                        first: 0,
+                        in_use: false,
+                    });
                 }
                 Ok(_) => notes.push(format!("consist {kind:?} #{i}: only a locomotive")),
                 Err(e) => notes.push(format!("consist {kind:?} #{i}: {e}")),
@@ -240,7 +352,18 @@ fn plan_library(vfs: &Vfs, notes: &mut Vec<String>) -> Vec<Entry> {
 
 /// Reads the map, plans consists, cooks the models and puts the set in the renderer.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: Arc<Graph>, renderer: &mut Renderer, map: &str, at: [f64; 3], forced: Option<(f64, f64)>, shots: bool, seed: u64) -> Result<TrainsDraw> {
+pub(super) fn start(
+    vfs: &Arc<Vfs>,
+    defs: &Arc<WorldDefs>,
+    jobs: &Jobs,
+    graph: Arc<Graph>,
+    renderer: &mut Renderer,
+    map: &str,
+    at: [f64; 3],
+    forced: Option<(f64, f64)>,
+    shots: bool,
+    seed: u64,
+) -> Result<TrainsDraw> {
     let t0 = Instant::now();
     let tmap = TrainMap::build(vfs, defs, jobs, &graph, map, [at[0], at[2]], MAP_RADIUS)?;
     let t_map = t0.elapsed().as_secs_f64();
@@ -248,10 +371,14 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
     let mut entries = plan_library(vfs, &mut notes);
 
     // ---- every chassis model of the library, cooked on the jobs
-    let mut paths: Vec<String> = entries.iter().flat_map(|e| e.units.iter().map(|u| u.chassis.clone())).collect();
+    let mut paths: Vec<String> = entries
+        .iter()
+        .flat_map(|e| e.units.iter().map(|u| u.chassis.clone()))
+        .collect();
     paths.sort();
     paths.dedup();
-    let cooked: Vec<Result<super::traffic::Cooked>> = jobs.map(&paths, 1, &|p| super::traffic::cook(vfs, p));
+    let cooked: Vec<Result<super::traffic::Cooked>> =
+        jobs.map(&paths, 1, &|p| super::traffic::cook(vfs, p));
     let mut model_at: HashMap<&str, usize> = HashMap::new();
     let mut models: Vec<&super::traffic::Cooked> = Vec::new();
     let mut meshes: Vec<SharedMesh> = Vec::new();
@@ -262,12 +389,19 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
                 model_at.insert(path, models.len());
                 models.push(c);
                 kept.push(c.mesh.clone());
-                meshes.push(SharedMesh { key: path_hash(&format!("/play/trains/{path}")), data: c.mesh.clone() });
+                meshes.push(SharedMesh {
+                    key: path_hash(&format!("/play/trains/{path}")),
+                    data: c.mesh.clone(),
+                });
             }
             Err(e) => notes.push(format!("{path}: not loaded ({e:#})")),
         }
     }
-    entries.retain(|e| e.units.iter().all(|u| model_at.contains_key(u.chassis.as_str())));
+    entries.retain(|e| {
+        e.units
+            .iter()
+            .all(|u| model_at.contains_key(u.chassis.as_str()))
+    });
     let model_count = meshes.len();
 
     // ---- gates: one baked set per distinct gate model of the crossings
@@ -275,7 +409,9 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
     let mut placed_gates: Vec<(usize, &sim::Gate)> = Vec::new();
     let mut crossings: Vec<usize> = (0..tmap.crossings.len()).collect();
     crossings.sort_by(|&a, &b| {
-        let d = |i: usize| (tmap.crossings[i].position[0] - at[0]).hypot(tmap.crossings[i].position[2] - at[2]);
+        let d = |i: usize| {
+            (tmap.crossings[i].position[0] - at[0]).hypot(tmap.crossings[i].position[2] - at[2])
+        };
         d(a).total_cmp(&d(b))
     });
     for &ci in &crossings {
@@ -303,21 +439,41 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
     let mut texture_of: Vec<Option<String>> = Vec::new();
     let mut material = |path: &str, paint: [f32; 3]| -> u32 {
         let info = material_info(vfs, path);
-        let painted = Material::load(vfs, path).map(|m| m.effect.contains("paint")).unwrap_or(false);
+        let painted = Material::load(vfs, path)
+            .map(|m| m.effect.contains("paint"))
+            .unwrap_or(false);
         let paint = if painted { paint } else { [1.0; 3] };
         let key = (path.to_string(), paint.map(f32::to_bits));
         if let Some(i) = material_at.get(&key) {
             return *i;
         }
-        let tint = [info.tint[0] * paint[0], info.tint[1] * paint[1], info.tint[2] * paint[2]];
-        materials.push(SharedMaterial { key: path_hash(&format!("{path}#trains{paint:?}")), flags: info.flags, tint, texture: None, hidden: info.hidden, shading: Default::default() });
+        let tint = [
+            info.tint[0] * paint[0],
+            info.tint[1] * paint[1],
+            info.tint[2] * paint[2],
+        ];
+        materials.push(SharedMaterial {
+            key: path_hash(&format!("{path}#trains{paint:?}")),
+            flags: info.flags,
+            tint,
+            texture: None,
+            hidden: info.hidden,
+            shading: Default::default(),
+        });
         texture_of.push(if info.hidden { None } else { info.texture });
         material_at.insert(key, materials.len() as u32 - 1);
         materials.len() as u32 - 1
     };
     // The lit lens colour of a flasher: the traffic lights' red.
     let lamp_material = {
-        let mut m = SharedMaterial { key: path_hash("/play/trains/lamp red"), flags: MAT_LAMP, tint: super::traffic::LENS_COLORS[0], texture: None, hidden: false, shading: Default::default() };
+        let mut m = SharedMaterial {
+            key: path_hash("/play/trains/lamp red"),
+            flags: MAT_LAMP,
+            tint: super::traffic::LENS_COLORS[0],
+            texture: None,
+            hidden: false,
+            shading: Default::default(),
+        };
         m.tint = super::traffic::LENS_COLORS[0];
         m
     };
@@ -336,13 +492,37 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
         for (k, u) in e.units.iter().enumerate() {
             let m = models[model_at[u.chassis.as_str()]];
             let paint = u.colors.first().map_or([1.0; 3], |c| linear(*c));
-            let v = m.variants.iter().position(|&t| t == wts_formats::token(&u.variant)).unwrap_or(0);
-            let l = m.looks.iter().position(|&t| t == wts_formats::token(&u.look)).unwrap_or(0);
+            let v = m
+                .variants
+                .iter()
+                .position(|&t| t == wts_formats::token(&u.variant))
+                .unwrap_or(0);
+            let l = m
+                .looks
+                .iter()
+                .position(|&t| t == wts_formats::token(&u.look))
+                .unwrap_or(0);
             for (si, s) in m.mesh.submeshes.iter().enumerate() {
-                let shown = m.visible.get(v).and_then(|r| r.get(s.part as usize)).copied().unwrap_or(true);
-                if let (true, Some(path)) = (shown, m.materials.get(l).and_then(|r| r.get(s.material as usize)).filter(|p| !p.is_empty())) {
+                let shown = m
+                    .visible
+                    .get(v)
+                    .and_then(|r| r.get(s.part as usize))
+                    .copied()
+                    .unwrap_or(true);
+                if let (true, Some(path)) = (
+                    shown,
+                    m.materials
+                        .get(l)
+                        .and_then(|r| r.get(s.material as usize))
+                        .filter(|p| !p.is_empty()),
+                ) {
                     let mat = material(path, paint);
-                    draws.push(DrawRec { instance: instance_count + k, mesh: model_at[u.chassis.as_str()] as u32, submesh: si as u32, material: mat });
+                    draws.push(DrawRec {
+                        instance: instance_count + k,
+                        mesh: model_at[u.chassis.as_str()] as u32,
+                        submesh: si as u32,
+                        material: mat,
+                    });
                 }
             }
         }
@@ -351,20 +531,40 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
     let units_instances = instance_count;
     // Gates.
     let mut gate_draws: Vec<GateDraw> = Vec::new();
-    let mesh_draws = |gm: &GateModel, mesh: u32, meshes: &[Arc<CookedMesh>], instance: usize, lit: Option<u32>, material: &mut dyn FnMut(&str, [f32; 3]) -> u32, out: &mut Vec<DrawRec>| {
+    let mesh_draws = |gm: &GateModel,
+                      mesh: u32,
+                      meshes: &[Arc<CookedMesh>],
+                      instance: usize,
+                      lit: Option<u32>,
+                      material: &mut dyn FnMut(&str, [f32; 3]) -> u32,
+                      out: &mut Vec<DrawRec>| {
         for (si, s) in meshes[mesh as usize].submeshes.iter().enumerate() {
             let shown = gm.visible.get(s.part as usize).copied().unwrap_or(true);
             if !shown {
                 continue;
             }
-            let Some(path) = gm.materials.get(s.material as usize).filter(|p| !p.is_empty()) else { continue };
+            let Some(path) = gm
+                .materials
+                .get(s.material as usize)
+                .filter(|p| !p.is_empty())
+            else {
+                continue;
+            };
             let mat = lit.unwrap_or_else(|| material(path, [1.0; 3]));
-            out.push(DrawRec { instance, mesh, submesh: si as u32, material: mat });
+            out.push(DrawRec {
+                instance,
+                mesh,
+                submesh: si as u32,
+                material: mat,
+            });
         }
     };
     let mut lit_needed = false;
     for (ci, g) in &placed_gates {
-        let Some(gm) = gate_models[&(g.model.clone(), g.down.clone(), g.up.clone())].as_ref() else { continue };
+        let Some(gm) = gate_models[&(g.model.clone(), g.down.clone(), g.up.clone())].as_ref()
+        else {
+            continue;
+        };
         let basis = Mat3::from_quat(Quat::from_array(g.rotation).normalize());
         let mut next = || {
             instance_count += 1;
@@ -385,7 +585,12 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
                 let j = next();
                 for (si, s) in kept[m as usize].submeshes.iter().enumerate() {
                     if gm.visible.get(s.part as usize).copied().unwrap_or(true) {
-                        draws.push(DrawRec { instance: j, mesh: m, submesh: si as u32, material: u32::MAX });
+                        draws.push(DrawRec {
+                            instance: j,
+                            mesh: m,
+                            submesh: si as u32,
+                            material: u32::MAX,
+                        });
                         lit_needed = true;
                     }
                 }
@@ -403,7 +608,16 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
         };
         let down = frames(&gm.down);
         let up = frames(&gm.up);
-        gate_draws.push(GateDraw { crossing: *ci, position: DVec3::from(g.position), basis, stat, lamp, lit, down, up });
+        gate_draws.push(GateDraw {
+            crossing: *ci,
+            position: DVec3::from(g.position),
+            basis,
+            stat,
+            lamp,
+            lit,
+            down,
+            up,
+        });
     }
     drop(material);
     let lit_material = materials.len() as u32;
@@ -421,14 +635,21 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
     let mut tobjs: Vec<String> = texture_of.iter().flatten().cloned().collect();
     tobjs.sort();
     tobjs.dedup();
-    let loaded: Vec<Result<CookedTexture>> = jobs.map(&tobjs, 1, &|t| super::traffic::texture(vfs, t));
+    let loaded: Vec<Result<CookedTexture>> =
+        jobs.map(&tobjs, 1, &|t| super::traffic::texture(vfs, t));
     let mut textures: HashMap<&str, SharedTexture> = HashMap::new();
     let mut texture_bytes = 0usize;
     for (path, t) in tobjs.iter().zip(loaded) {
         match t {
             Ok(t) => {
                 texture_bytes += t.bytes();
-                textures.insert(path, SharedTexture { key: path_hash(path), tex: Arc::new(t) });
+                textures.insert(
+                    path,
+                    SharedTexture {
+                        key: path_hash(path),
+                        tex: Arc::new(t),
+                    },
+                );
             }
             Err(e) => notes.push(format!("{path}: texture not loaded ({e:#})")),
         }
@@ -470,7 +691,19 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
         println!("trains: {n}");
     }
     for c in &tmap.crossings {
-        println!("trains: crossing {:016x} at {:.1}, {:.1}, {:.1}: {} rail curves, {} gate models {:?}", c.item, c.position[0], c.position[1], c.position[2], c.edges.len(), c.gates.len(), c.gates.iter().map(|g| (g.model.as_str(), g.down.as_str(), g.up.as_str())).collect::<Vec<_>>());
+        println!(
+            "trains: crossing {:016x} at {:.1}, {:.1}, {:.1}: {} rail curves, {} gate models {:?}",
+            c.item,
+            c.position[0],
+            c.position[1],
+            c.position[2],
+            c.edges.len(),
+            c.gates.len(),
+            c.gates
+                .iter()
+                .map(|g| (g.model.as_str(), g.down.as_str(), g.up.as_str()))
+                .collect::<Vec<_>>()
+        );
     }
     let mut sim = TrainSim::new(graph, tmap, seed);
     sim.keep_within = forced.map(|_| 1500.0);
@@ -503,7 +736,13 @@ pub(super) fn start(vfs: &Arc<Vfs>, defs: &Arc<WorldDefs>, jobs: &Jobs, graph: A
 impl TrainsDraw {
     /// Builds and places a train on `req`'s edge; false when there is no free consist of its kind.
     fn spawn(&mut self, req: &SpawnRequest, s: f64) -> bool {
-        let Some(k) = self.entries.iter().position(|e| !e.in_use && e.passenger == req.passenger && e.wire == req.wire) else { return false };
+        let Some(k) = self
+            .entries
+            .iter()
+            .position(|e| !e.in_use && e.passenger == req.passenger && e.wire == req.wire)
+        else {
+            return false;
+        };
         let (len, speed) = (self.entries[k].len, self.entries[k].max_speed);
         if self.sim.spawn(req.edge, s, req, k as u32, len, speed) {
             self.entries[k].in_use = true;
@@ -519,18 +758,30 @@ impl TrainsDraw {
         self.player = pos;
         self.clock += dt;
         let f = rot * Vec3::NEG_Z;
-        let fwd = glam::Vec2::new(f.x, f.z).try_normalize().unwrap_or(glam::Vec2::NEG_Y);
+        let fwd = glam::Vec2::new(f.x, f.z)
+            .try_normalize()
+            .unwrap_or(glam::Vec2::NEG_Y);
         let forward = [f64::from(fwd.x), f64::from(fwd.y)];
         // ---- a forced train for tests: on the rail lane nearest the spot, at the start of its edge
         if let (Some((x, z)), false) = (self.forced, self.forced_done) {
             self.forced_done = true;
             match self.sim.nearest_rail(x, z, 40.0) {
                 Some((edge, s)) => {
-                    let req = SpawnRequest { edge, passenger: false, wire: false, seed: 1 };
+                    let req = SpawnRequest {
+                        edge,
+                        passenger: false,
+                        wire: false,
+                        seed: 1,
+                    };
                     let ok = self.spawn(&req, s);
-                    println!("trains: forced train at {x:.1}, {z:.1}: lane edge {edge} at {s:.1} m, {}", if ok { "placed" } else { "no free consist" });
+                    println!(
+                        "trains: forced train at {x:.1}, {z:.1}: lane edge {edge} at {s:.1} m, {}",
+                        if ok { "placed" } else { "no free consist" }
+                    );
                 }
-                None => println!("trains: forced train at {x:.1}, {z:.1}: no rail lane within 40 m"),
+                None => {
+                    println!("trains: forced train at {x:.1}, {z:.1}: no rail lane within 40 m")
+                }
             }
         }
         // ---- the sim, in steps
@@ -543,7 +794,20 @@ impl TrainsDraw {
                 && self.natural
                 && self.spawn(&req, 0.0)
             {
-                println!("trains: t {:.1} s a {} train spawned on lane edge {} ({} units, {:.0} m)", self.sim.time(), if req.passenger { "passenger" } else { "cargo" }, req.edge, self.entries.iter().find(|e| e.in_use && e.passenger == req.passenger).map_or(0, |e| e.units.len()), self.entries.iter().find(|e| e.in_use).map_or(0.0, |e| e.len));
+                println!(
+                    "trains: t {:.1} s a {} train spawned on lane edge {} ({} units, {:.0} m)",
+                    self.sim.time(),
+                    if req.passenger { "passenger" } else { "cargo" },
+                    req.edge,
+                    self.entries
+                        .iter()
+                        .find(|e| e.in_use && e.passenger == req.passenger)
+                        .map_or(0, |e| e.units.len()),
+                    self.entries
+                        .iter()
+                        .find(|e| e.in_use)
+                        .map_or(0.0, |e| e.len)
+                );
             }
             // A consist whose train was taken out is free again.
             for c in before {
@@ -555,7 +819,13 @@ impl TrainsDraw {
         // ---- crossings: log changes
         for (ci, s) in self.sim.states.iter().enumerate() {
             if s.gate != self.last_state[ci] {
-                self.log.push(format!("t {:.1} s crossing {:016x}: {:?} -> {:?}", self.sim.time(), self.sim.map().crossings[ci].item, self.last_state[ci], s.gate));
+                self.log.push(format!(
+                    "t {:.1} s crossing {:016x}: {:?} -> {:?}",
+                    self.sim.time(),
+                    self.sim.map().crossings[ci].item,
+                    self.last_state[ci],
+                    s.gate
+                ));
                 if self.gate_seen.iter().all(|x| !x) || true {
                     self.gate_seen[match s.gate {
                         GateState::OrangeToRed => 0,
@@ -581,8 +851,13 @@ impl TrainsDraw {
         for t in &self.sim.trains {
             let e = &self.entries[t.consist as usize];
             for (k, u) in e.units.iter().enumerate() {
-                let (df, dr) = (t.head - (e.centers[k] + f64::from(u.hook_front)), t.head - (e.centers[k] + f64::from(u.hook_rear)));
-                let (Some((pf, _)), Some((pr, _))) = (self.sim.point_at(t, df), self.sim.point_at(t, dr)) else {
+                let (df, dr) = (
+                    t.head - (e.centers[k] + f64::from(u.hook_front)),
+                    t.head - (e.centers[k] + f64::from(u.hook_rear)),
+                );
+                let (Some((pf, _)), Some((pr, _))) =
+                    (self.sim.point_at(t, df), self.sim.point_at(t, dr))
+                else {
                     renderer.hide_mover_in(SET, e.first + k);
                     continue;
                 };
@@ -624,10 +899,18 @@ impl TrainsDraw {
             }
             let frame = ((secs / sim::GATE_ANIM_S) * (GATE_FRAMES - 1) as f64).round() as usize;
             for (k, &i) in g.down.iter().enumerate() {
-                place(renderer, Some(i), down_clip && k == frame.min(g.down.len() - 1));
+                place(
+                    renderer,
+                    Some(i),
+                    down_clip && k == frame.min(g.down.len() - 1),
+                );
             }
             for (k, &i) in g.up.iter().enumerate() {
-                place(renderer, Some(i), !down_clip && k == frame.min(g.up.len() - 1));
+                place(
+                    renderer,
+                    Some(i),
+                    !down_clip && k == frame.min(g.up.len() - 1),
+                );
             }
         }
         self.pictures_due();
@@ -635,7 +918,10 @@ impl TrainsDraw {
 
     /// The crossing a picture looks at: the first on the way of the train alive.
     fn focus_crossing(&self) -> Option<usize> {
-        self.sim.trains.first().and_then(|t| self.sim.crossing_ahead(t))
+        self.sim
+            .trains
+            .first()
+            .and_then(|t| self.sim.crossing_ahead(t))
     }
 
     fn camera_for(&self, ci: usize) -> Option<Camera> {
@@ -643,7 +929,13 @@ impl TrainsDraw {
         let perp = DVec3::new(-dir.z, 0.0, dir.x).normalize_or_zero();
         let eye = pos + perp * 26.0 + DVec3::new(0.0, 3.2, 0.0) - dir * 4.0;
         let look = (pos + DVec3::new(0.0, 1.0, 0.0) - eye).normalize();
-        Some(Camera { position: eye.to_array(), yaw: look.x.atan2(-look.z).to_degrees(), pitch: (-look.y).atan2(look.x.hypot(look.z)).to_degrees(), fov_y: 55.0, near: 0.1 })
+        Some(Camera {
+            position: eye.to_array(),
+            yaw: look.x.atan2(-look.z).to_degrees(),
+            pitch: (-look.y).atan2(look.x.hypot(look.z)).to_degrees(),
+            fov_y: 55.0,
+            near: 0.1,
+        })
     }
 
     /// Takes the five pictures of a train passing a crossing, as their moments come.
@@ -654,20 +946,46 @@ impl TrainsDraw {
         let Some(ci) = self.focus.or_else(|| {
             let f = self.focus_crossing();
             if f.is_some() {
-                println!("trains: pictures look at crossing {:016x}", self.sim.map().crossings[f.unwrap()].item);
+                println!(
+                    "trains: pictures look at crossing {:016x}",
+                    self.sim.map().crossings[f.unwrap()].item
+                );
             }
             f
-        }) else { return };
+        }) else {
+            return;
+        };
         self.focus = Some(ci);
         let st = self.sim.states[ci];
         let now = self.sim.time();
-        let front_rear = self.sim.trains.iter().find_map(|t| self.sim.approach(t, ci));
+        let front_rear = self
+            .sim
+            .trains
+            .iter()
+            .find_map(|t| self.sim.approach(t, ci));
         let want = match (self.stage, st.gate) {
-            (0, GateState::Green) if self.clock > 2.5 && front_rear.is_some_and(|a| a.front > 560.0) => Some("train-1-gates-up.png"),
-            (1, GateState::Red) if now - st.since > sim::GATE_ANIM_S + 0.5 && front_rear.is_some_and(|a| a.front > 40.0) => Some("train-2-gates-down.png"),
-            (2, GateState::Red) if front_rear.is_some_and(|a| a.front < -10.0 && a.rear > 30.0) => Some("train-3-train-on-crossing.png"),
-            (3, GateState::OrangeToGreen) if now - st.since > 3.0 => Some("train-4-gates-rising.png"),
-            (4, GateState::Green) if now - st.since > 0.0 && front_rear.is_none_or(|a| a.rear < -60.0) => Some("train-5-gates-up-again.png"),
+            (0, GateState::Green)
+                if self.clock > 2.5 && front_rear.is_some_and(|a| a.front > 560.0) =>
+            {
+                Some("train-1-gates-up.png")
+            }
+            (1, GateState::Red)
+                if now - st.since > sim::GATE_ANIM_S + 0.5
+                    && front_rear.is_some_and(|a| a.front > 40.0) =>
+            {
+                Some("train-2-gates-down.png")
+            }
+            (2, GateState::Red) if front_rear.is_some_and(|a| a.front < -10.0 && a.rear > 30.0) => {
+                Some("train-3-train-on-crossing.png")
+            }
+            (3, GateState::OrangeToGreen) if now - st.since > 3.0 => {
+                Some("train-4-gates-rising.png")
+            }
+            (4, GateState::Green)
+                if now - st.since > 0.0 && front_rear.is_none_or(|a| a.rear < -60.0) =>
+            {
+                Some("train-5-gates-up-again.png")
+            }
             _ => None,
         };
         if let (Some(name), Some(cam)) = (want, self.camera_for(ci)) {
@@ -698,7 +1016,17 @@ impl TrainsDraw {
         let s = self.sim.stats;
         println!(
             "trains: spawned {} (attempts {}, no point found {}), taken out: far {}, way ended {}, stuck {}; most alive {}; stops served {}; crossings closed {}; pictures {}; {} instances",
-            s.spawned, s.attempts, s.attempts_failed, s.despawned_far, s.despawned_end, s.despawned_stuck, s.max_alive, s.stops_served, s.crossings_closed, self.pictures, self.instances
+            s.spawned,
+            s.attempts,
+            s.attempts_failed,
+            s.despawned_far,
+            s.despawned_end,
+            s.despawned_stuck,
+            s.max_alive,
+            s.stops_served,
+            s.crossings_closed,
+            self.pictures,
+            self.instances
         );
         for t in &self.sim.trains {
             println!("trains: train {} {}", t.id, self.sim.describe_path(t));

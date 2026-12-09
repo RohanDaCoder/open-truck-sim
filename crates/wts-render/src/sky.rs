@@ -20,9 +20,9 @@ use glam::Vec3;
 use wts_cook::texture::{CookedTexture, as_it_is};
 use wts_formats::vfs::Vfs;
 
+use crate::Renderer;
 use crate::daylight::SkySample;
 use crate::gpu_types::NO_TEXTURE;
-use crate::Renderer;
 
 /// Resolved GPU state for one sky frame, passed to [`Renderer::set_sky`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -86,11 +86,17 @@ pub struct SkyCache {
 
 impl SkyCache {
     pub fn new(max_dim: u32) -> Self {
-        Self { slots: HashMap::new(), max_dim: max_dim.max(512) }
+        Self {
+            slots: HashMap::new(),
+            max_dim: max_dim.max(512),
+        }
     }
 
     fn slot(&mut self, vfs: &Vfs, r: &mut Renderer, path: Option<&str>) -> u32 {
-        let Some(raw) = path.map(|s| s.trim_start_matches('/')).filter(|s| !s.is_empty()) else {
+        let Some(raw) = path
+            .map(|s| s.trim_start_matches('/'))
+            .filter(|s| !s.is_empty())
+        else {
             return NO_TEXTURE;
         };
         if let Some(&id) = self.slots.get(raw) {
@@ -115,7 +121,11 @@ impl SkyCache {
 
     /// The archive paths of `s` that are not loaded yet: for a job to read with [`SkyCache::decode`].
     pub fn missing<'a>(&self, s: &'a SkySample) -> impl Iterator<Item = &'a str> + use<'_, 'a> {
-        [&s.tex_a, &s.tex_b, &s.stars_tex].into_iter().filter_map(|p| p.as_deref()).map(|p| p.trim_start_matches('/')).filter(|p| !p.is_empty() && !self.slots.contains_key(*p))
+        [&s.tex_a, &s.tex_b, &s.stars_tex]
+            .into_iter()
+            .filter_map(|p| p.as_deref())
+            .map(|p| p.trim_start_matches('/'))
+            .filter(|p| !p.is_empty() && !self.slots.contains_key(*p))
     }
 
     /// Reads and decodes one sky picture. Touches no renderer: safe on a job.
@@ -126,10 +136,12 @@ impl SkyCache {
     /// Hands a picture read by [`SkyCache::decode`] to the renderer (a failed read leaves the
     /// path without a picture, as [`SkyCache::resolve`] does).
     pub fn put(&mut self, r: &mut Renderer, path: &str, tex: Result<Arc<CookedTexture>>) {
-        let id = tex.and_then(|t| r.sky_texture(texture_key(path), &t)).unwrap_or_else(|e| {
-            eprintln!("sky: {path}: {e:#}");
-            NO_TEXTURE
-        });
+        let id = tex
+            .and_then(|t| r.sky_texture(texture_key(path), &t))
+            .unwrap_or_else(|e| {
+                eprintln!("sky: {path}: {e:#}");
+                NO_TEXTURE
+            });
         self.slots.insert(path.to_string(), id);
     }
 
@@ -148,7 +160,11 @@ impl SkyCache {
 
     /// [`SkyCache::resolve`] without reading: a picture that is not loaded yet is left out.
     pub fn state(&self, s: &SkySample) -> SkyState {
-        let id = |p: &Option<Arc<str>>| p.as_deref().and_then(|p| self.slots.get(p.trim_start_matches('/')).copied()).unwrap_or(NO_TEXTURE);
+        let id = |p: &Option<Arc<str>>| {
+            p.as_deref()
+                .and_then(|p| self.slots.get(p.trim_start_matches('/')).copied())
+                .unwrap_or(NO_TEXTURE)
+        };
         let (tex_a, tex_b, stars_tex) = (id(&s.tex_a), id(&s.tex_b), id(&s.stars_tex));
         SkyState {
             tex_a,
@@ -188,6 +204,9 @@ mod tests {
         let a = texture_key("asset/skybox/s_nice_05/s_nice05_10_80_g.tobj");
         let b = texture_key("asset/skybox/shared/stars.tobj");
         assert_ne!(a, b);
-        assert_eq!(a, texture_key("asset/skybox/s_nice_05/s_nice05_10_80_g.tobj"));
+        assert_eq!(
+            a,
+            texture_key("asset/skybox/s_nice_05/s_nice05_10_80_g.tobj")
+        );
     }
 }

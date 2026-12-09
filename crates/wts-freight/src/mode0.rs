@@ -35,7 +35,20 @@ pub struct Params {
 
 impl Default for Params {
     fn default() -> Self {
-        Params { tc_normal: 20.0, tc_city: 3.0, v_fast: 30.6, narrow_usage: 0.8, road_usage: 0.9, city_or_slow: 0.25, semaphore_wait: 90.0, stop_wait: 60.0, own_turn: 15.0, opposite_turn: 45.0, gps_avoid: 20000.0, roundabout: 2.0 }
+        Params {
+            tc_normal: 20.0,
+            tc_city: 3.0,
+            v_fast: 30.6,
+            narrow_usage: 0.8,
+            road_usage: 0.9,
+            city_or_slow: 0.25,
+            semaphore_wait: 90.0,
+            stop_wait: 60.0,
+            own_turn: 15.0,
+            opposite_turn: 45.0,
+            gps_avoid: 20000.0,
+            roundabout: 2.0,
+        }
     }
 }
 
@@ -62,15 +75,33 @@ impl Limits {
         let (files, _) = vfs.list("def/country");
         for f in files.iter().filter(|f| f.ends_with(".sii")) {
             let stem = f.rsplit_once('.').map_or(f.as_str(), |x| x.0);
-            let Some(id) = units(vfs, &format!("def/country/{f}")).iter().find_map(|u| u.get("country_id").and_then(|v| v.trim().parse::<u8>().ok())) else { continue };
-            for u in units(vfs, &format!("def/country/{stem}/speed_limits.sii")).iter().filter(|u| u.name.ends_with(".truck")) {
-                let num = |k: &str| u.all(k).map(|v| v.trim().parse::<f32>().unwrap_or(0.0) * 0.447_04).collect::<Vec<f32>>();
+            let Some(id) = units(vfs, &format!("def/country/{f}"))
+                .iter()
+                .find_map(|u| {
+                    u.get("country_id")
+                        .and_then(|v| v.trim().parse::<u8>().ok())
+                })
+            else {
+                continue;
+            };
+            for u in units(vfs, &format!("def/country/{stem}/speed_limits.sii"))
+                .iter()
+                .filter(|u| u.name.ends_with(".truck"))
+            {
+                let num = |k: &str| {
+                    u.all(k)
+                        .map(|v| v.trim().parse::<f32>().unwrap_or(0.0) * 0.447_04)
+                        .collect::<Vec<f32>>()
+                };
                 let (rural, urban) = (num("limit"), num("urban_limit"));
                 for (i, class) in u.all("lane_speed_class").enumerate() {
                     let r = rural.get(i).copied().unwrap_or(0.0);
                     let b = urban.get(i).copied().filter(|&v| v > 0.0).unwrap_or(r);
                     out.by_class.insert((id, class.trim().to_string()), (r, b));
-                    let low = out.lowest.entry(id).or_insert((f32::INFINITY, f32::INFINITY));
+                    let low = out
+                        .lowest
+                        .entry(id)
+                        .or_insert((f32::INFINITY, f32::INFINITY));
                     if r > 0.01 {
                         low.0 = low.0.min(r);
                     }
@@ -93,14 +124,28 @@ pub fn stop_rules(vfs: &Vfs) -> HashSet<String> {
         .filter(|u| u.kind == "traffic_rule_data")
         .map(|u| {
             let stop = u.get("rule").is_some_and(|r| r.trim() == "stop");
-            let more = u.all("additional_rules").map(|r| r.trim().trim_start_matches("traffic_rule.").to_string()).collect();
+            let more = u
+                .all("additional_rules")
+                .map(|r| r.trim().trim_start_matches("traffic_rule.").to_string())
+                .collect();
             (u.short_name().to_string(), (stop, more))
         })
         .collect();
-    fn is_stop(name: &str, rules: &HashMap<String, (bool, Vec<String>)>, seen: &mut HashSet<String>) -> bool {
-        seen.insert(name.to_string()) && rules.get(name).is_some_and(|(stop, more)| *stop || more.iter().any(|m| is_stop(m, rules, seen)))
+    fn is_stop(
+        name: &str,
+        rules: &HashMap<String, (bool, Vec<String>)>,
+        seen: &mut HashSet<String>,
+    ) -> bool {
+        seen.insert(name.to_string())
+            && rules
+                .get(name)
+                .is_some_and(|(stop, more)| *stop || more.iter().any(|m| is_stop(m, rules, seen)))
     }
-    rules.keys().filter(|k| is_stop(k, &rules, &mut HashSet::new())).cloned().collect()
+    rules
+        .keys()
+        .filter(|k| is_stop(k, &rules, &mut HashSet::new()))
+        .cloned()
+        .collect()
 }
 
 /// `speed_class` of each `traffic_lane_data` (`def/world/traffic_lane.sii`), by lane type token.
@@ -112,7 +157,12 @@ pub fn lane_classes(vfs: &Vfs) -> HashMap<String, String> {
 }
 
 /// Per edge: (mode-0 cost, scaled length D). Ferry and train links: cost and D are their length.
-pub fn costs(graph: &Graph, limits: &Limits, classes: &HashMap<String, String>, p: &Params) -> Vec<(f32, f32)> {
+pub fn costs(
+    graph: &Graph,
+    limits: &Limits,
+    classes: &HashMap<String, String>,
+    p: &Params,
+) -> Vec<(f32, f32)> {
     graph
         .edges
         .iter()
@@ -129,13 +179,25 @@ pub fn costs(graph: &Graph, limits: &Limits, classes: &HashMap<String, String>, 
             // plus node bit 24 or the item city bit, eflag::IN_CITY).
             let city = e.flags & eflag::IN_CITY != 0;
             let col = |r: (f32, f32)| if city { r.1 } else { r.0 };
-            let road_class = (e.kind == kind::ROAD && e.lane_type != u16::MAX).then(|| classes.get(graph.name(u32::from(e.lane_type)))).flatten();
+            let road_class = (e.kind == kind::ROAD && e.lane_type != u16::MAX)
+                .then(|| classes.get(graph.name(u32::from(e.lane_type))))
+                .flatten();
             let mut v = match road_class {
-                Some(class) => match limits.by_class.get(&(e.country, class.clone())).map(|&r| col(r)).filter(|&v| v > 0.01) {
+                Some(class) => match limits
+                    .by_class
+                    .get(&(e.country, class.clone()))
+                    .map(|&r| col(r))
+                    .filter(|&v| v > 0.01)
+                {
                     Some(lim) => lim.clamp(V_MIN, p.v_fast),
                     None => p.v_fast.min(V_UNKNOWN),
                 },
-                None => match limits.lowest.get(&e.country).map(|&r| col(r)).filter(|v| v.is_finite()) {
+                None => match limits
+                    .lowest
+                    .get(&e.country)
+                    .map(|&r| col(r))
+                    .filter(|v| v.is_finite())
+                {
                     Some(low) => p.v_fast.min(low).max(V_MIN),
                     None => p.v_fast.min(V_UNKNOWN),
                 },
@@ -143,8 +205,13 @@ pub fn costs(graph: &Graph, limits: &Limits, classes: &HashMap<String, String>, 
             // 2.3 step 3: narrow = fewer than 2 lanes on the traversed side (1.3).
             let narrow = e.kind == kind::ROAD
                 && graph.looks.get(usize::from(e.def)).is_some_and(|look| {
-                    let right_side = (e.flags & eflag::REVERSE == 0) != (e.flags & eflag::LEFT_HAND != 0);
-                    (if right_side { look.lanes_right } else { look.lanes_left }) < 2
+                    let right_side =
+                        (e.flags & eflag::REVERSE == 0) != (e.flags & eflag::LEFT_HAND != 0);
+                    (if right_side {
+                        look.lanes_right
+                    } else {
+                        look.lanes_left
+                    }) < 2
                 });
             v *= if narrow { p.narrow_usage } else { p.road_usage };
             if slow {
@@ -153,10 +220,21 @@ pub fn costs(graph: &Graph, limits: &Limits, classes: &HashMap<String, String>, 
             // 2.3 step 1: waits of a prefab traversal.
             let mut w = 0.0;
             if e.kind == kind::PREFAB {
-                if e.semaphore >= 0 && graph.items.get(e.item as usize).is_some_and(|it| it.flags & PREFAB_LIGHTS != 0) {
+                if e.semaphore >= 0
+                    && graph
+                        .items
+                        .get(e.item as usize)
+                        .is_some_and(|it| it.flags & PREFAB_LIGHTS != 0)
+                {
                     w += p.semaphore_wait;
                 }
-                if e.traffic_rule != u16::MAX && limits.stop_rules.contains(graph.name(u32::from(e.traffic_rule)).trim_start_matches("traffic_rule.")) {
+                if e.traffic_rule != u16::MAX
+                    && limits.stop_rules.contains(
+                        graph
+                            .name(u32::from(e.traffic_rule))
+                            .trim_start_matches("traffic_rule."),
+                    )
+                {
                     w += p.stop_wait;
                 }
                 if e.curve_flags & curve::RIGHT_BLINKER != 0 {
@@ -170,8 +248,21 @@ pub fn costs(graph: &Graph, limits: &Limits, classes: &HashMap<String, String>, 
             // 2.2 step 5: A = 20000 on a road with the GPS-avoid flag (road flag word bit 28,
             // job-offers-answers 11.5 (1)). Prefabs: stock sets no `nav_mode` and ignores the obsolete
             // `gps_avoid` (route-advisor 1.2), so none. Step 4: m = 2 on a roundabout prefab (11.8 (4)).
-            let a = if e.kind == kind::ROAD && graph.items.get(e.item as usize).is_some_and(|it| it.flags & ROAD_GPS_AVOID != 0) { p.gps_avoid } else { 0.0 };
-            let m = if e.flags & eflag::ROUNDABOUT != 0 { p.roundabout } else { 1.0 };
+            let a = if e.kind == kind::ROAD
+                && graph
+                    .items
+                    .get(e.item as usize)
+                    .is_some_and(|it| it.flags & ROAD_GPS_AVOID != 0)
+            {
+                p.gps_avoid
+            } else {
+                0.0
+            };
+            let m = if e.flags & eflag::ROUNDABOUT != 0 {
+                p.roundabout
+            } else {
+                1.0
+            };
             let cost = l.max((m * d.max(p.v_fast * t) + a) / 3.0);
             (cost, d)
         })

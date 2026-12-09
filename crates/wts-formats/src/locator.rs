@@ -31,7 +31,9 @@ fn u32_at(b: &[u8], at: usize) -> Result<usize> {
 }
 
 fn f32_at(b: &[u8], at: usize) -> Result<f32> {
-    Ok(f32::from_le_bytes(b.get(at..at + 4).context("pmg cut short")?.try_into()?))
+    Ok(f32::from_le_bytes(
+        b.get(at..at + 4).context("pmg cut short")?.try_into()?,
+    ))
 }
 
 /// Every locator of a `.pmg`, in file order.
@@ -39,7 +41,10 @@ pub fn parse(pmg: &[u8]) -> Result<Vec<Locator>> {
     ensure!(u32_at(pmg, 0)? == PMG_MAGIC as usize, "not a 0x15 pmg");
     let (part_count, count) = (u32_at(pmg, 8)?, u32_at(pmg, 0x14)?);
     let (part_off, off) = (u32_at(pmg, 0x4c)?, u32_at(pmg, 0x50)?);
-    ensure!(count <= pmg.len() / LOCATOR, "locator count {count} does not fit the file");
+    ensure!(
+        count <= pmg.len() / LOCATOR,
+        "locator count {count} does not fit the file"
+    );
     let mut owner = vec![0usize; count];
     for part in 0..part_count {
         let p = part_off + part * PART;
@@ -51,16 +56,27 @@ pub fn parse(pmg: &[u8]) -> Result<Vec<Locator>> {
     let mut out = Vec::with_capacity(count);
     for (i, &part) in owner.iter().enumerate() {
         let o = off + i * LOCATOR;
-        let name = crate::token_text(u64::from_le_bytes(pmg.get(o..o + 8).context("pmg cut short")?.try_into()?));
+        let name = crate::token_text(u64::from_le_bytes(
+            pmg.get(o..o + 8).context("pmg cut short")?.try_into()?,
+        ));
         let f = |k: usize| f32_at(pmg, o + 8 + 4 * k);
-        out.push(Locator { name, position: [f(0)?, f(1)?, f(2)?], scale: f(3)?, rotation: [f(5)?, f(6)?, f(7)?, f(4)?], part });
+        out.push(Locator {
+            name,
+            position: [f(0)?, f(1)?, f(2)?],
+            scale: f(3)?,
+            rotation: [f(5)?, f(6)?, f(7)?, f(4)?],
+            part,
+        });
     }
     Ok(out)
 }
 
 /// Locators of the model at `pmd` (the `.pmg` next to it).
 pub fn load(vfs: &Vfs, pmd: &str) -> Result<Vec<Locator>> {
-    let pmg = format!("{}.pmg", pmd.trim_start_matches('/').trim_end_matches(".pmd"));
+    let pmg = format!(
+        "{}.pmg",
+        pmd.trim_start_matches('/').trim_end_matches(".pmd")
+    );
     parse(&vfs.read(&pmg).with_context(|| pmg.clone())?).with_context(|| pmg.clone())
 }
 
@@ -77,7 +93,13 @@ pub fn hookups(pmg: &[u8]) -> Result<Vec<Option<String>>> {
     (0..count)
         .map(|i| {
             let at = u32_at(pmg, off + i * LOCATOR + 40)?;
-            Ok(pool.get(at..).map(|s| String::from_utf8_lossy(&s[..s.iter().position(|&b| b == 0).unwrap_or(s.len())]).into_owned()).filter(|s| !s.is_empty()))
+            Ok(pool
+                .get(at..)
+                .map(|s| {
+                    String::from_utf8_lossy(&s[..s.iter().position(|&b| b == 0).unwrap_or(s.len())])
+                        .into_owned()
+                })
+                .filter(|s| !s.is_empty()))
         })
         .collect()
 }
@@ -97,12 +119,23 @@ mod tests {
 
     fn fixture() -> Vec<u8> {
         let mut b = vec![0u8; 0xb1];
-        for (at, value) in [(0, PMG_MAGIC), (8, 1), (0x14, 1), (0x4c, 0x60), (0x50, 0x78), (0x58, 0xac), (0x5c, 5)] {
+        for (at, value) in [
+            (0, PMG_MAGIC),
+            (8, 1),
+            (0x14, 1),
+            (0x4c, 0x60),
+            (0x50, 0x78),
+            (0x58, 0xac),
+            (0x5c, 5),
+        ] {
             b[at..at + 4].copy_from_slice(&value.to_le_bytes());
         }
         b[0x70..0x74].copy_from_slice(&1u32.to_le_bytes());
         b[0x78..0x80].copy_from_slice(&crate::token("lamp").to_le_bytes());
-        for (i, value) in [1.0f32, 2.0, 3.0, 1.5, 1.0, 0.1, 0.2, 0.3].into_iter().enumerate() {
+        for (i, value) in [1.0f32, 2.0, 3.0, 1.5, 1.0, 0.1, 0.2, 0.3]
+            .into_iter()
+            .enumerate()
+        {
             b[0x80 + i * 4..0x84 + i * 4].copy_from_slice(&value.to_le_bytes());
         }
         b[0xac..].copy_from_slice(b"lamp\0");

@@ -108,14 +108,19 @@ impl FrameLog {
             std::fs::create_dir_all(dir).ok();
         }
         let file = std::fs::File::create(path).with_context(|| path.display().to_string())?;
-        serde_json::to_writer(std::io::BufWriter::new(file), self).with_context(|| path.display().to_string())
+        serde_json::to_writer(std::io::BufWriter::new(file), self)
+            .with_context(|| path.display().to_string())
     }
 
     pub fn load(path: &Path) -> Result<Self> {
         let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
-        let log: FrameLog = serde_json::from_slice(&bytes).with_context(|| path.display().to_string())?;
+        let log: FrameLog =
+            serde_json::from_slice(&bytes).with_context(|| path.display().to_string())?;
         if log.format != LOG_FORMAT || log.version != LOG_VERSION {
-            bail!("{}: not a {LOG_FORMAT} version {LOG_VERSION} file", path.display());
+            bail!(
+                "{}: not a {LOG_FORMAT} version {LOG_VERSION} file",
+                path.display()
+            );
         }
         let n = log.total_ms.len();
         if log.route_m.len() != n || log.systems.iter().any(|s| s.ms.len() != n) {
@@ -139,14 +144,22 @@ pub fn fixed_frames(route: &Route, dt: f64) -> usize {
 /// Flies the route. `frame` is called once per frame with the camera pose and
 /// does the frame's work; its wall time is the frame's total. Inside it, report
 /// each system's share through [`Systems`] (index = position in `systems`).
-pub fn fly(route: &Route, clock: Clock, systems: &[&str], mut frame: impl FnMut(&Pose, &mut Systems)) -> FrameLog {
+pub fn fly(
+    route: &Route,
+    clock: Clock,
+    systems: &[&str],
+    mut frame: impl FnMut(&Pose, &mut Systems),
+) -> FrameLog {
     let len = route.measured_m();
     let (capacity, first_dt) = match clock {
         Clock::Fixed(dt) => {
             assert!(dt > 0.0, "fixed step must be positive");
             (fixed_frames(route, dt), dt)
         }
-        Clock::Realtime => (((route.duration_s() * REALTIME_FPS_ROOM) as usize + 1024).min(MAX_FRAMES), 1.0 / 60.0),
+        Clock::Realtime => (
+            ((route.duration_s() * REALTIME_FPS_ROOM) as usize + 1024).min(MAX_FRAMES),
+            1.0 / 60.0,
+        ),
     };
     let mut total_ms: Vec<f32> = Vec::with_capacity(capacity);
     let mut route_m: Vec<f32> = Vec::with_capacity(capacity);
@@ -180,7 +193,13 @@ pub fn fly(route: &Route, clock: Clock, systems: &[&str], mut frame: impl FnMut(
         let start = Instant::now();
         {
             wts_trace::span!("bench frame");
-            frame(&pose, &mut Systems { columns: &mut columns, frame: n });
+            frame(
+                &pose,
+                &mut Systems {
+                    columns: &mut columns,
+                    frame: n,
+                },
+            );
         }
         let took = start.elapsed().as_secs_f64();
         if n < capacity {
@@ -218,7 +237,10 @@ pub fn fly(route: &Route, clock: Clock, systems: &[&str], mut frame: impl FnMut(
             .zip(columns)
             .map(|(name, mut ms)| {
                 ms.truncate(frames);
-                SystemLog { name: (*name).to_string(), ms }
+                SystemLog {
+                    name: (*name).to_string(),
+                    ms,
+                }
             })
             .collect(),
     }
@@ -258,7 +280,9 @@ mod tests {
     fn buffers_do_not_grow_during_the_run() {
         let route = straight(11, 20.0);
         let mut caps = Vec::new();
-        let log = fly(&route, Clock::Fixed(0.05), &["a"], |_, sys| caps.push(sys.columns[0].capacity()));
+        let log = fly(&route, Clock::Fixed(0.05), &["a"], |_, sys| {
+            caps.push(sys.columns[0].capacity())
+        });
         assert!(caps.windows(2).all(|w| w[0] == w[1]));
         assert_eq!(log.total_ms.capacity(), log.frames);
     }
@@ -266,7 +290,9 @@ mod tests {
     #[test]
     fn realtime_run_finishes() {
         let route = straight(3, 20.0);
-        let log = fly(&route, Clock::Realtime, &[], |_, _| std::thread::sleep(std::time::Duration::from_millis(2)));
+        let log = fly(&route, Clock::Realtime, &[], |_, _| {
+            std::thread::sleep(std::time::Duration::from_millis(2))
+        });
         assert!(log.frames > 10 && log.dropped == 0);
         assert!(log.total_ms.iter().all(|&ms| ms >= 2.0));
     }

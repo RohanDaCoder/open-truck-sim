@@ -7,7 +7,14 @@ use crate::bsii::{Block, Value};
 use crate::game::Error;
 
 /// The six skills in `economy` (ADR is a bitmask of six classes; the rest run 0 to 6).
-pub const SKILLS: [&str; 6] = ["adr", "long_dist", "heavy", "fragile", "urgent", "mechanical"];
+pub const SKILLS: [&str; 6] = [
+    "adr",
+    "long_dist",
+    "heavy",
+    "fragile",
+    "urgent",
+    "mechanical",
+];
 
 impl GameSave {
     /// Sets a numeric field to `n`, keeping its stored type. `Ok(false)` when the unit lacks it.
@@ -92,21 +99,35 @@ impl GameSave {
             let Ok(b) = self.block_of(&id) else { continue };
             blocks.push(b);
             if self.has(b, "accessories") {
-                blocks.extend(self.ids(b, "accessories")?.iter().filter_map(|a| self.block_of(a).ok()));
+                blocks.extend(
+                    self.ids(b, "accessories")?
+                        .iter()
+                        .filter_map(|a| self.block_of(a).ok()),
+                );
             }
         }
-        let names: std::collections::HashMap<u32, Vec<String>> = self.doc.structs().map(|s| (s.id, s.fields.iter().map(|f| f.name.clone()).collect())).collect();
+        let names: std::collections::HashMap<u32, Vec<String>> = self
+            .doc
+            .structs()
+            .map(|s| (s.id, s.fields.iter().map(|f| f.name.clone()).collect()))
+            .collect();
         let mut n = 0;
         for b in blocks {
-            let Block::Unit(u) = &mut self.doc.blocks[b] else { continue };
-            let Some(fields) = names.get(&u.struct_id) else { continue };
+            let Block::Unit(u) = &mut self.doc.blocks[b] else {
+                continue;
+            };
+            let Some(fields) = names.get(&u.struct_id) else {
+                continue;
+            };
             for (name, v) in fields.iter().zip(u.values.iter_mut()) {
                 if !name.contains("wear") {
                     continue;
                 }
                 match v {
                     Value::F32(x) if *x != 0 => *x = 0,
-                    Value::F32Arr(a) if a.iter().any(|x| *x != 0) => a.iter_mut().for_each(|x| *x = 0),
+                    Value::F32Arr(a) if a.iter().any(|x| *x != 0) => {
+                        a.iter_mut().for_each(|x| *x = 0)
+                    }
                     Value::U32(x) if *x != 0 => *x = 0,
                     Value::I32(x) if *x != 0 => *x = 0,
                     Value::I64(x) if *x != 0 => *x = 0,
@@ -120,7 +141,9 @@ impl GameSave {
 
     /// Fills the driven truck's tank (`fuel_relative` = 1). `false` with no driven truck.
     pub fn cheat_fuel(&mut self) -> Result<bool, Error> {
-        let Some(t) = self.driven_truck()? else { return Ok(false) };
+        let Some(t) = self.driven_truck()? else {
+            return Ok(false);
+        };
         self.set_number(t, "fuel_relative", 1.0)
     }
 
@@ -134,7 +157,10 @@ impl GameSave {
 pub fn facing(pos: [f64; 3], dir: [f64; 2]) -> Placement {
     let a = (-dir[0]).atan2(-dir[1]);
     let h = (a / 2.0) as f32;
-    Placement { pos, rot: [h.cos(), 0.0, h.sin(), 0.0] }
+    Placement {
+        pos,
+        rot: [h.cos(), 0.0, h.sin(), 0.0],
+    }
 }
 
 #[cfg(test)]
@@ -148,7 +174,10 @@ mod tests {
             let [w, x, y, z] = p.rot.map(f64::from);
             // The save editor's nose vector: -Z rotated by the quaternion.
             let f = [-2.0 * (x * z + w * y), -(1.0 - 2.0 * (x * x + y * y))];
-            assert!((f[0] - dir[0]).abs() < 1e-5 && (f[1] - dir[1]).abs() < 1e-5, "{dir:?} -> {f:?}");
+            assert!(
+                (f[0] - dir[0]).abs() < 1e-5 && (f[1] - dir[1]).abs() < 1e-5,
+                "{dir:?} -> {f:?}"
+            );
         }
     }
 }

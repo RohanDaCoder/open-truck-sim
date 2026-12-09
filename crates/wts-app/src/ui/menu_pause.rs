@@ -47,12 +47,40 @@ impl Pause {
         let mut assets = Assets::new(vfs)?;
         super::screen::fix_text_templates(vfs, &mut assets);
         let (locale, templates) = (Locale::load(vfs), Templates::load(vfs));
-        let mut screen = Screen::load(vfs, "/ui/desktop_top_bar.sii", &mut assets, &locale, &templates, o, r)?;
-        let popup = Screen::load(vfs, "/ui/desktop_burger_menu.sii", &mut assets, &locale, &templates, o, r)?;
+        let mut screen = Screen::load(
+            vfs,
+            "/ui/desktop_top_bar.sii",
+            &mut assets,
+            &locale,
+            &templates,
+            o,
+            r,
+        )?;
+        let popup = Screen::load(
+            vfs,
+            "/ui/desktop_burger_menu.sii",
+            &mut assets,
+            &locale,
+            &templates,
+            o,
+            r,
+        )?;
         screen.items.extend(popup.items);
         for (n, (id, key, _)) in ROWS.iter().enumerate() {
             let top = ROW_TOP - n as f32 * ROW_STEP;
-            screen.add_button(vfs, &mut assets, &locale, &templates, o, r, *id, ROW_LOOK, locale.get(key).unwrap_or(key), [ROW_LEFT, ROW_RIGHT, top, top - ROW_HEIGHT], 40);
+            screen.add_button(
+                vfs,
+                &mut assets,
+                &locale,
+                &templates,
+                o,
+                r,
+                *id,
+                ROW_LOOK,
+                locale.get(key).unwrap_or(key),
+                [ROW_LEFT, ROW_RIGHT, top, top - ROW_HEIGHT],
+                40,
+            );
         }
         Ok(Pause { assets, screen })
     }
@@ -62,7 +90,8 @@ impl Pause {
         let (w, h) = (window.0 as f32, window.1 as f32);
         o.rect(0.0, 0.0, w, h, [0, 0, 0, 150]);
         let fit = Fit::new((w, h));
-        self.screen.draw(o, &self.assets, fit, ROWS.get(row).map(|r| r.0), None);
+        self.screen
+            .draw(o, &self.assets, fit, ROWS.get(row).map(|r| r.0), None);
     }
 
     /// The row under a window point.

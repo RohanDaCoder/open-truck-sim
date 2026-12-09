@@ -66,7 +66,12 @@ mod tests {
     #[test]
     fn s2_5_road_length_straight_is_chord_truncated() {
         // A straight road along -Z of 39.73046875 m: S truncates to 39.7304.
-        let s = road_length([0.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 0.0, -39.730_468_75], [0.0, 0.0, -1.0]);
+        let s = road_length(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0],
+            [0.0, 0.0, -39.730_468_75],
+            [0.0, 0.0, -1.0],
+        );
         assert_eq!(s, 39.7304);
     }
 
@@ -81,7 +86,12 @@ mod tests {
         // A quarter circle of radius 100 by a cubic with the standard 0.5523 handles: length close to
         // 157.08 (the cubic is 0.03 % off a circle).
         let k = 0.552_284_75 * 100.0;
-        let len = bezier_length([[0.0, 0.0, 0.0], [k, 0.0, 0.0], [100.0, 0.0, 100.0 - k], [100.0, 0.0, 100.0]]);
+        let len = bezier_length([
+            [0.0, 0.0, 0.0],
+            [k, 0.0, 0.0],
+            [100.0, 0.0, 100.0 - k],
+            [100.0, 0.0, 100.0],
+        ]);
         assert!((len - 157.08).abs() < 0.1, "{len}");
     }
 

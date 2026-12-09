@@ -39,18 +39,48 @@ pub struct LoadGame {
 
 /// "Day 12, 08:30" from in-game minutes (day 0 is the first day; the clock is in minutes).
 fn game_clock(min: u64) -> String {
-    format!("Day {}, {:02}:{:02}", min / 1440 + 1, min % 1440 / 60, min % 60)
+    format!(
+        "Day {}, {:02}:{:02}",
+        min / 1440 + 1,
+        min % 1440 / 60,
+        min % 60
+    )
 }
 
 impl LoadGame {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(vfs: &Vfs, assets: &mut Assets, locale: &Locale, templates: &Templates, o: &mut Overlay, r: &mut Renderer, slots: Vec<SaveSlot>) -> anyhow::Result<LoadGame> {
+    pub fn new(
+        vfs: &Vfs,
+        assets: &mut Assets,
+        locale: &Locale,
+        templates: &Templates,
+        o: &mut Overlay,
+        r: &mut Renderer,
+        slots: Vec<SaveSlot>,
+    ) -> anyhow::Result<LoadGame> {
         let mut screen = Screen::load(vfs, "/ui/load_game.sii", assets, locale, templates, o, r)?;
         for n in 0..ROWS {
             let top = TOP - n as f32 * STEP;
-            screen.add_button(vfs, assets, locale, templates, o, r, ROW0 + n as i32, ROW_LOOK, "", [LEFT, RIGHT, top, top - HEIGHT], 40);
+            screen.add_button(
+                vfs,
+                assets,
+                locale,
+                templates,
+                o,
+                r,
+                ROW0 + n as i32,
+                ROW_LOOK,
+                "",
+                [LEFT, RIGHT, top, top - HEIGHT],
+                40,
+            );
         }
-        let mut l = LoadGame { screen, slots, top: 0, selected: 0 };
+        let mut l = LoadGame {
+            screen,
+            slots,
+            top: 0,
+            selected: 0,
+        };
         l.sync();
         Ok(l)
     }
@@ -58,7 +88,16 @@ impl LoadGame {
     pub fn sync(&mut self) {
         for n in 0..ROWS {
             let slot = self.slots.get(self.top + n);
-            let label = slot.map(|s| format!("{}   {}   [{}]", if s.name.is_empty() { &s.slot } else { &s.name }, game_clock(s.game_time), s.slot)).unwrap_or_default();
+            let label = slot
+                .map(|s| {
+                    format!(
+                        "{}   {}   [{}]",
+                        if s.name.is_empty() { &s.slot } else { &s.name },
+                        game_clock(s.game_time),
+                        s.slot
+                    )
+                })
+                .unwrap_or_default();
             if let Some(i) = self.screen.item_mut(ROW0 + n as i32) {
                 i.visible = slot.is_some();
                 i.enabled = slot.is_some();
@@ -69,14 +108,18 @@ impl LoadGame {
 
     /// The row id the keyboard has selected.
     pub fn selected_id(&self) -> Option<i32> {
-        (self.selected >= self.top && self.selected < self.top + ROWS && self.selected < self.slots.len()).then(|| ROW0 + (self.selected - self.top) as i32)
+        (self.selected >= self.top
+            && self.selected < self.top + ROWS
+            && self.selected < self.slots.len())
+        .then(|| ROW0 + (self.selected - self.top) as i32)
     }
 
     pub fn step(&mut self, delta: i32) {
         if self.slots.is_empty() {
             return;
         }
-        self.selected = (self.selected as i32 + delta).clamp(0, self.slots.len() as i32 - 1) as usize;
+        self.selected =
+            (self.selected as i32 + delta).clamp(0, self.slots.len() as i32 - 1) as usize;
         if self.selected < self.top {
             self.top = self.selected;
         } else if self.selected >= self.top + ROWS {

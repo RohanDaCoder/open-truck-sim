@@ -41,7 +41,16 @@ pub struct CareerStart {
 
 fn place(p: &Placement) -> String {
     let f = |v: f64| (v as f32).to_string();
-    format!("({}, {}, {}) ({}; {}, {}, {})", f(p.pos[0]), f(p.pos[1]), f(p.pos[2]), p.rot[0], p.rot[1], p.rot[2], p.rot[3])
+    format!(
+        "({}, {}, {}) ({}; {}, {}, {})",
+        f(p.pos[0]),
+        f(p.pos[1]),
+        f(p.pos[2]),
+        p.rot[0],
+        p.rot[1],
+        p.rot[2],
+        p.rot[3]
+    )
 }
 
 fn array(key: &str, items: &[String]) -> String {
@@ -57,7 +66,14 @@ fn unit(kind: &str, name: &str, body: &str) -> String {
 }
 
 /// A `player_vehicles` record.
-fn record(name: &str, vehicle: &str, trailer: &str, at: &Placement, trailer_at: Option<&Placement>, coupled: bool) -> String {
+fn record(
+    name: &str,
+    vehicle: &str,
+    trailer: &str,
+    at: &Placement,
+    trailer_at: Option<&Placement>,
+    coupled: bool,
+) -> String {
     let poses: Vec<String> = trailer_at.map(place).into_iter().collect();
     let body = format!(
         " vehicle: {vehicle}\n trailer: {trailer}\n stored_vehicle_placement: {}\n{} stored_trailer_attached: {coupled}\n",
@@ -95,33 +111,76 @@ pub fn game_text(s: &CareerStart) -> String {
     e.push_str(&format!(" game_time: {}\n experience_points: 0\n adr: 0\n long_dist: 0\n heavy: 0\n fragile: 0\n urgent: 0\n mechanical: 0\n new_game: false\n", s.game_time));
     e.push_str(&array("visited_cities", std::slice::from_ref(hq)));
     e.push_str(" visited_cities_count: 1\n");
-    e.push_str(&array("screen_access_list", &s.locked_screens.iter().map(|l| quote_str(l)).collect::<Vec<_>>()));
+    e.push_str(&array(
+        "screen_access_list",
+        &s.locked_screens
+            .iter()
+            .map(|l| quote_str(l))
+            .collect::<Vec<_>>(),
+    ));
     e.push_str(" stored_camera_mode: 2\n");
-    for f in ["total_distances_by_mode", "total_game_times_by_mode", "total_real_times_by_mode"] {
+    for f in [
+        "total_distances_by_mode",
+        "total_game_times_by_mode",
+        "total_real_times_by_mode",
+    ] {
         e.push_str(&array(f, &zeros(3)));
     }
     e.push_str(&array("relations", &zeros(20)));
     t.push_str(&unit("economy", &econ, &e));
-    t.push_str(&unit("bank", &bank, &format!(" money_account: {}\n", s.money)));
+    t.push_str(&unit(
+        "bank",
+        &bank,
+        &format!(" money_account: {}\n", s.money),
+    ));
 
-    let current = if s.job.is_some() { job.as_str() } else { "null" };
-    let mut p = format!(" hq_city: {hq}\n flags: 0\n assigned_vehicles: {driven}\n assigned_vehicles_mode: truck\n");
+    let current = if s.job.is_some() {
+        job.as_str()
+    } else {
+        "null"
+    };
+    let mut p = format!(
+        " hq_city: {hq}\n flags: 0\n assigned_vehicles: {driven}\n assigned_vehicles_mode: truck\n"
+    );
     p.push_str(&array("my_vehicles", std::slice::from_ref(&own)));
     p.push_str(" trucks: 0\n truck_profit_logs: 0\n trailers: 0\n");
     p.push_str(&array("drivers", &["driver.0".to_string()]));
-    p.push_str(&format!(" current_job: {current}\n selected_job: null\n free_roam_distance: 0\n"));
+    p.push_str(&format!(
+        " current_job: {current}\n selected_job: null\n free_roam_distance: 0\n"
+    ));
     t.push_str(&unit("player", &player, &p));
 
-    let trailer_ref = if s.trailer.is_some() { trailer.as_str() } else { "null" };
-    let (trailer_at, coupled) = s.trailer.as_ref().map_or((None, false), |(_, at, c)| (Some(at), *c));
-    t.push_str(&record(&driven, &truck, trailer_ref, &s.truck_at, trailer_at, coupled));
+    let trailer_ref = if s.trailer.is_some() {
+        trailer.as_str()
+    } else {
+        "null"
+    };
+    let (trailer_at, coupled) = s
+        .trailer
+        .as_ref()
+        .map_or((None, false), |(_, at, c)| (Some(at), *c));
+    t.push_str(&record(
+        &driven,
+        &truck,
+        trailer_ref,
+        &s.truck_at,
+        trailer_at,
+        coupled,
+    ));
     t.push_str(&record(&own, "null", "null", &s.truck_at, None, false));
     t.push_str(&unit(
         "vehicle",
         &truck,
         &format!(" fuel_relative: 1\n odometer: 0\n odometer_float_part: 0\n integrity_odometer: 0\n integrity_odometer_float_part: 0\n{}", array("accessories", std::slice::from_ref(&truck_data))),
     ));
-    t.push_str(&unit("vehicle_accessory", &truck_data, &format!(" data_path: {}\n refund: 0\n", quote_str(&format!("/def/vehicle/truck/{}/data.sii", s.truck)))));
+    t.push_str(&unit(
+        "vehicle_accessory",
+        &truck_data,
+        &format!(
+            " data_path: {}\n refund: 0\n",
+            quote_str(&format!("/def/vehicle/truck/{}/data.sii", s.truck))
+        ),
+    ));
     if let Some((def, ..)) = &s.trailer {
         let kg = s.job.as_ref().map_or(0.0, |j| j.cargo_kg);
         let body = format!(
@@ -130,7 +189,10 @@ pub fn game_text(s: &CareerStart) -> String {
         t.push_str(&unit("trailer", &trailer, &body));
     }
     if let Some(j) = &s.job {
-        let spot = place(&Placement { pos: j.target_at, rot: [1.0, 0.0, 0.0, 0.0] });
+        let spot = place(&Placement {
+            pos: j.target_at,
+            rot: [1.0, 0.0, 0.0, 0.0],
+        });
         // The deadline is ours (a day): `ots` jobs have none yet.
         let body = format!(
             " company_truck: {truck}\n company_trailer: {trailer_ref}\n target_placement: {spot}\n cargo: cargo.{}\n source_company: {}\n target_company: {}\n is_trailer_loaded: true\n autoload_used: true\n start_time: {}\n time_upper_limit: {}\n planned_distance_km: {}\n urgency: 0\n units_count: 1\n job_distance: 0\n fuel_consumed: 0\n last_reported_fuel: 0\n total_fines: 0\n",
@@ -147,14 +209,35 @@ pub fn game_text(s: &CareerStart) -> String {
         let short = c.split('.').nth(2).unwrap_or_default();
         t.push_str(&unit("company", c, &format!(" permanent_data: company.permanent.{short}\n delivered_trailer: null\n delivered_pos: 0\n job_offer: 0\n discovered: true\n")));
     }
-    let garage = format!("{} vehicles: 0\n trailers: 0\n status: 6\n profit_log: {garage_log}\n", array("drivers", &["driver.0".to_string()]));
+    let garage = format!(
+        "{} vehicles: 0\n trailers: 0\n status: 6\n profit_log: {garage_log}\n",
+        array("drivers", &["driver.0".to_string()])
+    );
     t.push_str(&unit("garage", &format!("garage.{hq}"), &garage));
-    t.push_str(&unit("driver_player", "driver.0", &format!(" profit_log: {driver_log}\n")));
+    t.push_str(&unit(
+        "driver_player",
+        "driver.0",
+        &format!(" profit_log: {driver_log}\n"),
+    ));
     for l in [&garage_log, &driver_log] {
-        t.push_str(&unit("profit_log", l, " stats_data: 0\n acc_distance_free: 0\n acc_distance_on_job: 0\n"));
+        t.push_str(&unit(
+            "profit_log",
+            l,
+            " stats_data: 0\n acc_distance_free: 0\n acc_distance_on_job: 0\n",
+        ));
     }
-    t.push_str(&unit("delivery_log", &log, " version: 1\n entries: 0\n cached_jobs_count: 0\n"));
-    for (kind, name) in [("game_progress", &progress), ("economy_event_queue", &events), ("mail_ctrl", &mail), ("police_ctrl", &police), ("used_vehicle_assortment", &used)] {
+    t.push_str(&unit(
+        "delivery_log",
+        &log,
+        " version: 1\n entries: 0\n cached_jobs_count: 0\n",
+    ));
+    for (kind, name) in [
+        ("game_progress", &progress),
+        ("economy_event_queue", &events),
+        ("mail_ctrl", &mail),
+        ("police_ctrl", &police),
+        ("used_vehicle_assortment", &used),
+    ] {
         t.push_str(&unit(kind, name, ""));
     }
     t.push_str("}\n");
@@ -163,20 +246,35 @@ pub fn game_text(s: &CareerStart) -> String {
 
 /// The first save, ready for the writes `ots` makes.
 pub fn game(s: &CareerStart) -> Result<GameSave, Error> {
-    let doc = crate::from_text::to_document(&game_text(s)).map_err(|e| Error::Take(format!("first save: {e}")))?;
+    let doc = crate::from_text::to_document(&game_text(s))
+        .map_err(|e| Error::Take(format!("first save: {e}")))?;
     Ok(GameSave::from_text(doc))
 }
 
 /// An `info.sii` for [`crate::profile::Profile::write_game`] to fill in (name, time, counts).
 pub fn info_text() -> String {
     let body = " name: \"\"\n time: 0\n file_time: 0\n version: 105\n info_version: 1\n dependencies: 0\n info_players_experience: 0\n info_unlocked_recruitments: 0\n info_unlocked_dealers: 0\n info_visited_cities: 1\n info_money_account: 0\n info_explored_ratio: 0\n";
-    format!("SiiNunit\n{{\n{}}}\n", unit("save_container", "_nameless.100.ffff", body))
+    format!(
+        "SiiNunit\n{{\n{}}}\n",
+        unit("save_container", "_nameless.100.ffff", body)
+    )
 }
 
 /// `money_account` and the locked screens of the install's `def/initial_save/normal/` files.
 pub fn initial_values(game_sii: &str, locked_screens_sui: &str) -> (Option<i64>, Vec<String>) {
-    let value = |line: &str, key: &str| line.trim().strip_prefix(key)?.split_once(':').map(|(_, v)| v.trim().to_string());
-    let money = game_sii.lines().find_map(|l| value(l, "money_account")?.parse().ok());
-    let screens = locked_screens_sui.lines().filter_map(|l| value(l, "screen_access_list")).map(|v| v.trim_matches('"').to_string()).collect();
+    let value = |line: &str, key: &str| {
+        line.trim()
+            .strip_prefix(key)?
+            .split_once(':')
+            .map(|(_, v)| v.trim().to_string())
+    };
+    let money = game_sii
+        .lines()
+        .find_map(|l| value(l, "money_account")?.parse().ok());
+    let screens = locked_screens_sui
+        .lines()
+        .filter_map(|l| value(l, "screen_access_list"))
+        .map(|v| v.trim_matches('"').to_string())
+        .collect();
     (money, screens)
 }

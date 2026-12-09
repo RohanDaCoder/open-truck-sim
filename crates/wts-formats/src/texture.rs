@@ -56,7 +56,9 @@ impl Format {
 
     pub fn from_code(c: u32) -> Option<Format> {
         use Format::*;
-        [Bc1, Bc2, Bc3, Bc4, Bc5, Bc7, Rgba8, Bgra8, Rg16, Rgb9e5].get(c as usize).copied()
+        [Bc1, Bc2, Bc3, Bc4, Bc5, Bc7, Rgba8, Bgra8, Rg16, Rgb9e5]
+            .get(c as usize)
+            .copied()
     }
 
     /// Bytes per 4x4 block (BC) or per pixel (plain).
@@ -138,25 +140,46 @@ impl Texture {
 /// {tile size index: 2 bits, last tile size: 18 bits}, `u32` offsets[tiles]
 /// (offsets[0] is the compressed size of the last tile), then the 64 KiB tiles.
 pub fn gdeflate_stream(b: &[u8]) -> Result<Vec<u8>> {
-    ensure!(b.len() >= 8 && b[0] == 4 && b[1] == 0xfb, "not a GDeflate stream");
+    ensure!(
+        b.len() >= 8 && b[0] == 4 && b[1] == 0xfb,
+        "not a GDeflate stream"
+    );
     let n = usize::from(u16::from_le_bytes([b[2], b[3]]));
     let w = u32::from_le_bytes(b[4..8].try_into()?);
     let last = (w >> 2) & 0x3ffff;
     ensure!(b.len() >= 8 + n * 4, "GDeflate header cut short");
-    let offs: Vec<u32> = (0..n).map(|i| u32::from_le_bytes(b[8 + i * 4..12 + i * 4].try_into().expect("4"))).collect();
+    let offs: Vec<u32> = (0..n)
+        .map(|i| u32::from_le_bytes(b[8 + i * 4..12 + i * 4].try_into().expect("4")))
+        .collect();
     let data = &b[8 + n * 4..];
     let tiles: Vec<gdeflate::Tile> = (0..n)
         .map(|i| {
             let start = if i > 0 { offs[i] } else { 0 };
-            let compressed_size = if i + 1 < n { offs[i + 1].checked_sub(start).ok_or_else(|| anyhow!("GDeflate tile {i} offsets go backwards"))? } else { offs[0] };
-            Ok(gdeflate::Tile { compressed_size, uncompressed_size: if i + 1 < n || last == 0 { 65536 } else { last } })
+            let compressed_size = if i + 1 < n {
+                offs[i + 1]
+                    .checked_sub(start)
+                    .ok_or_else(|| anyhow!("GDeflate tile {i} offsets go backwards"))?
+            } else {
+                offs[0]
+            };
+            Ok(gdeflate::Tile {
+                compressed_size,
+                uncompressed_size: if i + 1 < n || last == 0 { 65536 } else { last },
+            })
         })
         .collect::<Result<_>>()?;
     // The gdeflate crate walks the tiles with raw pointers and checks nothing: the tiles must fit the data.
-    let total = tiles.iter().try_fold(0u64, |s, t| s.checked_add(u64::from(t.compressed_size)));
-    ensure!(total.is_some_and(|t| t <= data.len() as u64), "GDeflate tiles run past the stream ({} bytes)", data.len());
+    let total = tiles
+        .iter()
+        .try_fold(0u64, |s, t| s.checked_add(u64::from(t.compressed_size)));
+    ensure!(
+        total.is_some_and(|t| t <= data.len() as u64),
+        "GDeflate tiles run past the stream ({} bytes)",
+        data.len()
+    );
     let mut d = gdeflate::Decompressor::new().map_err(|e| anyhow!("gdeflate init {e:?}"))?;
-    d.decompress(gdeflate::CompressionResult::new(data, &tiles, 65536)).map_err(|e| anyhow!("gdeflate {e:?}"))
+    d.decompress(gdeflate::CompressionResult::new(data, &tiles, 65536))
+        .map_err(|e| anyhow!("gdeflate {e:?}"))
 }
 
 /// The packed image chunk's two words.
@@ -216,7 +239,8 @@ fn pixel_layout(dxgi: u32) -> Result<(Format, bool, Option<usize>)> {
     if dxgi == DXGI_R16G16_UNORM {
         return Ok((Format::Rgba8, false, Some(4)));
     }
-    let (format, srgb) = Format::from_dxgi(dxgi).ok_or_else(|| anyhow!("DXGI format {dxgi} is not supported"))?;
+    let (format, srgb) =
+        Format::from_dxgi(dxgi).ok_or_else(|| anyhow!("DXGI format {dxgi} is not supported"))?;
     Ok((format, srgb, None))
 }
 
@@ -236,7 +260,10 @@ pub fn narrow16(lo: u8, hi: u8) -> u8 {
 fn finish_level(widen: Option<usize>, level: Vec<u8>) -> Vec<u8> {
     match widen {
         // Two little-endian 16-bit channels, each rounded to 8 bits.
-        Some(4) => level.chunks_exact(4).flat_map(|p| [narrow16(p[0], p[1]), narrow16(p[2], p[3]), 255, 255]).collect(),
+        Some(4) => level
+            .chunks_exact(4)
+            .flat_map(|p| [narrow16(p[0], p[1]), narrow16(p[2], p[3]), 255, 255])
+            .collect(),
         Some(_) => level.iter().flat_map(|&v| [v, v, v, 255]).collect(),
         None => level,
     }
@@ -245,7 +272,11 @@ fn finish_level(widen: Option<usize>, level: Vec<u8>) -> Vec<u8> {
 /// Splits a packed pixel blob into tight mip levels of the first face. Rows
 /// are padded to `pitch_align` (not the last row), levels start on
 /// `image_align`.
-pub fn unpack_levels(meta: &ImageMeta, blob: &[u8], first_mip: u32) -> Result<(Format, bool, Vec<Vec<u8>>, Vec<Vec<u8>>)> {
+pub fn unpack_levels(
+    meta: &ImageMeta,
+    blob: &[u8],
+    first_mip: u32,
+) -> Result<(Format, bool, Vec<Vec<u8>>, Vec<Vec<u8>>)> {
     let (format, srgb, widen) = pixel_layout(meta.dxgi)?;
     let mut at = 0usize;
     let mut mips = Vec::new();
@@ -269,17 +300,27 @@ pub fn unpack_levels(meta: &ImageMeta, blob: &[u8], first_mip: u32) -> Result<(F
         mips.push(finish_level(widen, tight));
         at += size;
     }
-    ensure!(!mips.is_empty(), "texture blob too short ({} bytes)", blob.len());
+    ensure!(
+        !mips.is_empty(),
+        "texture blob too short ({} bytes)",
+        blob.len()
+    );
     Ok((format, srgb, mips, rg16))
 }
 
 /// A loose `.tobj`: the `.dds` it points at and its address modes.
 pub fn loose_tobj(b: &[u8]) -> Result<(String, [bool; 2])> {
-    ensure!(b.len() >= 0x30 && b[0..4] == [0x01, 0x0a, 0xb1, 0x70], "not a .tobj");
+    ensure!(
+        b.len() >= 0x30 && b[0..4] == [0x01, 0x0a, 0xb1, 0x70],
+        "not a .tobj"
+    );
     let len = u32::from_le_bytes(b[0x28..0x2c].try_into()?) as usize;
     ensure!(b.len() >= 0x30 + len, ".tobj path cut short");
     let path = String::from_utf8_lossy(&b[0x30..0x30 + len]).into_owned();
-    Ok((path, [b[0x1a] == 3 || b[0x1a] == 0, b[0x1b] == 3 || b[0x1b] == 0]))
+    Ok((
+        path,
+        [b[0x1a] == 3 || b[0x1a] == 0, b[0x1b] == 3 || b[0x1b] == 0],
+    ))
 }
 
 /// A `.dds` file: legacy header (RGBA8/BGRA8, DXT1/3/5, ATI1/2) or DX10.
@@ -307,12 +348,19 @@ pub fn dds(b: &[u8]) -> Result<Texture> {
                 widen = w;
                 (format, srgb)
             }
-            f => bail!("DDS fourcc {:?} is not supported", String::from_utf8_lossy(f)),
+            f => bail!(
+                "DDS fourcc {:?} is not supported",
+                String::from_utf8_lossy(f)
+            ),
         }
     } else {
         let bits = u(88);
         ensure!(bits == 32, "DDS with {bits}-bit pixels is not supported");
-        if u(92) == 0x00ff_0000 { (Format::Bgra8, false) } else { (Format::Rgba8, false) }
+        if u(92) == 0x00ff_0000 {
+            (Format::Bgra8, false)
+        } else {
+            (Format::Rgba8, false)
+        }
     };
     let mut levels = Vec::new();
     let mut rg16 = Vec::new();
@@ -329,7 +377,15 @@ pub fn dds(b: &[u8]) -> Result<Texture> {
         at += size;
     }
     ensure!(!levels.is_empty(), "DDS has no pixel data");
-    Ok(Texture { width, height, format, srgb, mips: levels, repeat: [true, true], rg16 })
+    Ok(Texture {
+        width,
+        height,
+        format,
+        srgb,
+        mips: levels,
+        repeat: [true, true],
+        rg16,
+    })
 }
 
 /// A cube texture: six faces (+X, -X, +Y, -Y, +Z, -Z), each with its tight mip levels, top first.
@@ -343,7 +399,11 @@ pub struct CubeTexture {
 /// Cube pixels of a packed blob: face after face, each level aligned to the image alignment.
 pub fn unpack_cube(meta: &ImageMeta, blob: &[u8], first_mip: u32) -> Result<CubeTexture> {
     let (format, srgb, widen) = pixel_layout(meta.dxgi)?;
-    ensure!(widen.is_none(), "cube texture format {} is not a plain pixel format", meta.dxgi);
+    ensure!(
+        widen.is_none(),
+        "cube texture format {} is not a plain pixel format",
+        meta.dxgi
+    );
     let mut at = 0usize;
     let mut faces = Vec::new();
     for _ in 0..6 {
@@ -354,7 +414,11 @@ pub fn unpack_cube(meta: &ImageMeta, blob: &[u8], first_mip: u32) -> Result<Cube
             let pitch = row.next_multiple_of(meta.pitch_align);
             at = at.next_multiple_of(meta.image_align);
             let size = (rows - 1) * pitch + row;
-            ensure!(at + size <= blob.len(), "cube blob too short ({} bytes)", blob.len());
+            ensure!(
+                at + size <= blob.len(),
+                "cube blob too short ({} bytes)",
+                blob.len()
+            );
             let mut tight = Vec::with_capacity(row * rows);
             for r in 0..rows {
                 tight.extend_from_slice(&blob[at + r * pitch..at + r * pitch + row]);
@@ -364,7 +428,12 @@ pub fn unpack_cube(meta: &ImageMeta, blob: &[u8], first_mip: u32) -> Result<Cube
         }
         faces.push(mips);
     }
-    Ok(CubeTexture { size: (meta.width >> first_mip).max(1), format, srgb, faces })
+    Ok(CubeTexture {
+        size: (meta.width >> first_mip).max(1),
+        format,
+        srgb,
+        faces,
+    })
 }
 
 #[cfg(test)]

@@ -22,7 +22,12 @@ pub const LONG_MS: f32 = 50.0;
 /// The limit in use: [`LONG_MS`], or `OTS_LONG_MS` from the environment for a closer look.
 fn long_ms() -> f32 {
     static MS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *MS.get_or_init(|| std::env::var("OTS_LONG_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(LONG_MS))
+    *MS.get_or_init(|| {
+        std::env::var("OTS_LONG_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(LONG_MS)
+    })
 }
 const LONG_KEEP: usize = 512;
 
@@ -40,7 +45,15 @@ struct Frame {
     parts: [Entry; MAX],
 }
 
-const NONE: Frame = Frame { n: 0, at: 0.0, ms: 0.0, gpu_ms: 0.0, counted: true, used: 0, parts: [("", 0.0, false, 0); MAX] };
+const NONE: Frame = Frame {
+    n: 0,
+    at: 0.0,
+    ms: 0.0,
+    gpu_ms: 0.0,
+    counted: true,
+    used: 0,
+    parts: [("", 0.0, false, 0); MAX],
+};
 
 struct State {
     cur: [Entry; MAX],
@@ -74,7 +87,12 @@ impl State {
 
     fn close(&mut self) {
         if let Some((name, t, c)) = self.open.take() {
-            self.add(name, t.elapsed().as_secs_f32() * 1e3, false, wts_trace::threads::cycles().0.saturating_sub(c));
+            self.add(
+                name,
+                t.elapsed().as_secs_f32() * 1e3,
+                false,
+                wts_trace::threads::cycles().0.saturating_sub(c),
+            );
         }
     }
 }
@@ -126,11 +144,24 @@ pub fn gpu(ms: f64) {
 pub fn frame(n: u64, at: f64, ms: f32, counted: bool) {
     STATE.with_borrow_mut(|s| {
         s.close();
-        let f = Frame { n, at, ms, gpu_ms: s.gpu_ms, counted, used: s.used, parts: s.cur };
+        let f = Frame {
+            n,
+            at,
+            ms,
+            gpu_ms: s.gpu_ms,
+            counted,
+            used: s.used,
+            parts: s.cur,
+        };
         s.gpu_sum = (s.gpu_sum.0 + f64::from(s.gpu_ms), s.gpu_sum.1 + 1);
         if counted {
-            for list in [Some(&mut s.all), (at >= 1.0).then_some(&mut s.late)].into_iter().flatten() {
-                let least = (0..KEEP).min_by(|a, b| list[*a].ms.total_cmp(&list[*b].ms)).unwrap_or(0);
+            for list in [Some(&mut s.all), (at >= 1.0).then_some(&mut s.late)]
+                .into_iter()
+                .flatten()
+            {
+                let least = (0..KEEP)
+                    .min_by(|a, b| list[*a].ms.total_cmp(&list[*b].ms))
+                    .unwrap_or(0);
                 if ms > list[least].ms {
                     list[least] = f;
                 }
@@ -159,9 +190,13 @@ fn verdict(name: &str, wall: f32, cpu: f32, frame_ms: f32, gpu_ms: f32, usual_gp
         return format!("our CPU work in {step}");
     }
     match step {
-        "wait for the GPU" => format!("waiting on the GPU (its clock read {gpu_ms:.1} ms for passes that take {usual_gpu:.1} ms on average in this run)"),
+        "wait for the GPU" => format!(
+            "waiting on the GPU (its clock read {gpu_ms:.1} ms for passes that take {usual_gpu:.1} ms on average in this run)"
+        ),
         "present" => "blocked in the present call (Vulkan)".to_string(),
-        "render" => "blocked inside a Vulkan call while recording or submitting the frame".to_string(),
+        "render" => {
+            "blocked inside a Vulkan call while recording or submitting the frame".to_string()
+        }
         _ => format!("frame thread not running inside {step} (blocked or taken off the core)"),
     }
 }

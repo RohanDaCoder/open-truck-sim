@@ -2,7 +2,9 @@
 
 /// Number of thresholds reached: each level costs the next `level_xp` entry, past the end the last.
 pub fn level(level_xp: &[u32], xp: u64) -> u32 {
-    let Some(&last) = level_xp.last() else { return 0 };
+    let Some(&last) = level_xp.last() else {
+        return 0;
+    };
     let cost = |l: u32| level_xp.get(l as usize).copied().unwrap_or(last).max(1) as u64;
     let (mut t, mut l) = (cost(0), 0u32);
     while xp >= t {
@@ -14,8 +16,12 @@ pub fn level(level_xp: &[u32], xp: u64) -> u32 {
 
 /// XP needed to reach `lvl`.
 pub fn xp_for(level_xp: &[u32], lvl: u32) -> u64 {
-    let Some(&last) = level_xp.last() else { return 0 };
-    (0..lvl).map(|l| level_xp.get(l as usize).copied().unwrap_or(last) as u64).sum()
+    let Some(&last) = level_xp.last() else {
+        return 0;
+    };
+    (0..lvl)
+        .map(|l| level_xp.get(l as usize).copied().unwrap_or(last) as u64)
+        .sum()
 }
 
 #[cfg(test)]

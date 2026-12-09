@@ -25,7 +25,11 @@ pub struct Latest<T, const N: usize> {
 impl<T: Words<N>, const N: usize> Latest<T, N> {
     pub fn new(value: T) -> Self {
         let w = value.to_words();
-        Latest { seq: AtomicU32::new(0), words: std::array::from_fn(|i| AtomicU32::new(w[i])), kind: PhantomData }
+        Latest {
+            seq: AtomicU32::new(0),
+            words: std::array::from_fn(|i| AtomicU32::new(w[i])),
+            kind: PhantomData,
+        }
     }
 
     /// Publishes a value. Never waits.

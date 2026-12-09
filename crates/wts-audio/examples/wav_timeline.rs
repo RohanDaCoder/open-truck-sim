@@ -23,7 +23,11 @@ fn main() -> Result<()> {
             e += f64::from(x) * f64::from(x);
             pk = pk.max(x.abs());
         }
-        println!("{t:.1} {:.1} {:.1}", 10.0 * (e / (i1 - i0) as f64).max(1e-12).log10(), 20.0 * pk.max(1e-6).log10());
+        println!(
+            "{t:.1} {:.1} {:.1}",
+            10.0 * (e / (i1 - i0) as f64).max(1e-12).log10(),
+            20.0 * pk.max(1e-6).log10()
+        );
         t += step;
     }
     Ok(())

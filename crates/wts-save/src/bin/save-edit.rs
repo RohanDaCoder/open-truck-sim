@@ -25,7 +25,11 @@ fn main() {
                 let m: f64 = a[i + 1].parse().unwrap();
                 let mut p = s.summary().unwrap().truck.unwrap();
                 let [w, x, y, z] = p.rot.map(|v| v as f64);
-                let f = [-2.0 * (x * z + w * y), -2.0 * (y * z - w * x), -(1.0 - 2.0 * (x * x + y * y))];
+                let f = [
+                    -2.0 * (x * z + w * y),
+                    -2.0 * (y * z - w * x),
+                    -(1.0 - 2.0 * (x * x + y * y)),
+                ];
                 for k in 0..3 {
                     p.pos[k] += f[k] * m;
                 }
@@ -36,13 +40,19 @@ fn main() {
         i += 2;
     }
     let after = s.summary().unwrap();
-    println!("after: money {} truck {:?} trailer {:?}", after.money, after.truck, after.trailer);
+    println!(
+        "after: money {} truck {:?} trailer {:?}",
+        after.money, after.truck, after.trailer
+    );
     let out = std::path::Path::new(&a[1]);
     let bin = s.doc.to_bytes();
     for (sub, bytes) in [
         ("text", text::to_text(&s.doc).into_bytes()),
         ("bsii", bin.clone()),
-        ("scsc", container::encode_scsc(&bin, d.scsc_header.as_ref().unwrap(), 6)),
+        (
+            "scsc",
+            container::encode_scsc(&bin, d.scsc_header.as_ref().unwrap(), 6),
+        ),
     ] {
         std::fs::create_dir_all(out.join(sub)).unwrap();
         std::fs::write(out.join(sub).join("game.sii"), bytes).unwrap();

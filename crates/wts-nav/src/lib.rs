@@ -90,7 +90,11 @@ pub mod eflag {
 /// The time compression of a lane by its flags (route-advisor.md): 3 on slow-time items, else 19.
 /// A length shown to the player (and the job distance) is this times the map metres.
 pub fn time_compression(edge_flags: u16) -> f64 {
-    if edge_flags & eflag::SLOW_TIME != 0 { 3.0 } else { 19.0 }
+    if edge_flags & eflag::SLOW_TIME != 0 {
+        3.0
+    } else {
+        19.0
+    }
 }
 
 /// Successor entries pack an edge id (low 30 bits) with how it is reached.
@@ -292,9 +296,25 @@ impl Graph {
     /// Bytes of the arrays held in the heap (built, or copied out of the mapped cache file by a change).
     pub fn heap_bytes(&self) -> u64 {
         fn b<T: bytemuck::Pod>(t: &Table<T>) -> u64 {
-            if t.is_mapped() { 0 } else { std::mem::size_of_val(&t[..]) as u64 }
+            if t.is_mapped() {
+                0
+            } else {
+                std::mem::size_of_val(&t[..]) as u64
+            }
         }
-        b(&self.sectors) + b(&self.edges) + b(&self.succ) + b(&self.points) + b(&self.items) + b(&self.looks) + b(&self.cells) + b(&self.segs) + b(&self.alt) + b(&self.curve_len) + b(&self.snap_nodes) + b(&self.edge_snap) + b(&self.exits)
+        b(&self.sectors)
+            + b(&self.edges)
+            + b(&self.succ)
+            + b(&self.points)
+            + b(&self.items)
+            + b(&self.looks)
+            + b(&self.cells)
+            + b(&self.segs)
+            + b(&self.alt)
+            + b(&self.curve_len)
+            + b(&self.snap_nodes)
+            + b(&self.edge_snap)
+            + b(&self.exits)
     }
 
     /// World position of a sector's corner (x, z).
@@ -317,7 +337,11 @@ impl Graph {
         let e = &self.edges[edge as usize];
         let o = self.origin(e.sector);
         let p = self.points[e.first_point as usize + i];
-        [o[0] + f64::from(p[0]), f64::from(p[1]), o[1] + f64::from(p[2])]
+        [
+            o[0] + f64::from(p[0]),
+            f64::from(p[1]),
+            o[1] + f64::from(p[2]),
+        ]
     }
 
     /// Packed successor entries of an edge ([`link`]).
@@ -334,6 +358,14 @@ impl Graph {
     /// Bytes held by the arrays.
     pub fn bytes(&self) -> usize {
         use std::mem::size_of_val as sz;
-        sz(&self.sectors[..]) + sz(&self.edges[..]) + sz(&self.succ[..]) + sz(&self.points[..]) + sz(&self.items[..]) + sz(&self.looks[..]) + sz(&self.cells[..]) + sz(&self.segs[..]) + sz(&self.alt[..])
+        sz(&self.sectors[..])
+            + sz(&self.edges[..])
+            + sz(&self.succ[..])
+            + sz(&self.points[..])
+            + sz(&self.items[..])
+            + sz(&self.looks[..])
+            + sz(&self.cells[..])
+            + sz(&self.segs[..])
+            + sz(&self.alt[..])
     }
 }

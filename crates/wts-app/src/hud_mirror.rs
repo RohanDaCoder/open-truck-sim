@@ -22,8 +22,8 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use wts_render::overlay::{AtlasId, Overlay};
 use wts_render::Renderer;
+use wts_render::overlay::{AtlasId, Overlay};
 
 /// `g_mirrors_visibility_setup` default.
 pub(crate) const DEFAULT_SETUP: u8 = 5;
@@ -53,7 +53,10 @@ struct Published {
     rect: [Option<[f32; 4]>; 2],
 }
 
-static PUBLISHED: Mutex<Published> = Mutex::new(Published { interior: true, rect: [None, None] });
+static PUBLISHED: Mutex<Published> = Mutex::new(Published {
+    interior: true,
+    rect: [None, None],
+});
 
 /// The mode of one camera class in a setup value.
 pub(crate) fn mode_of(setup: u8, interior: bool) -> u8 {
@@ -79,7 +82,9 @@ pub(crate) fn windows(mode: u8) -> [bool; 2] {
 /// The key: step the mode of the camera class in use.
 pub(crate) fn cycle() {
     let interior = PUBLISHED.lock().map_or(true, |p| p.interior);
-    let _ = SETUP.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |s| Some(with_mode(s, interior, next_mode(mode_of(s, interior)))));
+    let _ = SETUP.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |s| {
+        Some(with_mode(s, interior, next_mode(mode_of(s, interior))))
+    });
 }
 
 /// Called by the mirror code each frame: the camera class, and the sheet rectangle of the left and right main
@@ -95,8 +100,17 @@ pub(crate) fn publish(interior: bool, rect: [Option<[f32; 4]>; 2]) -> [bool; 2] 
 /// Picture box of a window on screen, pixels: x, y (from the top), w, h. `right` picks the right window.
 pub(crate) fn picture_box(right: bool, screen: (f32, f32)) -> [f32; 4] {
     let s = screen.1 / DESIGN_H;
-    let x = if right { screen.0 - (DESIGN_W - RIGHT_X - INSET) * s } else { (LEFT_X + INSET) * s };
-    [x.round(), ((DESIGN_H - GROUP_TOP + INSET) * s).round(), ((GROUP[0] - 2.0 * INSET) * s).round(), ((GROUP[1] - 2.0 * INSET) * s).round()]
+    let x = if right {
+        screen.0 - (DESIGN_W - RIGHT_X - INSET) * s
+    } else {
+        (LEFT_X + INSET) * s
+    };
+    [
+        x.round(),
+        ((DESIGN_H - GROUP_TOP + INSET) * s).round(),
+        ((GROUP[0] - 2.0 * INSET) * s).round(),
+        ((GROUP[1] - 2.0 * INSET) * s).round(),
+    ]
 }
 
 /// The shown part of a view's sheet rectangle (x, y, w, h in 0..1) as u0, v0, u1, v1, inset half a texel against
@@ -104,7 +118,12 @@ pub(crate) fn picture_box(right: bool, screen: (f32, f32)) -> [f32; 4] {
 pub(crate) fn crop(rect: [f32; 4], sheet: [u32; 2]) -> [f32; 4] {
     let [x, y, w, h] = rect;
     let (hx, hy) = (0.5 / sheet[0] as f32, 0.5 / sheet[1] as f32);
-    [x + hx, y + h * V_SHOWN[0] + hy, x + w - hx, y + h * V_SHOWN[1] - hy]
+    [
+        x + hx,
+        y + h * V_SHOWN[0] + hy,
+        x + w - hx,
+        y + h * V_SHOWN[1] - hy,
+    ]
 }
 
 /// The overlay half: the sheet as an atlas of the HUD's overlay.
@@ -126,16 +145,28 @@ impl Picture {
 
     /// Adds the windows the mode shows to the overlay frame (after `begin`).
     pub(crate) fn draw(&self, o: &mut Overlay, screen: (f32, f32)) {
-        let Some((atlas, size)) = self.atlas else { return };
-        let p = PUBLISHED.lock().map_or_else(|_| Published::default(), |p| *p);
+        let Some((atlas, size)) = self.atlas else {
+            return;
+        };
+        let p = PUBLISHED
+            .lock()
+            .map_or_else(|_| Published::default(), |p| *p);
         let shown = windows(mode_of(SETUP.load(Ordering::Relaxed), p.interior));
         let s = screen.1 / DESIGN_H;
         for right in [false, true] {
             let side = usize::from(right);
-            let (Some(rect), true) = (p.rect[side], shown[side]) else { continue };
+            let (Some(rect), true) = (p.rect[side], shown[side]) else {
+                continue;
+            };
             let [x, y, w, h] = picture_box(right, screen);
             let frame = (INSET * s).round().max(1.0);
-            o.rect(x - frame, y - frame, w + 2.0 * frame, h + 2.0 * frame, FRAME_TINT);
+            o.rect(
+                x - frame,
+                y - frame,
+                w + 2.0 * frame,
+                h + 2.0 * frame,
+                FRAME_TINT,
+            );
             // The sheet holds the camera's own picture; the glass mirrors it through its UV, so a HUD box turns it too
             // (stock shows the truck's side on the left of the right window).
             let [u0, v0, u1, v1] = crop(rect, size);
@@ -151,8 +182,15 @@ mod tests {
     #[test]
     fn default_setup_is_mode_one_in_every_camera() {
         assert_eq!(DEFAULT_SETUP, 0b0101);
-        assert_eq!((mode_of(DEFAULT_SETUP, true), mode_of(DEFAULT_SETUP, false)), (1, 1));
-        assert_eq!(windows(1), [false, true], "mode 1 is the right (passenger) window only");
+        assert_eq!(
+            (mode_of(DEFAULT_SETUP, true), mode_of(DEFAULT_SETUP, false)),
+            (1, 1)
+        );
+        assert_eq!(
+            windows(1),
+            [false, true],
+            "mode 1 is the right (passenger) window only"
+        );
     }
 
     #[test]
@@ -166,7 +204,10 @@ mod tests {
             })
             .collect();
         assert_eq!(seen, [1, 2, 3, 0, 1]);
-        assert_eq!([windows(0), windows(2), windows(3)], [[false, false], [true, true], [true, false]]);
+        assert_eq!(
+            [windows(0), windows(2), windows(3)],
+            [[false, false], [true, true], [true, false]]
+        );
     }
 
     #[test]
@@ -191,7 +232,10 @@ mod tests {
         let uv = crop(rect, [768, 896]);
         assert!((uv[0] - 0.5).abs() < 0.001 && (uv[2] - 1.0).abs() < 0.001);
         let (v0, v1) = (uv[1] / rect[3], uv[3] / rect[3]);
-        assert!((v0 - 0.15).abs() < 0.01 && (v1 - 0.85).abs() < 0.01, "{v0} {v1}");
+        assert!(
+            (v0 - 0.15).abs() < 0.01 && (v1 - 0.85).abs() < 0.01,
+            "{v0} {v1}"
+        );
         // 256 x 512 target, 0.7 of its height: 0.71 aspect against the 0.75 box.
         assert!((256.0_f32 / (512.0 * 0.7) - 0.714).abs() < 0.01);
     }

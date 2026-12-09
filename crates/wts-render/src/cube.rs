@@ -123,8 +123,17 @@ fn barrier(
         .src_access_mask(src.1)
         .dst_stage_mask(dst.0)
         .dst_access_mask(dst.1)
-        .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(aspect).base_array_layer(layer).layer_count(layers).base_mip_level(mip).level_count(mips))];
-    unsafe { d.cmd_pipeline_barrier2(cb, &vk::DependencyInfo::default().image_memory_barriers(&b)) };
+        .subresource_range(
+            vk::ImageSubresourceRange::default()
+                .aspect_mask(aspect)
+                .base_array_layer(layer)
+                .layer_count(layers)
+                .base_mip_level(mip)
+                .level_count(mips),
+        )];
+    unsafe {
+        d.cmd_pipeline_barrier2(cb, &vk::DependencyInfo::default().image_memory_barriers(&b))
+    };
 }
 
 impl Cube {
@@ -132,29 +141,76 @@ impl Cube {
     /// cube as it was, are recorded before; the camera passes, which read it new, after.
     pub(crate) unsafe fn record(&self, p: &Pass<'_>) -> BindCounts {
         let mut binds = BindCounts::default();
-        let (Some(g), Some(slot)) = (&self.gpu, self.slot) else { return binds };
+        let (Some(g), Some(slot)) = (&self.gpu, self.slot) else {
+            return binds;
+        };
         let (d, cb) = (p.d, p.cb);
         let first_layer = 3 * self.half as u32;
         let layers = (first_layer, 3);
         let color = vk::ImageAspectFlags::COLOR;
         let none = (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE);
-        let sampled = (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_SAMPLED_READ);
-        let attach = (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::COLOR_ATTACHMENT_READ);
-        let depth_rw = (
-            vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
-            vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ,
+        let sampled = (
+            vk::PipelineStageFlags2::FRAGMENT_SHADER,
+            vk::AccessFlags2::SHADER_SAMPLED_READ,
         );
-        let compute_rw = (vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::SHADER_SAMPLED_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE);
-        let xfer_read = (vk::PipelineStageFlags2::BLIT, vk::AccessFlags2::TRANSFER_READ);
-        let xfer_write = (vk::PipelineStageFlags2::BLIT, vk::AccessFlags2::TRANSFER_WRITE);
+        let attach = (
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::COLOR_ATTACHMENT_READ,
+        );
+        let depth_rw = (
+            vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+                | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+            vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE
+                | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ,
+        );
+        let compute_rw = (
+            vk::PipelineStageFlags2::COMPUTE_SHADER,
+            vk::AccessFlags2::SHADER_SAMPLED_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE,
+        );
+        let xfer_read = (
+            vk::PipelineStageFlags2::BLIT,
+            vk::AccessFlags2::TRANSFER_READ,
+        );
+        let xfer_write = (
+            vk::PipelineStageFlags2::BLIT,
+            vk::AccessFlags2::TRANSFER_WRITE,
+        );
         let ro = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
         let general = vk::ImageLayout::GENERAL;
         unsafe {
-            barrier(d, cb, g.cube.image, color, layers, (0, 1), ro, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, sampled, attach);
+            barrier(
+                d,
+                cb,
+                g.cube.image,
+                color,
+                layers,
+                (0, 1),
+                ro,
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                sampled,
+                attach,
+            );
             let first_cmd = u64::from(BUCKETS as u32) * u64::from(p.draw_cap);
-            let full = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: g.size, height: g.size } };
+            let full = vk::Rect2D {
+                offset: vk::Offset2D::default(),
+                extent: vk::Extent2D {
+                    width: g.size,
+                    height: g.size,
+                },
+            };
             for face in first_layer..first_layer + 3 {
-                barrier(d, cb, g.depth.image, vk::ImageAspectFlags::DEPTH, (0, 1), (0, 1), vk::ImageLayout::UNDEFINED, vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL, depth_rw, depth_rw);
+                barrier(
+                    d,
+                    cb,
+                    g.depth.image,
+                    vk::ImageAspectFlags::DEPTH,
+                    (0, 1),
+                    (0, 1),
+                    vk::ImageLayout::UNDEFINED,
+                    vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
+                    depth_rw,
+                    depth_rw,
+                );
                 let color_att = [vk::RenderingAttachmentInfo::default()
                     .image_view(g.face_views[face as usize])
                     .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
@@ -165,13 +221,42 @@ impl Cube {
                     .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
                     .load_op(vk::AttachmentLoadOp::CLEAR)
                     .store_op(vk::AttachmentStoreOp::DONT_CARE)
-                    .clear_value(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } });
-                d.cmd_begin_rendering(cb, &vk::RenderingInfo::default().render_area(full).layer_count(1).color_attachments(&color_att).depth_attachment(&depth_att));
-                d.cmd_set_viewport(cb, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: g.size as f32, height: g.size as f32, min_depth: 0.0, max_depth: 1.0 }]);
+                    .clear_value(vk::ClearValue {
+                        depth_stencil: vk::ClearDepthStencilValue {
+                            depth: 0.0,
+                            stencil: 0,
+                        },
+                    });
+                d.cmd_begin_rendering(
+                    cb,
+                    &vk::RenderingInfo::default()
+                        .render_area(full)
+                        .layer_count(1)
+                        .color_attachments(&color_att)
+                        .depth_attachment(&depth_att),
+                );
+                d.cmd_set_viewport(
+                    cb,
+                    0,
+                    &[vk::Viewport {
+                        x: 0.0,
+                        y: 0.0,
+                        width: g.size as f32,
+                        height: g.size as f32,
+                        min_depth: 0.0,
+                        max_depth: 1.0,
+                    }],
+                );
                 d.cmd_set_scissor(cb, 0, &[full]);
                 for pass in 0..3u32 {
                     let local = slot as u32 * 3 + pass;
-                    d.cmd_push_constants(cb, p.layout, vk::ShaderStageFlags::ALL, 0, &(CUBE_BUCKET + face * 3 + pass).to_le_bytes());
+                    d.cmd_push_constants(
+                        cb,
+                        p.layout,
+                        vk::ShaderStageFlags::ALL,
+                        0,
+                        &(CUBE_BUCKET + face * 3 + pass).to_le_bytes(),
+                    );
                     if pass == 2 {
                         // The sky after everything that writes depth, as in the camera view.
                         d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, p.sky);
@@ -183,9 +268,25 @@ impl Cube {
                     let offset = (first_cmd + u64::from(local) * u64::from(MIRROR_CMDS)) * p.stride;
                     let count_at = (2 * BUCKETS + u64::from(local)) * 4;
                     if let Some(m) = p.mesh {
-                        m.cmd_draw_mesh_tasks_indirect_count(cb, p.cmds, offset, p.counts, count_at, MIRROR_CMDS, p.stride as u32);
+                        m.cmd_draw_mesh_tasks_indirect_count(
+                            cb,
+                            p.cmds,
+                            offset,
+                            p.counts,
+                            count_at,
+                            MIRROR_CMDS,
+                            p.stride as u32,
+                        );
                     } else {
-                        d.cmd_draw_indexed_indirect_count(cb, p.cmds, offset, p.counts, count_at, MIRROR_CMDS, p.stride as u32);
+                        d.cmd_draw_indexed_indirect_count(
+                            cb,
+                            p.cmds,
+                            offset,
+                            p.counts,
+                            count_at,
+                            MIRROR_CMDS,
+                            p.stride as u32,
+                        );
                     }
                     binds.pipelines += 1;
                     binds.push_constants += 1;
@@ -194,33 +295,144 @@ impl Cube {
                 d.cmd_end_rendering(cb);
             }
             // Blur: down to half size, back up.
-            barrier(d, cb, g.cube.image, color, layers, (0, 1), vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, general, attach, compute_rw);
-            barrier(d, cb, g.small.image, color, (0, 3), (0, 1), vk::ImageLayout::UNDEFINED, general, none, compute_rw);
+            barrier(
+                d,
+                cb,
+                g.cube.image,
+                color,
+                layers,
+                (0, 1),
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                general,
+                attach,
+                compute_rw,
+            );
+            barrier(
+                d,
+                cb,
+                g.small.image,
+                color,
+                (0, 3),
+                (0, 1),
+                vk::ImageLayout::UNDEFINED,
+                general,
+                none,
+                compute_rw,
+            );
             let half = g.size / 2;
-            for (k, (src_layer, dst_layer, side)) in [(first_layer, 0, half), (0, first_layer, g.size)].into_iter().enumerate() {
+            for (k, (src_layer, dst_layer, side)) in
+                [(first_layer, 0, half), (0, first_layer, g.size)]
+                    .into_iter()
+                    .enumerate()
+            {
                 if k == 1 {
-                    barrier(d, cb, g.small.image, color, (0, 3), (0, 1), general, general, compute_rw, compute_rw);
-                    barrier(d, cb, g.cube.image, color, layers, (0, 1), general, general, compute_rw, compute_rw);
+                    barrier(
+                        d,
+                        cb,
+                        g.small.image,
+                        color,
+                        (0, 3),
+                        (0, 1),
+                        general,
+                        general,
+                        compute_rw,
+                        compute_rw,
+                    );
+                    barrier(
+                        d,
+                        cb,
+                        g.cube.image,
+                        color,
+                        layers,
+                        (0, 1),
+                        general,
+                        general,
+                        compute_rw,
+                        compute_rw,
+                    );
                 }
                 d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, g.pipes[k]);
-                d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, g.layout, 0, &[g.sets[k]], &[]);
+                d.cmd_bind_descriptor_sets(
+                    cb,
+                    vk::PipelineBindPoint::COMPUTE,
+                    g.layout,
+                    0,
+                    &[g.sets[k]],
+                    &[],
+                );
                 let push: [u32; 4] = [src_layer, dst_layer, side, 0];
-                d.cmd_push_constants(cb, g.layout, vk::ShaderStageFlags::COMPUTE, 0, bytemuck::cast_slice(&push));
+                d.cmd_push_constants(
+                    cb,
+                    g.layout,
+                    vk::ShaderStageFlags::COMPUTE,
+                    0,
+                    bytemuck::cast_slice(&push),
+                );
                 d.cmd_dispatch(cb, side.div_ceil(8), side.div_ceil(8), 3);
             }
             // Mips: each level a box filter of the one above.
-            barrier(d, cb, g.cube.image, color, layers, (0, 1), general, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, compute_rw, xfer_read);
+            barrier(
+                d,
+                cb,
+                g.cube.image,
+                color,
+                layers,
+                (0, 1),
+                general,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                compute_rw,
+                xfer_read,
+            );
             for mip in 1..g.mips {
-                barrier(d, cb, g.cube.image, color, layers, (mip, 1), ro, vk::ImageLayout::TRANSFER_DST_OPTIMAL, sampled, xfer_write);
-                let (s, t) = ((g.size >> (mip - 1)).max(1) as i32, (g.size >> mip).max(1) as i32);
-                let sub = |m: u32| vk::ImageSubresourceLayers::default().aspect_mask(color).mip_level(m).base_array_layer(first_layer).layer_count(3);
+                barrier(
+                    d,
+                    cb,
+                    g.cube.image,
+                    color,
+                    layers,
+                    (mip, 1),
+                    ro,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    sampled,
+                    xfer_write,
+                );
+                let (s, t) = (
+                    (g.size >> (mip - 1)).max(1) as i32,
+                    (g.size >> mip).max(1) as i32,
+                );
+                let sub = |m: u32| {
+                    vk::ImageSubresourceLayers::default()
+                        .aspect_mask(color)
+                        .mip_level(m)
+                        .base_array_layer(first_layer)
+                        .layer_count(3)
+                };
                 let blit = [vk::ImageBlit::default()
                     .src_subresource(sub(mip - 1))
                     .src_offsets([vk::Offset3D::default(), vk::Offset3D { x: s, y: s, z: 1 }])
                     .dst_subresource(sub(mip))
                     .dst_offsets([vk::Offset3D::default(), vk::Offset3D { x: t, y: t, z: 1 }])];
-                d.cmd_blit_image(cb, g.cube.image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, g.cube.image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &blit, vk::Filter::LINEAR);
-                barrier(d, cb, g.cube.image, color, layers, (mip, 1), vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, xfer_write, xfer_read);
+                d.cmd_blit_image(
+                    cb,
+                    g.cube.image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    g.cube.image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &blit,
+                    vk::Filter::LINEAR,
+                );
+                barrier(
+                    d,
+                    cb,
+                    g.cube.image,
+                    color,
+                    layers,
+                    (mip, 1),
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    xfer_write,
+                    xfer_read,
+                );
             }
             if let Some(s) = &g.stats {
                 let m = g.mips.saturating_sub(4);
@@ -228,12 +440,39 @@ impl Cube {
                     let layer = first_layer + i as u32;
                     vk::BufferImageCopy::default()
                         .buffer_offset(u64::from(layer) * STATS_FACE)
-                        .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(color).mip_level(m).base_array_layer(layer).layer_count(1))
-                        .image_extent(vk::Extent3D { width: 8, height: 8, depth: 1 })
+                        .image_subresource(
+                            vk::ImageSubresourceLayers::default()
+                                .aspect_mask(color)
+                                .mip_level(m)
+                                .base_array_layer(layer)
+                                .layer_count(1),
+                        )
+                        .image_extent(vk::Extent3D {
+                            width: 8,
+                            height: 8,
+                            depth: 1,
+                        })
                 });
-                d.cmd_copy_image_to_buffer(cb, g.cube.image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, s.buf, &regions);
+                d.cmd_copy_image_to_buffer(
+                    cb,
+                    g.cube.image,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    s.buf,
+                    &regions,
+                );
             }
-            barrier(d, cb, g.cube.image, color, layers, (0, g.mips), vk::ImageLayout::TRANSFER_SRC_OPTIMAL, ro, xfer_read, sampled);
+            barrier(
+                d,
+                cb,
+                g.cube.image,
+                color,
+                layers,
+                (0, g.mips),
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                ro,
+                xfer_read,
+                sampled,
+            );
         }
         binds
     }
@@ -243,7 +482,10 @@ impl Renderer {
     /// Sets where the vehicle reflection cube is drawn from (world position), or turns it off.
     /// The cube is made on the first call with a position; later calls allocate nothing.
     pub fn set_vehicle_cube(&mut self, at: Option<[f64; 3]>) -> Result<()> {
-        let off = *self.cube.off.get_or_insert_with(|| std::env::var("WTS_NO_CUBE").is_ok_and(|v| v.trim() == "1"));
+        let off = *self
+            .cube
+            .off
+            .get_or_insert_with(|| std::env::var("WTS_NO_CUBE").is_ok_and(|v| v.trim() == "1"));
         let at = at.filter(|_| !off);
         if at.is_some() && self.cube.gpu.is_none() {
             self.create_vehicle_cube()?;
@@ -261,7 +503,12 @@ impl Renderer {
     /// `WTS_REFLECTION_QUALITY=1|3` overrides until the app sets one.
     pub fn reflection_quality(&mut self) -> u32 {
         if self.cube.quality == 0 {
-            self.cube.quality = if std::env::var("WTS_REFLECTION_QUALITY").is_ok_and(|v| v.trim() == "1") { 1 } else { 3 };
+            self.cube.quality =
+                if std::env::var("WTS_REFLECTION_QUALITY").is_ok_and(|v| v.trim() == "1") {
+                    1
+                } else {
+                    3
+                };
         }
         self.cube.quality
     }
@@ -282,24 +529,38 @@ impl Renderer {
     }
 
     /// The game's static vehicle cube (BC1, 6 faces with mips), read by the app.
-    pub fn set_static_vehicle_cube(&mut self, c: std::sync::Arc<wts_formats::texture::CubeTexture>) {
+    pub fn set_static_vehicle_cube(
+        &mut self,
+        c: std::sync::Arc<wts_formats::texture::CubeTexture>,
+    ) {
         self.free_vehicle_cube();
         self.cube.static_cube = Some(c);
         self.cube.done = 0;
     }
 
     /// The cube image of the static cube: RGBA16F linear, every face and mip, copied from a staging buffer.
-    fn upload_static_cube(&mut self, image: vk::Image, c: &wts_formats::texture::CubeTexture, mips: u32) -> Result<()> {
+    fn upload_static_cube(
+        &mut self,
+        image: vk::Image,
+        c: &wts_formats::texture::CubeTexture,
+        mips: u32,
+    ) -> Result<()> {
         let to_lin = |v: u8| {
             let x = f32::from(v) / 255.0;
-            if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+            if x <= 0.04045 {
+                x / 12.92
+            } else {
+                ((x + 0.055) / 1.055).powf(2.4)
+            }
         };
         let mut bytes: Vec<u8> = Vec::new();
         let mut regions = Vec::new();
         for m in 0..mips {
             let n = (c.size >> m).max(1) as usize;
             for (f, face) in c.faces.iter().enumerate() {
-                let Some(level) = face.get(m as usize) else { continue };
+                let Some(level) = face.get(m as usize) else {
+                    continue;
+                };
                 let mut rgba = vec![0u8; n * n * 4];
                 if n >= 4 {
                     for (i, b) in level.chunks_exact(8).enumerate() {
@@ -307,7 +568,8 @@ impl Renderer {
                         let mut blk = [0u8; 64];
                         bcdec_rs::bc1(b, &mut blk, 16);
                         for y in 0..4 {
-                            rgba[((by * 4 + y) * n + bx * 4) * 4..][..16].copy_from_slice(&blk[y * 16..y * 16 + 16]);
+                            rgba[((by * 4 + y) * n + bx * 4) * 4..][..16]
+                                .copy_from_slice(&blk[y * 16..y * 16 + 16]);
                         }
                     }
                 } else if let Some(b) = level.get(..8) {
@@ -318,38 +580,107 @@ impl Renderer {
                         rgba[y * n * 4..][..n * 4].copy_from_slice(&blk[y * 16..y * 16 + n * 4]);
                     }
                 }
-                regions.push(vk::BufferImageCopy::default()
-                    .buffer_offset(bytes.len() as u64)
-                    .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(m).base_array_layer(f as u32).layer_count(1))
-                    .image_extent(vk::Extent3D { width: n as u32, height: n as u32, depth: 1 }));
+                regions.push(
+                    vk::BufferImageCopy::default()
+                        .buffer_offset(bytes.len() as u64)
+                        .image_subresource(
+                            vk::ImageSubresourceLayers::default()
+                                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                .mip_level(m)
+                                .base_array_layer(f as u32)
+                                .layer_count(1),
+                        )
+                        .image_extent(vk::Extent3D {
+                            width: n as u32,
+                            height: n as u32,
+                            depth: 1,
+                        }),
+                );
                 for px in rgba.chunks_exact(4) {
                     for k in 0..3 {
-                        bytes.extend_from_slice(&f32_to_f16(if c.srgb { to_lin(px[k]) } else { f32::from(px[k]) / 255.0 }).to_le_bytes());
+                        bytes.extend_from_slice(
+                            &f32_to_f16(if c.srgb {
+                                to_lin(px[k])
+                            } else {
+                                f32::from(px[k]) / 255.0
+                            })
+                            .to_le_bytes(),
+                        );
                     }
                     bytes.extend_from_slice(&0x3c00u16.to_le_bytes());
                 }
             }
         }
-        let mut stage = self.ctx.buffer(bytes.len() as u64, vk::BufferUsageFlags::TRANSFER_SRC, gpu_allocator::MemoryLocation::CpuToGpu, "static cube staging")?;
+        let mut stage = self.ctx.buffer(
+            bytes.len() as u64,
+            vk::BufferUsageFlags::TRANSFER_SRC,
+            gpu_allocator::MemoryLocation::CpuToGpu,
+            "static cube staging",
+        )?;
         stage.mapped()[..bytes.len()].copy_from_slice(&bytes);
         let d = self.ctx.device.clone();
         let buf = stage.buf;
         self.ctx.once(|cb| {
             let all = (0, 6);
-            let w = (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_WRITE);
-            barrier(&d, cb, image, vk::ImageAspectFlags::COLOR, all, (0, mips), vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL, (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE), w);
-            unsafe { d.cmd_copy_buffer_to_image(cb, buf, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &regions) };
-            barrier(&d, cb, image, vk::ImageAspectFlags::COLOR, all, (0, mips), vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, w, (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_SAMPLED_READ));
+            let w = (
+                vk::PipelineStageFlags2::COPY,
+                vk::AccessFlags2::TRANSFER_WRITE,
+            );
+            barrier(
+                &d,
+                cb,
+                image,
+                vk::ImageAspectFlags::COLOR,
+                all,
+                (0, mips),
+                vk::ImageLayout::UNDEFINED,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE),
+                w,
+            );
+            unsafe {
+                d.cmd_copy_buffer_to_image(
+                    cb,
+                    buf,
+                    image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &regions,
+                )
+            };
+            barrier(
+                &d,
+                cb,
+                image,
+                vk::ImageAspectFlags::COLOR,
+                all,
+                (0, mips),
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                w,
+                (
+                    vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                    vk::AccessFlags2::SHADER_SAMPLED_READ,
+                ),
+            );
         })?;
         self.ctx.free_buffer(stage);
         Ok(())
     }
 
     fn create_vehicle_cube(&mut self) -> Result<()> {
-        let stat = if self.reflection_quality() == 1 { self.cube.static_cube.clone() } else { None };
+        let stat = if self.reflection_quality() == 1 {
+            self.cube.static_cube.clone()
+        } else {
+            None
+        };
         let size = match &stat {
             Some(c) => c.size,
-            None => std::env::var("WTS_CUBE_SIZE").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(DEFAULT_SIZE).clamp(64, 1024).next_power_of_two(),
+            None => std::env::var("WTS_CUBE_SIZE")
+                .ok()
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .unwrap_or(DEFAULT_SIZE)
+                .clamp(64, 1024)
+                .next_power_of_two(),
         };
         let mips = size.ilog2() + 1;
         let d = self.ctx.device.clone();
@@ -358,23 +689,77 @@ impl Renderer {
                 .flags(flags)
                 .image_type(vk::ImageType::TYPE_2D)
                 .format(format)
-                .extent(vk::Extent3D { width: extent, height: extent, depth: 1 })
+                .extent(vk::Extent3D {
+                    width: extent,
+                    height: extent,
+                    depth: 1,
+                })
                 .mip_levels(mips)
                 .array_layers(layers)
                 .samples(vk::SampleCountFlags::TYPE_1)
                 .usage(usage)
         };
-        let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST;
-        let cube = self.ctx.image(&image_info(size, 6, mips, CUBE_FORMAT, usage, vk::ImageCreateFlags::CUBE_COMPATIBLE), vk::ImageAspectFlags::COLOR, "vehicle cube")?;
-        let depth = self.ctx.image(&image_info(size, 1, 1, DEPTH, vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT, vk::ImageCreateFlags::empty()), vk::ImageAspectFlags::DEPTH, "vehicle cube depth")?;
+        let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT
+            | vk::ImageUsageFlags::SAMPLED
+            | vk::ImageUsageFlags::STORAGE
+            | vk::ImageUsageFlags::TRANSFER_SRC
+            | vk::ImageUsageFlags::TRANSFER_DST;
+        let cube = self.ctx.image(
+            &image_info(
+                size,
+                6,
+                mips,
+                CUBE_FORMAT,
+                usage,
+                vk::ImageCreateFlags::CUBE_COMPATIBLE,
+            ),
+            vk::ImageAspectFlags::COLOR,
+            "vehicle cube",
+        )?;
+        let depth = self.ctx.image(
+            &image_info(
+                size,
+                1,
+                1,
+                DEPTH,
+                vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
+                vk::ImageCreateFlags::empty(),
+            ),
+            vk::ImageAspectFlags::DEPTH,
+            "vehicle cube depth",
+        )?;
         let small = self.ctx.image(
-            &image_info(size / 2, 3, 1, CUBE_FORMAT, vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE, vk::ImageCreateFlags::empty()),
+            &image_info(
+                size / 2,
+                3,
+                1,
+                CUBE_FORMAT,
+                vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE,
+                vk::ImageCreateFlags::empty(),
+            ),
             vk::ImageAspectFlags::COLOR,
             "vehicle cube blur",
         )?;
-        let view = |image: vk::Image, ty: vk::ImageViewType, (layer, layers): (u32, u32), levels: u32| -> Result<vk::ImageView> {
-            let range = vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).base_array_layer(layer).layer_count(layers).level_count(levels);
-            Ok(unsafe { d.create_image_view(&vk::ImageViewCreateInfo::default().image(image).view_type(ty).format(CUBE_FORMAT).subresource_range(range), None)? })
+        let view = |image: vk::Image,
+                    ty: vk::ImageViewType,
+                    (layer, layers): (u32, u32),
+                    levels: u32|
+         -> Result<vk::ImageView> {
+            let range = vk::ImageSubresourceRange::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .base_array_layer(layer)
+                .layer_count(layers)
+                .level_count(levels);
+            Ok(unsafe {
+                d.create_image_view(
+                    &vk::ImageViewCreateInfo::default()
+                        .image(image)
+                        .view_type(ty)
+                        .format(CUBE_FORMAT)
+                        .subresource_range(range),
+                    None,
+                )?
+            })
         };
         let cube_view = view(cube.image, vk::ImageViewType::CUBE, (0, 6), mips)?;
         let mut face_views = [vk::ImageView::null(); 6];
@@ -395,36 +780,93 @@ impl Renderer {
             )?;
             let stage = vk::ShaderStageFlags::COMPUTE;
             let bindings = [
-                vk::DescriptorSetLayoutBinding::default().binding(0).descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).descriptor_count(1).stage_flags(stage),
-                vk::DescriptorSetLayoutBinding::default().binding(1).descriptor_type(vk::DescriptorType::STORAGE_IMAGE).descriptor_count(1).stage_flags(stage),
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(0)
+                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .descriptor_count(1)
+                    .stage_flags(stage),
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(1)
+                    .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
+                    .descriptor_count(1)
+                    .stage_flags(stage),
             ];
-            let set_layout = d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)?;
+            let set_layout = d.create_descriptor_set_layout(
+                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
+                None,
+            )?;
             let push = [vk::PushConstantRange::default().stage_flags(stage).size(16)];
-            let layout = d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&[set_layout]).push_constant_ranges(&push), None)?;
+            let layout = d.create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default()
+                    .set_layouts(&[set_layout])
+                    .push_constant_ranges(&push),
+                None,
+            )?;
             let sizes = [
-                vk::DescriptorPoolSize { ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER, descriptor_count: 2 },
-                vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_IMAGE, descriptor_count: 2 },
+                vk::DescriptorPoolSize {
+                    ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+                    descriptor_count: 2,
+                },
+                vk::DescriptorPoolSize {
+                    ty: vk::DescriptorType::STORAGE_IMAGE,
+                    descriptor_count: 2,
+                },
             ];
-            let pool = d.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(2).pool_sizes(&sizes), None)?;
-            let got = d.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(pool).set_layouts(&[set_layout, set_layout]))?;
+            let pool = d.create_descriptor_pool(
+                &vk::DescriptorPoolCreateInfo::default()
+                    .max_sets(2)
+                    .pool_sizes(&sizes),
+                None,
+            )?;
+            let got = d.allocate_descriptor_sets(
+                &vk::DescriptorSetAllocateInfo::default()
+                    .descriptor_pool(pool)
+                    .set_layouts(&[set_layout, set_layout]),
+            )?;
             let sets = [got[0], got[1]];
-            for (set, (read, write)) in sets.iter().zip([(level0, small_view), (small_view, level0)]) {
-                let r = [vk::DescriptorImageInfo::default().sampler(sampler).image_view(read).image_layout(vk::ImageLayout::GENERAL)];
-                let w = [vk::DescriptorImageInfo::default().image_view(write).image_layout(vk::ImageLayout::GENERAL)];
+            for (set, (read, write)) in sets
+                .iter()
+                .zip([(level0, small_view), (small_view, level0)])
+            {
+                let r = [vk::DescriptorImageInfo::default()
+                    .sampler(sampler)
+                    .image_view(read)
+                    .image_layout(vk::ImageLayout::GENERAL)];
+                let w = [vk::DescriptorImageInfo::default()
+                    .image_view(write)
+                    .image_layout(vk::ImageLayout::GENERAL)];
                 d.update_descriptor_sets(
                     &[
-                        vk::WriteDescriptorSet::default().dst_set(*set).dst_binding(0).descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&r),
-                        vk::WriteDescriptorSet::default().dst_set(*set).dst_binding(1).descriptor_type(vk::DescriptorType::STORAGE_IMAGE).image_info(&w),
+                        vk::WriteDescriptorSet::default()
+                            .dst_set(*set)
+                            .dst_binding(0)
+                            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                            .image_info(&r),
+                        vk::WriteDescriptorSet::default()
+                            .dst_set(*set)
+                            .dst_binding(1)
+                            .descriptor_type(vk::DescriptorType::STORAGE_IMAGE)
+                            .image_info(&w),
                     ],
                     &[],
                 );
             }
             let mut pipes = [vk::Pipeline::null(); 2];
-            for (p, code) in pipes.iter_mut().zip([&include_bytes!(concat!(env!("OUT_DIR"), "/cube_down.comp.spv"))[..], &include_bytes!(concat!(env!("OUT_DIR"), "/cube_up.comp.spv"))[..]]) {
+            for (p, code) in pipes.iter_mut().zip([
+                &include_bytes!(concat!(env!("OUT_DIR"), "/cube_down.comp.spv"))[..],
+                &include_bytes!(concat!(env!("OUT_DIR"), "/cube_up.comp.spv"))[..],
+            ]) {
                 let module = crate::shader(&d, code)?;
                 let made = d.create_compute_pipelines(
                     vk::PipelineCache::null(),
-                    &[vk::ComputePipelineCreateInfo::default().layout(layout).stage(vk::PipelineShaderStageCreateInfo::default().stage(stage).module(module).name(c"main"))],
+                    &[vk::ComputePipelineCreateInfo::default()
+                        .layout(layout)
+                        .stage(
+                            vk::PipelineShaderStageCreateInfo::default()
+                                .stage(stage)
+                                .module(module)
+                                .name(c"main"),
+                        )],
                     None,
                 );
                 d.destroy_shader_module(module, None);
@@ -434,11 +876,48 @@ impl Renderer {
             let image = cube.image;
             self.ctx.once(|cb| {
                 let all = (0, 6);
-                let w = (vk::PipelineStageFlags2::CLEAR, vk::AccessFlags2::TRANSFER_WRITE);
-                barrier(&d, cb, image, vk::ImageAspectFlags::COLOR, all, (0, mips), vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL, (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE), w);
-                let range = [vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(6).level_count(mips)];
-                d.cmd_clear_color_image(cb, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &vk::ClearColorValue { float32: [0.0; 4] }, &range);
-                barrier(&d, cb, image, vk::ImageAspectFlags::COLOR, all, (0, mips), vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, w, (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::SHADER_SAMPLED_READ));
+                let w = (
+                    vk::PipelineStageFlags2::CLEAR,
+                    vk::AccessFlags2::TRANSFER_WRITE,
+                );
+                barrier(
+                    &d,
+                    cb,
+                    image,
+                    vk::ImageAspectFlags::COLOR,
+                    all,
+                    (0, mips),
+                    vk::ImageLayout::UNDEFINED,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE),
+                    w,
+                );
+                let range = [vk::ImageSubresourceRange::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .layer_count(6)
+                    .level_count(mips)];
+                d.cmd_clear_color_image(
+                    cb,
+                    image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &vk::ClearColorValue { float32: [0.0; 4] },
+                    &range,
+                );
+                barrier(
+                    &d,
+                    cb,
+                    image,
+                    vk::ImageAspectFlags::COLOR,
+                    all,
+                    (0, mips),
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    w,
+                    (
+                        vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                        vk::AccessFlags2::SHADER_SAMPLED_READ,
+                    ),
+                );
             })?;
             if let Some(c) = &stat {
                 self.upload_static_cube(image, c, mips.min(c.faces[0].len() as u32))?;
@@ -447,23 +926,60 @@ impl Renderer {
             } else {
                 self.cube.is_static = false;
             }
-            let info = [vk::DescriptorImageInfo::default().image_view(cube_view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
-            d.update_descriptor_sets(&[vk::WriteDescriptorSet::default().dst_set(self.set).dst_binding(14).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&info)], &[]);
+            let info = [vk::DescriptorImageInfo::default()
+                .image_view(cube_view)
+                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+            d.update_descriptor_sets(
+                &[vk::WriteDescriptorSet::default()
+                    .dst_set(self.set)
+                    .dst_binding(14)
+                    .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                    .image_info(&info)],
+                &[],
+            );
             let stats = if std::env::var("WTS_CUBE_STATS").is_ok_and(|v| v.trim() == "1") {
-                Some(self.ctx.buffer(6 * STATS_FACE, vk::BufferUsageFlags::TRANSFER_DST, gpu_allocator::MemoryLocation::GpuToCpu, "cube stats")?)
+                Some(self.ctx.buffer(
+                    6 * STATS_FACE,
+                    vk::BufferUsageFlags::TRANSFER_DST,
+                    gpu_allocator::MemoryLocation::GpuToCpu,
+                    "cube stats",
+                )?)
             } else {
                 None
             };
-            self.cube.gpu = Some(Gpu { cube, depth, small, cube_view, face_views, level0, small_view, sampler, set_layout, layout, pool, sets, pipes, size, mips, stats });
+            self.cube.gpu = Some(Gpu {
+                cube,
+                depth,
+                small,
+                cube_view,
+                face_views,
+                level0,
+                small_view,
+                sampler,
+                set_layout,
+                layout,
+                pool,
+                sets,
+                pipes,
+                size,
+                mips,
+                stats,
+            });
         }
         Ok(())
     }
 
     pub(crate) fn free_vehicle_cube(&mut self) {
-        let Some(g) = self.cube.gpu.take() else { return };
+        let Some(g) = self.cube.gpu.take() else {
+            return;
+        };
         let d = &self.ctx.device;
         unsafe {
-            for v in g.face_views.into_iter().chain([g.cube_view, g.level0, g.small_view]) {
+            for v in g
+                .face_views
+                .into_iter()
+                .chain([g.cube_view, g.level0, g.small_view])
+            {
                 d.destroy_image_view(v, None);
             }
             for p in g.pipes {
@@ -507,9 +1023,19 @@ impl Renderer {
         f.cube_eye = [e.x, e.y, e.z, FAR_M];
         // Reverse Z with a far plane: depth 1 at the near plane, 0 at FAR_M, past it clipped.
         let (n, fr) = (NEAR_M, FAR_M);
-        let proj = Mat4::from_cols(Vec4::new(1.0, 0.0, 0.0, 0.0), Vec4::new(0.0, -1.0, 0.0, 0.0), Vec4::new(0.0, 0.0, n / (fr - n), -1.0), Vec4::new(0.0, 0.0, n * fr / (fr - n), 0.0));
+        let proj = Mat4::from_cols(
+            Vec4::new(1.0, 0.0, 0.0, 0.0),
+            Vec4::new(0.0, -1.0, 0.0, 0.0),
+            Vec4::new(0.0, 0.0, n / (fr - n), -1.0),
+            Vec4::new(0.0, 0.0, n * fr / (fr - n), 0.0),
+        );
         for (k, (fw, r, u)) in FACES.iter().enumerate() {
-            let view = Mat4::from_cols(Vec4::new(r.x, u.x, -fw.x, 0.0), Vec4::new(r.y, u.y, -fw.y, 0.0), Vec4::new(r.z, u.z, -fw.z, 0.0), Vec4::new(-r.dot(e), -u.dot(e), fw.dot(e), 1.0));
+            let view = Mat4::from_cols(
+                Vec4::new(r.x, u.x, -fw.x, 0.0),
+                Vec4::new(r.y, u.y, -fw.y, 0.0),
+                Vec4::new(r.z, u.z, -fw.z, 0.0),
+                Vec4::new(-r.dot(e), -u.dot(e), fw.dot(e), 1.0),
+            );
             let vp = proj * view;
             f.cube_vp[k] = vp.to_cols_array_2d();
             f.cube_inv_vp[k] = vp.inverse().to_cols_array_2d();
@@ -518,7 +1044,12 @@ impl Renderer {
         // 4.377; quality 3: the live cube times 0.761, the reflection occlusion at the hood, the sun and
         // cloud term being 1 with the cloud shadow off). Bit 31 of word 1: the static cube is bound.
         let strength: f32 = if c.is_static { 4.377 } else { 0.761 };
-        let mut info = [u32::MAX, if c.is_static { 1 << 31 } else { 0 }, u32::from(c.done == 63), strength.to_bits()];
+        let mut info = [
+            u32::MAX,
+            if c.is_static { 1 << 31 } else { 0 },
+            u32::from(c.done == 63),
+            strength.to_bits(),
+        ];
         if let Some(s) = c.slot {
             info[0] = s as u32;
             info[1] |= 7 << (3 * c.half);
@@ -562,7 +1093,8 @@ impl Renderer {
             for y in 0..8 {
                 for x in 0..8 {
                     let o = face * STATS_FACE as usize + (y * 8 + x) * 8;
-                    let h = |k: usize| f16_to_f32(u16::from_le_bytes([m[o + 2 * k], m[o + 2 * k + 1]]));
+                    let h =
+                        |k: usize| f16_to_f32(u16::from_le_bytes([m[o + 2 * k], m[o + 2 * k + 1]]));
                     sums[y / 4] += 0.2126 * h(0) + 0.7152 * h(1) + 0.0722 * h(2);
                 }
             }

@@ -38,7 +38,11 @@ fn round(jobs: &Jobs, done: &Counter, hits: &Arc<AtomicUsize>) {
     // Plain jobs in all three classes.
     for i in 0..ROUND {
         let h = hits.clone();
-        let class = [Priority::FrameCritical, Priority::Streaming, Priority::Background][i % 3];
+        let class = [
+            Priority::FrameCritical,
+            Priority::Streaming,
+            Priority::Background,
+        ][i % 3];
         jobs.spawn_counted_at(class, "plain", done, move || {
             h.fetch_add(1, Ordering::Relaxed);
         });
@@ -92,13 +96,18 @@ fn submitting_jobs_does_not_allocate_in_steady_state() {
     let per_round = ROUND + (ROUND / 10) * 10 + ROUND;
     assert_eq!(hits.load(Ordering::SeqCst), ROUNDS * per_round);
     let submitted = ROUNDS * (ROUND + (ROUND / 10) * 10 + jobs.worker_count());
-    println!("job submits: {submitted} jobs, {allocs} allocations ({:.6} per job), pool slabs {slabs} -> {}", allocs as f64 / submitted as f64, wts_jobs::pool::pool_slabs());
+    println!(
+        "job submits: {submitted} jobs, {allocs} allocations ({:.6} per job), pool slabs {slabs} -> {}",
+        allocs as f64 / submitted as f64,
+        wts_jobs::pool::pool_slabs()
+    );
     assert_eq!(allocs, 0, "{allocs} allocations in {submitted} job submits");
 
     // Reads with a follow-up job, buffers from a pool.
     let path = std::env::temp_dir().join(format!("wts-jobs-no-alloc-{}.bin", std::process::id()));
     std::fs::write(&path, vec![3u8; 1 << 20]).expect("write");
-    let mut backends: Vec<Arc<dyn ReadBackend>> = vec![wts_jobs::io::default_backend(), Arc::new(ThreadedReads)];
+    let mut backends: Vec<Arc<dyn ReadBackend>> =
+        vec![wts_jobs::io::default_backend(), Arc::new(ThreadedReads)];
     #[cfg(windows)]
     if let Ok(ring) = wts_jobs::io::IoRingReads::new() {
         backends.push(Arc::new(ring));
@@ -106,8 +115,15 @@ fn submitting_jobs_does_not_allocate_in_steady_state() {
     for backend in backends {
         let io = Io::with_backend(&jobs, 2, true, backend);
         for unbuffered in [false, true] {
-            let file = if unbuffered { io.open_unbuffered(&path) } else { io.open(&path) }.expect("open");
-            let bufs = Arc::new(Mutex::new((0..64).map(|_| IoBuf::new(4096)).collect::<Vec<_>>()));
+            let file = if unbuffered {
+                io.open_unbuffered(&path)
+            } else {
+                io.open(&path)
+            }
+            .expect("open");
+            let bufs = Arc::new(Mutex::new(
+                (0..64).map(|_| IoBuf::new(4096)).collect::<Vec<_>>(),
+            ));
             let take = || loop {
                 if let Some(b) = bufs.lock().unwrap().pop() {
                     break b;
@@ -119,16 +135,28 @@ fn submitting_jobs_does_not_allocate_in_steady_state() {
                 for i in 0..n {
                     let (pool, d) = (bufs.clone(), done.clone());
                     done.add(1);
-                    io.read_then(&file, (i % 256) as u64 * 4096, 4096, take(), Priority::Streaming, "read", move |r| {
-                        assert_eq!(r.result.unwrap(), 4096);
-                        pool.lock().unwrap().push(r.buf);
-                        d.decrement();
-                    });
+                    io.read_then(
+                        &file,
+                        (i % 256) as u64 * 4096,
+                        4096,
+                        take(),
+                        Priority::Streaming,
+                        "read",
+                        move |r| {
+                            assert_eq!(r.result.unwrap(), 4096);
+                            pool.lock().unwrap().push(r.buf);
+                            d.decrement();
+                        },
+                    );
                 }
                 for i in 0..n / 16 {
                     let (pool, d) = (bufs.clone(), done.clone());
                     done.add(16);
-                    let ranges = (0..16).map(|k| ReadRange { offset: ((i + k) % 256) as u64 * 4096, len: 4096, buf: take() });
+                    let ranges = (0..16).map(|k| ReadRange {
+                        offset: ((i + k) % 256) as u64 * 4096,
+                        len: 4096,
+                        buf: take(),
+                    });
                     io.read_many_then(&file, ranges, Priority::Streaming, "batch", move |_, r| {
                         assert_eq!(r.result.unwrap(), 4096);
                         pool.lock().unwrap().push(r.buf);
@@ -141,7 +169,10 @@ fn submitting_jobs_does_not_allocate_in_steady_state() {
             let before = ALLOCS.load(Ordering::SeqCst);
             read_round(16_000);
             let allocs = ALLOCS.load(Ordering::SeqCst) - before;
-            println!("async reads, {}, unbuffered {unbuffered}: 32000 reads, {allocs} allocations", io.backend_name());
+            println!(
+                "async reads, {}, unbuffered {unbuffered}: 32000 reads, {allocs} allocations",
+                io.backend_name()
+            );
             assert_eq!(allocs, 0, "{allocs} allocations in 32000 reads");
         }
         io.shutdown();

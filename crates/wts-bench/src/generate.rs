@@ -92,12 +92,17 @@ struct Links {
 
 fn collect(items: &[Item], nodes: &[Node], out: &mut Links) {
     out.items += items.len();
-    out.nodes.extend(nodes.iter().map(|n| (n.uid, node_position(n), n.rotation)));
+    out.nodes
+        .extend(nodes.iter().map(|n| (n.uid, node_position(n), n.rotation)));
     for item in items {
         match &item.data {
             ItemData::Road(r) => out.roads.push((r.node0_uid, r.node1_uid, r.length)),
-            ItemData::Prefab(p) if p.head.node_uids.len() > 1 => out.prefabs.push(p.head.node_uids.clone()),
-            ItemData::City(c) => out.cities.push((c.node_uid, c.width.max(c.height), c.city.0)),
+            ItemData::Prefab(p) if p.head.node_uids.len() > 1 => {
+                out.prefabs.push(p.head.node_uids.clone())
+            }
+            ItemData::City(c) => out
+                .cities
+                .push((c.node_uid, c.width.max(c.height), c.city.0)),
             ItemData::Compound(c) => collect(&c.items, &c.nodes, out),
             _ => {}
         }
@@ -156,7 +161,12 @@ fn hermite(g: &Graph, a: u32, b: u32, t: f64) -> [f64; 3] {
     let m0 = rotate(g.rot[a as usize], [0.0, 0.0, -1.0]);
     let m1 = rotate(g.rot[b as usize], [0.0, 0.0, -1.0]);
     let (t2, t3) = (t * t, t * t * t);
-    let (h0, h1, h2, h3) = (2.0 * t3 - 3.0 * t2 + 1.0, t3 - 2.0 * t2 + t, -2.0 * t3 + 3.0 * t2, t3 - t2);
+    let (h0, h1, h2, h3) = (
+        2.0 * t3 - 3.0 * t2 + 1.0,
+        t3 - 2.0 * t2 + t,
+        -2.0 * t3 + 3.0 * t2,
+        t3 - t2,
+    );
     [0, 1, 2].map(|i| h0 * p0[i] + h1 * m0[i] * chord + h2 * p1[i] + h3 * m1[i] * chord)
 }
 
@@ -173,8 +183,23 @@ fn emit(g: &Graph, a: u32, b: u32, kind: Kind, out: &mut Vec<[f64; 3]>) {
         }
         Kind::RoadForward | Kind::RoadBackward => {
             // The curve always runs first node -> second node.
-            let (n0, n1) = if kind == Kind::RoadForward { (a, b) } else { (b, a) };
-            let curve = |t: f64| hermite(g, n0, n1, if kind == Kind::RoadForward { t } else { 1.0 - t });
+            let (n0, n1) = if kind == Kind::RoadForward {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            let curve = |t: f64| {
+                hermite(
+                    g,
+                    n0,
+                    n1,
+                    if kind == Kind::RoadForward {
+                        t
+                    } else {
+                        1.0 - t
+                    },
+                )
+            };
             let mut arc = 0.0;
             let mut prev = curve(0.0);
             for i in 1..=16 {
@@ -197,7 +222,10 @@ fn speeds(points: &[[f64; 3]], towns: &[([f64; 2], f64)], stats: &mut Stats) -> 
     let n = points.len();
     let mut v = vec![OPEN_SPEED; n];
     for (i, p) in points.iter().enumerate() {
-        if towns.iter().any(|(c, r)| (p[0] - c[0]).powi(2) + (p[2] - c[1]).powi(2) < r * r) {
+        if towns
+            .iter()
+            .any(|(c, r)| (p[0] - c[0]).powi(2) + (p[2] - c[1]).powi(2) < r * r)
+        {
             v[i] = TOWN_SPEED;
             stats.town_points += 1;
         }
@@ -209,9 +237,16 @@ fn speeds(points: &[[f64; 3]], towns: &[([f64; 2], f64)], stats: &mut Stats) -> 
         if lu < 1e-6 || lw < 1e-6 {
             continue;
         }
-        let turn = ((u[0] * w[1] - u[1] * w[0]) / (lu * lw)).clamp(-1.0, 1.0).asin().abs();
+        let turn = ((u[0] * w[1] - u[1] * w[0]) / (lu * lw))
+            .clamp(-1.0, 1.0)
+            .asin()
+            .abs();
         let back = u[0] * w[0] + u[1] * w[1] < 0.0;
-        let turn = if back { std::f64::consts::PI - turn } else { turn };
+        let turn = if back {
+            std::f64::consts::PI - turn
+        } else {
+            turn
+        };
         if turn > 1e-4 {
             let radius = 0.5 * (lu + lw) / turn;
             v[i] = v[i].min((LATERAL_ACCEL * radius).sqrt().max(BEND_SPEED_FLOOR));
@@ -225,7 +260,9 @@ fn speeds(points: &[[f64; 3]], towns: &[([f64; 2], f64)], stats: &mut Stats) -> 
         let ds = dist(points[i], points[i + 1]);
         v[i] = v[i].min((v[i + 1] * v[i + 1] + 2.0 * ACCEL * ds).sqrt());
     }
-    v.into_iter().map(|s| (s * 10.0).round() as f32 / 10.0).collect()
+    v.into_iter()
+        .map(|s| (s * 10.0).round() as f32 / 10.0)
+        .collect()
 }
 
 struct Tree {
@@ -240,7 +277,11 @@ const NONE: u32 = u32::MAX;
 
 impl Tree {
     fn new(n: usize) -> Self {
-        Tree { best: vec![f64::INFINITY; n], parent: vec![(NONE, 0); n], touched: Vec::new() }
+        Tree {
+            best: vec![f64::INFINITY; n],
+            parent: vec![(NONE, 0); n],
+            touched: Vec::new(),
+        }
     }
 }
 
@@ -265,7 +306,11 @@ fn dijkstra(g: &Graph, src: u32, limit: f64, used: Option<&HashSet<(u32, u32)>>,
             break;
         }
         for (ei, &(v, w, _)) in g.adj[u as usize].iter().enumerate() {
-            let penalty = if used.is_some_and(|used| used.contains(&(u, ei as u32))) { USED_PENALTY } else { 1.0 };
+            let penalty = if used.is_some_and(|used| used.contains(&(u, ei as u32))) {
+                USED_PENALTY
+            } else {
+                1.0
+            };
             let nd = d + f64::from(w) * penalty;
             if nd < tree.best[v as usize] {
                 if tree.best[v as usize].is_infinite() {
@@ -286,14 +331,22 @@ const SECTOR_SIZE: f64 = 4000.0;
 const MAX_TRIES: usize = 24;
 
 fn sector_of(p: [f64; 3]) -> (i32, i32) {
-    ((p[0] / SECTOR_SIZE).floor() as i32, (p[2] / SECTOR_SIZE).floor() as i32)
+    (
+        (p[0] / SECTOR_SIZE).floor() as i32,
+        (p[2] / SECTOR_SIZE).floor() as i32,
+    )
 }
 
 /// A tour over the waypoints: starts at the second one, then always flies to
 /// the nearest waypoint not yet visited. `limit` bounds each path search.
 /// Returns the polyline and the map nodes crossed, or `None` if a waypoint
 /// cannot be reached.
-fn tour(g: &Graph, waypoints: &[u32], limit: f64, tree: &mut Tree) -> Option<(Vec<[f64; 3]>, usize)> {
+fn tour(
+    g: &Graph,
+    waypoints: &[u32],
+    limit: f64,
+    tree: &mut Tree,
+) -> Option<(Vec<[f64; 3]>, usize)> {
     let mut used: HashSet<(u32, u32)> = HashSet::new();
     let mut left: Vec<u32> = waypoints.to_vec();
     let mut cur = left.remove(1);
@@ -302,7 +355,10 @@ fn tour(g: &Graph, waypoints: &[u32], limit: f64, tree: &mut Tree) -> Option<(Ve
     let mut chain = Vec::new();
     while !left.is_empty() {
         dijkstra(g, cur, limit, Some(&used), tree);
-        let (slot, &next) = left.iter().enumerate().min_by(|a, b| tree.best[*a.1 as usize].total_cmp(&tree.best[*b.1 as usize]))?;
+        let (slot, &next) = left
+            .iter()
+            .enumerate()
+            .min_by(|a, b| tree.best[*a.1 as usize].total_cmp(&tree.best[*b.1 as usize]))?;
         if tree.best[next as usize].is_infinite() {
             return None;
         }
@@ -319,7 +375,10 @@ fn tour(g: &Graph, waypoints: &[u32], limit: f64, tree: &mut Tree) -> Option<(Ve
             emit(g, a, b, kind, &mut points);
             crossed += 1;
             used.insert((a, ei));
-            if let Some(back) = g.adj[b as usize].iter().position(|e| e.0 == a && e.2 == kind.flipped()) {
+            if let Some(back) = g.adj[b as usize]
+                .iter()
+                .position(|e| e.0 == a && e.2 == kind.flipped())
+            {
                 used.insert((b, back as u32));
             }
         }
@@ -347,11 +406,17 @@ pub fn load_world(vfs: &Vfs, jobs: &Jobs, map: &str) -> Result<World> {
     let mut stats = Stats::default();
     let t0 = Instant::now();
     let (files, _) = vfs.list(&format!("map/{map}"));
-    let sectors: Vec<(i32, i32, String)> = files.iter().filter_map(|f| sector_coords(f)).map(|(x, z, stem)| (x, z, stem.to_string())).collect();
+    let sectors: Vec<(i32, i32, String)> = files
+        .iter()
+        .filter_map(|f| sector_coords(f))
+        .map(|(x, z, stem)| (x, z, stem.to_string()))
+        .collect();
     if sectors.is_empty() {
         bail!("map '{map}' has no sectors");
     }
-    let parts = jobs.map(&sectors, 1, &|s| load_sector(vfs, map, &s.2).with_context(|| s.2.clone()));
+    let parts = jobs.map(&sectors, 1, &|s| {
+        load_sector(vfs, map, &s.2).with_context(|| s.2.clone())
+    });
     let mut links = Links::default();
     let mut density: HashMap<(i32, i32), usize> = HashMap::new();
     for (p, s) in parts.into_iter().zip(&sectors) {
@@ -365,7 +430,11 @@ pub fn load_world(vfs: &Vfs, jobs: &Jobs, map: &str) -> Result<World> {
     }
 
     let mut index: HashMap<u64, u32> = HashMap::with_capacity(links.nodes.len());
-    let mut g = Graph { pos: Vec::new(), rot: Vec::new(), adj: Vec::new() };
+    let mut g = Graph {
+        pos: Vec::new(),
+        rot: Vec::new(),
+        adj: Vec::new(),
+    };
     for (uid, pos, rot) in &links.nodes {
         if !index.contains_key(uid) {
             index.insert(*uid, g.pos.len() as u32);
@@ -376,7 +445,9 @@ pub fn load_world(vfs: &Vfs, jobs: &Jobs, map: &str) -> Result<World> {
     g.adj.resize_with(g.pos.len(), Vec::new);
     let mut on_road = vec![false; g.pos.len()];
     for (n0, n1, length) in &links.roads {
-        let (Some(&a), Some(&b)) = (index.get(n0), index.get(n1)) else { continue };
+        let (Some(&a), Some(&b)) = (index.get(n0), index.get(n1)) else {
+            continue;
+        };
         let chord = dist(g.pos[a as usize], g.pos[b as usize]) as f32;
         let w = if *length > chord { *length } else { chord };
         g.adj[a as usize].push((b, w, Kind::RoadForward));
@@ -400,23 +471,45 @@ pub fn load_world(vfs: &Vfs, jobs: &Jobs, map: &str) -> Result<World> {
     let towns: Vec<([f64; 2], f64, u64)> = links
         .cities
         .iter()
-        .filter_map(|(uid, size, token)| index.get(uid).map(|&i| ([g.pos[i as usize][0], g.pos[i as usize][2]], f64::from(*size) * 0.5, *token)))
+        .filter_map(|(uid, size, token)| {
+            index.get(uid).map(|&i| {
+                (
+                    [g.pos[i as usize][0], g.pos[i as usize][2]],
+                    f64::from(*size) * 0.5,
+                    *token,
+                )
+            })
+        })
         .collect();
     stats.cities = towns.len();
 
     let mut nearest: HashMap<(i32, i32), (u32, f64)> = HashMap::new();
     for i in (0..g.pos.len()).filter(|&i| on_road[i]) {
         let key = sector_of(g.pos[i]);
-        let centre = [(f64::from(key.0) + 0.5) * SECTOR_SIZE, (f64::from(key.1) + 0.5) * SECTOR_SIZE];
+        let centre = [
+            (f64::from(key.0) + 0.5) * SECTOR_SIZE,
+            (f64::from(key.1) + 0.5) * SECTOR_SIZE,
+        ];
         let d2 = (g.pos[i][0] - centre[0]).powi(2) + (g.pos[i][2] - centre[1]).powi(2);
         let slot = nearest.entry(key).or_insert((i as u32, d2));
         if d2 < slot.1 {
             *slot = (i as u32, d2);
         }
     }
-    let anchors = nearest.into_iter().map(|(k, (node, _))| (k, node)).collect();
+    let anchors = nearest
+        .into_iter()
+        .map(|(k, (node, _))| (k, node))
+        .collect();
     stats.load_ms = t0.elapsed().as_secs_f64() * 1e3;
-    Ok(World { map: map.to_string(), g, on_road, density, towns, anchors, stats })
+    Ok(World {
+        map: map.to_string(),
+        g,
+        on_road,
+        density,
+        towns,
+        anchors,
+        stats,
+    })
 }
 
 /// Plans one route through `opt.through` and the densest sectors within reach.
@@ -425,7 +518,8 @@ pub fn plan(world: &World, opt: &Options) -> Result<(Route, Stats)> {
     let g = &world.g;
     let mut stats = world.stats.clone();
     let t1 = Instant::now();
-    let ground = |i: usize| (g.pos[i][0] - opt.through[0]).powi(2) + (g.pos[i][2] - opt.through[1]).powi(2);
+    let ground =
+        |i: usize| (g.pos[i][0] - opt.through[0]).powi(2) + (g.pos[i][2] - opt.through[1]).powi(2);
     let root = (0..g.pos.len())
         .filter(|&i| world.on_road[i])
         .min_by(|&a, &b| ground(a).total_cmp(&ground(b)))
@@ -455,13 +549,18 @@ pub fn plan(world: &World, opt: &Options) -> Result<(Route, Stats)> {
             break;
         }
         let p = g.pos[node as usize];
-        if waypoints.iter().any(|&w| (g.pos[w as usize][0] - p[0]).hypot(g.pos[w as usize][2] - p[2]) < opt.min_apart_km * 1000.0) {
+        if waypoints.iter().any(|&w| {
+            (g.pos[w as usize][0] - p[0]).hypot(g.pos[w as usize][2] - p[2])
+                < opt.min_apart_km * 1000.0
+        }) {
             continue;
         }
         tries += 1;
         waypoints.push(node);
         // Two waypoints are at most 2 x reach apart; used roads cost 4 x.
-        let Some((mut points, crossed)) = tour(g, &waypoints, reach * 2.0 * USED_PENALTY, &mut tree) else {
+        let Some((mut points, crossed)) =
+            tour(g, &waypoints, reach * 2.0 * USED_PENALTY, &mut tree)
+        else {
             waypoints.pop();
             continue;
         };
@@ -480,7 +579,12 @@ pub fn plan(world: &World, opt: &Options) -> Result<(Route, Stats)> {
             waypoints.pop();
         }
     }
-    let (route, crossed, town_points) = picked.with_context(|| format!("no dense sector within {} km fits a {} s flight", opt.reach_km, opt.seconds))?;
+    let (route, crossed, town_points) = picked.with_context(|| {
+        format!(
+            "no dense sector within {} km fits a {} s flight",
+            opt.reach_km, opt.seconds
+        )
+    })?;
     stats.route_nodes = crossed;
     stats.town_points = town_points;
     stats.waypoints = waypoints.len();
@@ -540,7 +644,11 @@ fn clear_of_end(route: &Route, i: usize) -> usize {
     let at = route.distance_at(i);
     (i..route.points.len())
         .find(|&k| route.distance_at(k) - at >= START_CLEAR_M)
-        .or_else(|| (0..i).rev().find(|&k| at - route.distance_at(k) >= START_CLEAR_M))
+        .or_else(|| {
+            (0..i)
+                .rev()
+                .find(|&k| at - route.distance_at(k) >= START_CLEAR_M)
+        })
         .unwrap_or(i)
 }
 
@@ -551,8 +659,11 @@ fn clear_of_end(route: &Route, i: usize) -> usize {
 /// that node, the spot is [`START_CLEAR_M`] along the route from it.
 pub fn cities(world: &World, opt: &CityOptions) -> Result<Vec<CityRoute>> {
     let g = &world.g;
-    let mut ranked: Vec<(usize, (i32, i32), u32)> =
-        world.anchors.iter().filter_map(|(key, node)| world.density.get(key).map(|&items| (items, *key, *node))).collect();
+    let mut ranked: Vec<(usize, (i32, i32), u32)> = world
+        .anchors
+        .iter()
+        .filter_map(|(key, node)| world.density.get(key).map(|&items| (items, *key, *node)))
+        .collect();
     ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     let mut out: Vec<CityRoute> = Vec::new();
     let mut seen: HashSet<u64> = HashSet::new();
@@ -562,7 +673,10 @@ pub fn cities(world: &World, opt: &CityOptions) -> Result<Vec<CityRoute>> {
             break;
         }
         let p = g.pos[node as usize];
-        if centres.iter().any(|c| (c[0] - p[0]).hypot(c[2] - p[2]) < opt.spacing_km * 1000.0) {
+        if centres
+            .iter()
+            .any(|c| (c[0] - p[0]).hypot(c[2] - p[2]) < opt.spacing_km * 1000.0)
+        {
             continue;
         }
         // The nearest City item within 6 km names the sector.
@@ -576,7 +690,10 @@ pub fn cities(world: &World, opt: &CityOptions) -> Result<Vec<CityRoute>> {
         if city.is_some_and(|token| seen.contains(&token)) {
             continue;
         }
-        let name = city.map_or_else(|| format!("sec{:+05}{:+05}", key.0, key.1), wts_formats::token_text);
+        let name = city.map_or_else(
+            || format!("sec{:+05}{:+05}", key.0, key.1),
+            wts_formats::token_text,
+        );
         let plan_opt = Options {
             name: format!("ats-city-{name}"),
             map: world.map.clone(),
@@ -587,12 +704,20 @@ pub fn cities(world: &World, opt: &CityOptions) -> Result<Vec<CityRoute>> {
             min_apart_km: opt.min_apart_km,
             through: [p[0], p[2]],
         };
-        let Ok((route, _)) = plan(world, &plan_opt) else { continue };
-        let Some(i) = (0..route.points.len()).find(|&i| dist(route.points[i], p) < 0.01) else { continue };
+        let Ok((route, _)) = plan(world, &plan_opt) else {
+            continue;
+        };
+        let Some(i) = (0..route.points.len()).find(|&i| dist(route.points[i], p) < 0.01) else {
+            continue;
+        };
         // Where the road graph ends, the road stops under the middle of a truck
         // placed on the node and the game drops it through the map (Billings
         // and Nampa, 2026-12-05, docs/missing-materials.md). Start along the route.
-        let i = if g.adj[node as usize].len() < 2 { clear_of_end(&route, i) } else { i };
+        let i = if g.adj[node as usize].len() < 2 {
+            clear_of_end(&route, i)
+        } else {
+            i
+        };
         // Heading: the way the route leaves the spot (arrives, if it ends there).
         let j = i.min(route.points.len() - 2);
         let (a, b) = (route.points[j], route.points[j + 1]);
@@ -602,17 +727,28 @@ pub fn cities(world: &World, opt: &CityOptions) -> Result<Vec<CityRoute>> {
         let start = StartSpot {
             position: route.points[i],
             forward: forward.map(round),
-            yaw_deg: (forward[0].atan2(-forward[2]).to_degrees().rem_euclid(360.0) * 100.0).round() / 100.0,
+            yaw_deg: (forward[0].atan2(-forward[2]).to_degrees().rem_euclid(360.0) * 100.0).round()
+                / 100.0,
             route_m: (route.distance_at(i) * 1000.0).round() / 1000.0,
         };
         if let Some(token) = city {
             seen.insert(token);
         }
         centres.push(p);
-        out.push(CityRoute { name, sector: key, items, route, start });
+        out.push(CityRoute {
+            name,
+            sector: key,
+            items,
+            route,
+            start,
+        });
     }
     if out.len() < opt.count {
-        bail!("only {} of {} city routes could be made", out.len(), opt.count);
+        bail!(
+            "only {} of {} city routes could be made",
+            out.len(),
+            opt.count
+        );
     }
     Ok(out)
 }

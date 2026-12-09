@@ -10,7 +10,6 @@
 use std::sync::Mutex;
 use winit::event::{DeviceEvent, ElementState};
 
-
 /// `speed_fov_change_factor` for every truck unit (code default; no truck unit sets it).
 const SPEED_FACTOR: f64 = 1.2;
 /// `zoom_fov_factor` and `zoom_speed` (code defaults).
@@ -43,7 +42,15 @@ pub struct Unit {
 
 impl Default for Unit {
     fn default() -> Self {
-        Unit { fov: 70.0, mouse_sensitivity: 0.3, right_limit: -180.0, left_limit: 210.0, up_limit: 63.0, down_limit: -53.0, pitch_default: -3.0 }
+        Unit {
+            fov: 70.0,
+            mouse_sensitivity: 0.3,
+            right_limit: -180.0,
+            left_limit: 210.0,
+            up_limit: 63.0,
+            down_limit: -53.0,
+            pitch_default: -3.0,
+        }
     }
 }
 
@@ -54,7 +61,19 @@ struct State {
     zoom: bool,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { unit: Unit { fov: 70.0, mouse_sensitivity: 0.3, right_limit: -180.0, left_limit: 210.0, up_limit: 63.0, down_limit: -53.0, pitch_default: -3.0 }, mult: 1.0, zoom: false });
+static STATE: Mutex<State> = Mutex::new(State {
+    unit: Unit {
+        fov: 70.0,
+        mouse_sensitivity: 0.3,
+        right_limit: -180.0,
+        left_limit: 210.0,
+        up_limit: 63.0,
+        down_limit: -53.0,
+        pitch_default: -3.0,
+    },
+    mult: 1.0,
+    zoom: false,
+});
 
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -75,7 +94,11 @@ pub fn mouse_deg() -> f64 {
 
 /// The middle mouse button held zooms.
 pub fn device_event(event: &DeviceEvent) {
-    if let DeviceEvent::Button { button: ZOOM_BUTTON, state: st } = event {
+    if let DeviceEvent::Button {
+        button: ZOOM_BUTTON,
+        state: st,
+    } = event
+    {
         state().zoom = *st == ElementState::Pressed;
     }
 }
@@ -115,7 +138,12 @@ pub fn limits() -> (f64, f64, f64, f64) {
     let h = (s.mult * u.fov).min(FOV_CAP);
     let (hh, vh) = (h * 0.5, vertical(h) * 0.5);
     let (lo, hi) = (u.right_limit + hh, u.left_limit - hh); // spec yaw, left positive
-    (-hi, -lo, u.down_limit + vh - u.pitch_default, u.up_limit - vh - u.pitch_default)
+    (
+        -hi,
+        -lo,
+        u.down_limit + vh - u.pitch_default,
+        u.up_limit - vh - u.pitch_default,
+    )
 }
 
 #[cfg(test)]
@@ -140,7 +168,11 @@ mod tests {
             step(200.0 / 3.6, 0.05);
         }
         let s = state();
-        assert!((s.mult * s.unit.fov - 82.0).abs() < 1e-9, "{}", s.mult * s.unit.fov);
+        assert!(
+            (s.mult * s.unit.fov - 82.0).abs() < 1e-9,
+            "{}",
+            s.mult * s.unit.fov
+        );
     }
 
     #[test]
@@ -169,7 +201,10 @@ mod tests {
         let _g = fresh();
         step(1000.0, 0.02);
         assert!((state().mult - 1.05).abs() < 1e-9); // 0.05 a step, not the 1.17 target in one go
-        set_unit(Unit { fov: 119.0, ..Unit::default() });
+        set_unit(Unit {
+            fov: 119.0,
+            ..Unit::default()
+        });
         for _ in 0..100 {
             step(100.0, 0.05);
         }
@@ -188,7 +223,10 @@ mod tests {
         let _g = fresh();
         let (ymin, ymax, pmin, pmax) = limits();
         // 389: spec yaw from -180 + 35 = -145 (right) to 210 - 35 = 175 (left); ours is right-positive.
-        assert!((ymax - 145.0).abs() < 1e-9 && (ymin + 175.0).abs() < 1e-9, "{ymin} {ymax}");
+        assert!(
+            (ymax - 145.0).abs() < 1e-9 && (ymin + 175.0).abs() < 1e-9,
+            "{ymin} {ymax}"
+        );
         let v = vertical(70.0) / 2.0;
         assert!((pmax - (63.0 - v + 3.0)).abs() < 1e-9 && (pmin - (-53.0 + v + 3.0)).abs() < 1e-9);
     }

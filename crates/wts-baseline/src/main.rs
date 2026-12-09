@@ -74,7 +74,10 @@ struct Spot {
 impl Spot {
     /// 0 north (-Z), 90 east (+X).
     fn heading_deg(&self) -> f64 {
-        self.forward[0].atan2(-self.forward[1]).to_degrees().rem_euclid(360.0)
+        self.forward[0]
+            .atan2(-self.forward[1])
+            .to_degrees()
+            .rem_euclid(360.0)
     }
 }
 
@@ -95,7 +98,11 @@ fn spots(path: &str) -> Result<SpotFile> {
 
 fn main() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let cmd = if args.is_empty() { String::new() } else { args.remove(0) };
+    let cmd = if args.is_empty() {
+        String::new()
+    } else {
+        args.remove(0)
+    };
     match cmd.as_str() {
         "run" => run(args),
         "summarize" => {
@@ -137,9 +144,16 @@ struct Pipe {
 
 impl Pipe {
     fn open(name: &str) -> std::io::Result<Self> {
-        let file = std::fs::OpenOptions::new().read(true).write(true).open(name)?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(name)?;
         let writer = file.try_clone()?;
-        Ok(Self { reader: BufReader::new(file), writer, line: String::new() })
+        Ok(Self {
+            reader: BufReader::new(file),
+            writer,
+            line: String::new(),
+        })
     }
 
     fn ask(&mut self, request: &str) -> std::io::Result<&str> {
@@ -164,7 +178,9 @@ impl Pipe {
 
 fn number_after(text: &str, key: &str) -> Option<u64> {
     let rest = &text[text.find(key)? + key.len()..];
-    let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
     rest[..end].parse().ok()
 }
 
@@ -180,13 +196,19 @@ fn run(mut args: Vec<String>) -> Result<()> {
     let warm: u64 = take(&mut args, "--warm").map_or(Ok(25), |s| s.parse())?;
     let size = take(&mut args, "--size").unwrap_or_else(|| "1920x1080".into());
     let cam = take(&mut args, "--cam").unwrap_or_else(|| "cam2".into());
-    let only: Option<Vec<String>> = take(&mut args, "--only").map(|s| s.split(',').map(str::to_string).collect());
+    let only: Option<Vec<String>> =
+        take(&mut args, "--only").map(|s| s.split(',').map(str::to_string).collect());
     let mut cfg = Vec::new();
     while let Some(kv) = take(&mut args, "--cfg") {
         cfg.push(kv);
     }
     let (w, h) = size.split_once('x').context("--size WxH")?;
-    for p in [&run_dir, &PathBuf::from(&start_mod), &PathBuf::from(&repo), &runner] {
+    for p in [
+        &run_dir,
+        &PathBuf::from(&start_mod),
+        &PathBuf::from(&repo),
+        &runner,
+    ] {
         if !p.is_absolute() {
             bail!("{} must be an absolute path", p.display());
         }
@@ -202,21 +224,45 @@ fn run(mut args: Vec<String>) -> Result<()> {
         }
         eprintln!("== {} ({})", spot.id, spot.name);
         let report = run_dir.join("reports").join(format!("{}.json", spot.id));
-        let start = format!("{},{},{},{},{}", spot.pos[0], spot.pos[1], spot.pos[2], spot.forward[0], spot.forward[1]);
+        let start = format!(
+            "{},{},{},{},{}",
+            spot.pos[0], spot.pos[1], spot.pos[2], spot.forward[0], spot.forward[1]
+        );
         let mut c = Command::new(&runner);
-        c.args(["launch", "--repo", &repo, "--mod", &start_mod, "--preview", &file.map, "--bridge"])
-            .arg("--home")
-            .arg(&home)
-            .args(["--start", &start])
-            // rw-run ends once the game log has been quiet this long after it let go of the
-            // pipe; that must outlast the capture.
-            .args(["--secs", "420", "--settle", &(warm + secs + 40).to_string()])
-            .args(["--cfg", &format!("r_mode_width={w}"), "--cfg", &format!("r_mode_height={h}")])
-            .args(["--cfg", "r_vsync=0"])
-            // The game caps frames at 300 a second, and at 30 when its window is not the active one.
-            .args(["--cfg", "t_limit_fps=1000", "--cfg", "t_limit_fps_inactive=1000", "--cfg", &format!("t_locked_fps={LOCKED}")])
-            .arg("--out")
-            .arg(&report);
+        c.args([
+            "launch",
+            "--repo",
+            &repo,
+            "--mod",
+            &start_mod,
+            "--preview",
+            &file.map,
+            "--bridge",
+        ])
+        .arg("--home")
+        .arg(&home)
+        .args(["--start", &start])
+        // rw-run ends once the game log has been quiet this long after it let go of the
+        // pipe; that must outlast the capture.
+        .args(["--secs", "420", "--settle", &(warm + secs + 40).to_string()])
+        .args([
+            "--cfg",
+            &format!("r_mode_width={w}"),
+            "--cfg",
+            &format!("r_mode_height={h}"),
+        ])
+        .args(["--cfg", "r_vsync=0"])
+        // The game caps frames at 300 a second, and at 30 when its window is not the active one.
+        .args([
+            "--cfg",
+            "t_limit_fps=1000",
+            "--cfg",
+            "t_limit_fps_inactive=1000",
+            "--cfg",
+            &format!("t_locked_fps={LOCKED}"),
+        ])
+        .arg("--out")
+        .arg(&report);
         // Scaling 100 % unless the caller sets its own.
         for key in ["r_scale_x", "r_scale_y"] {
             if !cfg.iter().any(|kv| kv.starts_with(&format!("{key}="))) {
@@ -226,7 +272,11 @@ fn run(mut args: Vec<String>) -> Result<()> {
         for kv in &cfg {
             c.args(["--cfg", kv]);
         }
-        let mut child = c.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().with_context(|| format!("start {}", runner.display()))?;
+        let mut child = c
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("start {}", runner.display()))?;
         // rw-run prints "rw-run: pid N pipe NAME" once the game is started.
         let mut pipe_name = None;
         let mut err = BufReader::new(child.stderr.take().context("stderr")?);
@@ -248,7 +298,9 @@ fn run(mut args: Vec<String>) -> Result<()> {
             }
         });
         let result = match pipe_name {
-            Some(name) => capture(&name, spot, &run_dir, &home, warm, secs, &cam, &size, &mut child),
+            Some(name) => capture(
+                &name, spot, &run_dir, &home, warm, secs, &cam, &size, &mut child,
+            ),
             None => Err(anyhow::anyhow!("rw-run printed no pipe name")),
         };
         let status = child.wait()?;
@@ -269,7 +321,17 @@ fn run(mut args: Vec<String>) -> Result<()> {
 
 /// Waits for rw-run to let go of the bridge pipe, warms up, then logs frames.
 #[allow(clippy::too_many_arguments)]
-fn capture(pipe_name: &str, spot: &Spot, run_dir: &Path, home: &Path, warm: u64, secs: u64, cam: &str, size: &str, child: &mut std::process::Child) -> Result<PathBuf> {
+fn capture(
+    pipe_name: &str,
+    spot: &Spot,
+    run_dir: &Path,
+    home: &Path,
+    warm: u64,
+    secs: u64,
+    cam: &str,
+    size: &str,
+    child: &mut std::process::Child,
+) -> Result<PathBuf> {
     let t0 = Instant::now();
     // The bridge serves one client at a time: the pipe cannot be opened until
     // rw-run has disconnected.
@@ -293,7 +355,8 @@ fn capture(pipe_name: &str, spot: &Spot, run_dir: &Path, home: &Path, warm: u64,
         if placed && load_s.is_none() && v["frame"].as_u64().unwrap_or(0) > 0 {
             load_s = Some(t0.elapsed().as_secs_f64());
         }
-        if placed && v["frame"].as_u64().unwrap_or(0) > 300 && v["paused"].as_bool() == Some(false) {
+        if placed && v["frame"].as_u64().unwrap_or(0) > 300 && v["paused"].as_bool() == Some(false)
+        {
             break;
         }
         if t0.elapsed() > Duration::from_secs(300) {
@@ -306,18 +369,28 @@ fn capture(pipe_name: &str, spot: &Spot, run_dir: &Path, home: &Path, warm: u64,
     // Camera first (a press while the map still loads is lost, so it is sent twice), then
     // the picture, then the rest of the warm-up.
     let t = Instant::now();
-    let press = format!("{{\"cmd\":\"press\",\"input\":\"{cam}\"}}
-");
+    let press = format!(
+        "{{\"cmd\":\"press\",\"input\":\"{cam}\"}}
+"
+    );
     std::thread::sleep(Duration::from_secs(5));
     pipe.ask(&press)?;
     std::thread::sleep(Duration::from_secs(3));
     pipe.ask(&press)?;
     std::thread::sleep(Duration::from_secs(2));
     let shots = home.join("American Truck Simulator").join("screenshot");
-    let count = || std::fs::read_dir(&shots).map_or(0, |d| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "png")).count());
+    let count = || {
+        std::fs::read_dir(&shots).map_or(0, |d| {
+            d.flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "png"))
+                .count()
+        })
+    };
     let had = count();
-    pipe.ask("{\"cmd\":\"press\",\"input\":\"screenshot\"}
-")?;
+    pipe.ask(
+        "{\"cmd\":\"press\",\"input\":\"screenshot\"}
+",
+    )?;
     let s = Instant::now();
     while count() == had && s.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(200));
@@ -362,22 +435,58 @@ fn capture(pipe_name: &str, spot: &Spot, run_dir: &Path, home: &Path, warm: u64,
     drop(pipe);
     let y = after["position"][1].as_f64().unwrap_or(f64::MIN);
     if (y - spot.pos[1]).abs() > 20.0 {
-        bail!("the truck is at height {y:.1}, start was {:.1}: it fell through the map, no log kept", spot.pos[1]);
+        bail!(
+            "the truck is at height {y:.1}, start was {:.1}: it fell through the map, no log kept",
+            spot.pos[1]
+        );
     }
 
     let mut out = std::io::BufWriter::new(File::create(&path)?);
-    let pose = |v: &serde_json::Value| format!("pos {} heading_turns {} speed {}", v["position"], v["heading"], v["speed"]);
+    let pose = |v: &serde_json::Value| {
+        format!(
+            "pos {} heading_turns {} speed {}",
+            v["position"], v["heading"], v["speed"]
+        )
+    };
     writeln!(out, "# wts-baseline frame log v1")?;
     writeln!(out, "# spot {} | {} | {}", spot.id, spot.name, spot.kind)?;
-    writeln!(out, "# start {},{},{} forward {},{} heading_deg {:.1}", spot.pos[0], spot.pos[1], spot.pos[2], spot.forward[0], spot.forward[1], spot.heading_deg())?;
-    writeln!(out, "# camera {cam} (bridge button, pressed before the warm-up), window {size}")?;
-    writeln!(out, "# load {load_s:.1} s from the game process start to the first telemetry frame with the truck placed (state polled every 0.1 s)")?;
+    writeln!(
+        out,
+        "# start {},{},{} forward {},{} heading_deg {:.1}",
+        spot.pos[0],
+        spot.pos[1],
+        spot.pos[2],
+        spot.forward[0],
+        spot.forward[1],
+        spot.heading_deg()
+    )?;
+    writeln!(
+        out,
+        "# camera {cam} (bridge button, pressed before the warm-up), window {size}"
+    )?;
+    writeln!(
+        out,
+        "# load {load_s:.1} s from the game process start to the first telemetry frame with the truck placed (state polled every 0.1 s)"
+    )?;
     writeln!(out, "# truck before: {}", pose(&before))?;
     writeln!(out, "# truck after: {}", pose(&after))?;
     let sim = |v: &serde_json::Value| v["simulation_us"].as_u64().unwrap_or(0);
-    writeln!(out, "# game simulation time advanced {:.3} s during the capture", (sim(&after) - sim(&before)) as f64 / 1e6)?;
-    writeln!(out, "# source: rw-bridge status.frames (SCS telemetry frame counter), polled {polls} times in {:.3} s = one poll per {:.0} us", took.as_secs_f64(), took.as_micros() as f64 / polls as f64)?;
-    writeln!(out, "# locked_fps {LOCKED}: one step of the counter is 1/60 s of game time = {:.3} rendered frames", LOCKED * STEP_S)?;
+    writeln!(
+        out,
+        "# game simulation time advanced {:.3} s during the capture",
+        (sim(&after) - sim(&before)) as f64 / 1e6
+    )?;
+    writeln!(
+        out,
+        "# source: rw-bridge status.frames (SCS telemetry frame counter), polled {polls} times in {:.3} s = one poll per {:.0} us",
+        took.as_secs_f64(),
+        took.as_micros() as f64 / polls as f64
+    )?;
+    writeln!(
+        out,
+        "# locked_fps {LOCKED}: one step of the counter is 1/60 s of game time = {:.3} rendered frames",
+        LOCKED * STEP_S
+    )?;
     writeln!(out, "# columns: t_us since capture start, frame counter")?;
     for (t, f) in &rows {
         writeln!(out, "{t},{f}")?;
@@ -391,7 +500,12 @@ fn capture(pipe_name: &str, spot: &Spot, run_dir: &Path, home: &Path, warm: u64,
 fn keep_outputs(report: &Path, home: &Path, run_dir: &Path, id: &str) -> Result<()> {
     let shots = home.join("American Truck Simulator").join("screenshot");
     let mut pngs: Vec<PathBuf> = std::fs::read_dir(&shots)
-        .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "png")).collect())
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "png"))
+                .collect()
+        })
         .unwrap_or_default();
     pngs.sort();
     if let Some(last) = pngs.last() {
@@ -435,7 +549,8 @@ struct Stats {
 
 impl Stats {
     fn of_log(path: &Path) -> Result<Stats> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("log {}", path.display()))?;
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("log {}", path.display()))?;
         let mut poll_us = None;
         let mut load_s = None;
         let mut per_row = 1.0;
@@ -443,18 +558,27 @@ impl Stats {
         for line in text.lines() {
             if let Some(c) = line.strip_prefix('#') {
                 if let Some(rest) = c.trim_start().strip_prefix("locked_fps ") {
-                    let n: f64 = rest.split(':').next().and_then(|v| v.trim().parse().ok()).context("locked_fps line")?;
+                    let n: f64 = rest
+                        .split(':')
+                        .next()
+                        .and_then(|v| v.trim().parse().ok())
+                        .context("locked_fps line")?;
                     per_row = n * STEP_S;
                 }
                 if let Some(rest) = c.trim_start().strip_prefix("load ") {
                     load_s = rest.split_whitespace().next().and_then(|v| v.parse().ok());
                 }
                 if let Some(i) = c.find("one poll per ") {
-                    poll_us = c[i + 13..].split_whitespace().next().and_then(|v| v.parse().ok());
+                    poll_us = c[i + 13..]
+                        .split_whitespace()
+                        .next()
+                        .and_then(|v| v.parse().ok());
                 }
                 continue;
             }
-            let (t, f) = line.split_once(',').with_context(|| format!("bad line {line}"))?;
+            let (t, f) = line
+                .split_once(',')
+                .with_context(|| format!("bad line {line}"))?;
             rows.push((t.parse()?, f.parse()?));
         }
         if rows.len() < 3 {
@@ -476,7 +600,8 @@ impl Stats {
         let seconds = (rows[rows.len() - 1].0 - rows[0].0) as f64 / 1e6;
         ms.sort_by(|a, b| a.total_cmp(b));
         // Nearest rank.
-        let pct = |p: f64| ms[((p / 100.0 * ms.len() as f64).ceil() as usize).clamp(1, ms.len()) - 1];
+        let pct =
+            |p: f64| ms[((p / 100.0 * ms.len() as f64).ceil() as usize).clamp(1, ms.len()) - 1];
         Ok(Stats {
             frames: rendered.round() as usize,
             merged,
@@ -499,7 +624,9 @@ impl Stats {
     }
 
     fn row(&self, name: &str) -> String {
-        let name = Path::new(name).file_name().map_or(name.to_string(), |n| n.to_string_lossy().replace(".frames.csv", ""));
+        let name = Path::new(name).file_name().map_or(name.to_string(), |n| {
+            n.to_string_lossy().replace(".frames.csv", "")
+        });
         format!(
             "{name:24} {:5.1} {:7} {:7} {:8.3} {:8.3} {:8.3} {:8.3} {:8.3} {:8.3} {:9.1} {:8.1} {:15.2} {:11.3} {:7}",
             self.seconds,
@@ -524,12 +651,44 @@ impl Stats {
 
 /// Config lines worth quoting: display mode, vsync and caps, scaling, the quality settings.
 const CONFIG_KEYS: &[&str] = &[
-    "r_mode_width", "r_mode_height", "r_mode_refresh", "r_fullscreen", "r_vsync", "r_scale_x", "r_scale_y", "r_aa", "r_ssao", "r_dof", "r_sunshafts",
-    "r_normal_maps", "r_texture_detail", "r_anisotropy_factor", "r_sun_shadow_quality", "r_sun_shadow_texture_size", "r_fake_shadows",
-    "r_interior_shadow", "r_cloud_shadows", "r_light_flares", "r_color_correction", "r_mirror_group", "r_mirror_view_distance",
-    "r_mirror_scale_x", "r_mirror_scale_y", "r_deferred_mirrors", "g_reflection", "g_reflection_scale", "g_grass_density", "g_veg_detail",
-    "g_traffic", "g_pedestrian", "g_lod_factor_traffic", "g_lod_factor_parked", "g_lod_factor_pedestrian", "g_light_distance_factor",
-    "g_light_span_factor", "g_hq_3d_scale",
+    "r_mode_width",
+    "r_mode_height",
+    "r_mode_refresh",
+    "r_fullscreen",
+    "r_vsync",
+    "r_scale_x",
+    "r_scale_y",
+    "r_aa",
+    "r_ssao",
+    "r_dof",
+    "r_sunshafts",
+    "r_normal_maps",
+    "r_texture_detail",
+    "r_anisotropy_factor",
+    "r_sun_shadow_quality",
+    "r_sun_shadow_texture_size",
+    "r_fake_shadows",
+    "r_interior_shadow",
+    "r_cloud_shadows",
+    "r_light_flares",
+    "r_color_correction",
+    "r_mirror_group",
+    "r_mirror_view_distance",
+    "r_mirror_scale_x",
+    "r_mirror_scale_y",
+    "r_deferred_mirrors",
+    "g_reflection",
+    "g_reflection_scale",
+    "g_grass_density",
+    "g_veg_detail",
+    "g_traffic",
+    "g_pedestrian",
+    "g_lod_factor_traffic",
+    "g_lod_factor_parked",
+    "g_lod_factor_pedestrian",
+    "g_light_distance_factor",
+    "g_light_span_factor",
+    "g_hq_3d_scale",
 ];
 
 fn report(mut args: Vec<String>) -> Result<()> {
@@ -539,7 +698,9 @@ fn report(mut args: Vec<String>) -> Result<()> {
     let mut sections = Vec::new();
     while let Some(s) = take(&mut args, "--section") {
         let mut it = s.splitn(3, '=');
-        let (Some(title), Some(dir), Some(shown)) = (it.next(), it.next(), it.next()) else { bail!("--section TITLE=RUN_DIR=NAME") };
+        let (Some(title), Some(dir), Some(shown)) = (it.next(), it.next(), it.next()) else {
+            bail!("--section TITLE=RUN_DIR=NAME")
+        };
         sections.push((title.to_string(), PathBuf::from(dir), shown.to_string()));
     }
     if sections.is_empty() {
@@ -547,7 +708,9 @@ fn report(mut args: Vec<String>) -> Result<()> {
     }
     let mut md = String::new();
     md.push_str("# Real-game frame-time baseline (ATS)\n\n");
-    md.push_str("Written by `wts-baseline report`; do not edit by hand. Every number here is measured.\n\n");
+    md.push_str(
+        "Written by `wts-baseline report`; do not edit by hand. Every number here is measured.\n\n",
+    );
     md.push_str("## Method and what the numbers are\n\n");
     md.push_str(&format!(
         "- The game runs through Roadwright's `rw-run` (preview of the stock map, `--start` on a road, hidden desktop, muted, its own home). The truck stands still; the view is the chase camera (bridge button `cam2`).\n\
@@ -568,7 +731,9 @@ fn report(mut args: Vec<String>) -> Result<()> {
         let mut poll: Vec<f64> = Vec::new();
         for s in &file.spots {
             let log = run_dir.join("logs").join(format!("{}.frames.csv", s.id));
-            let Ok(st) = Stats::of_log(&log) else { continue };
+            let Ok(st) = Stats::of_log(&log) else {
+                continue;
+            };
             md.push_str(&format!(
                 "| {} (`{}`) | {:.1}, {:.1}, {:.1} | {:.1} | {} | {:.1} | {} | {:.3} | {:.1} | {:.3} | {:.3} | {:.3} | {:.3} | {:.2} |\n",
                 s.name,
@@ -588,7 +753,10 @@ fn report(mut args: Vec<String>) -> Result<()> {
                 st.max,
                 st.worst_block
             ));
-            logs.push_str(&format!("- `{shown}/logs/{}.frames.csv`, picture `{shown}/shots/{}.png`\n", s.id, s.id));
+            logs.push_str(&format!(
+                "- `{shown}/logs/{}.frames.csv`, picture `{shown}/shots/{}.png`\n",
+                s.id, s.id
+            ));
             poll.extend(st.poll_us);
         }
         let mean_poll = poll.iter().sum::<f64>() / poll.len().max(1) as f64;
@@ -604,7 +772,9 @@ fn report(mut args: Vec<String>) -> Result<()> {
                 md.push_str(&format!("- {l}\n"));
             }
         }
-        md.push_str(&format!("\nLines of `{shown}/config.cfg` as the game left it after the last run:\n\n```\n"));
+        md.push_str(&format!(
+            "\nLines of `{shown}/config.cfg` as the game left it after the last run:\n\n```\n"
+        ));
         let cfg = std::fs::read_to_string(run_dir.join("config.cfg")).unwrap_or_default();
         for key in CONFIG_KEYS {
             if let Some(l) = cfg.lines().find(|l| l.starts_with(&format!("uset {key} "))) {
@@ -613,7 +783,10 @@ fn report(mut args: Vec<String>) -> Result<()> {
             }
         }
         // Anything that looks like a frame cap, whatever its name.
-        for l in cfg.lines().filter(|l| l.starts_with("uset t_l") || l.starts_with("uset g_fps")) {
+        for l in cfg
+            .lines()
+            .filter(|l| l.starts_with("uset t_l") || l.starts_with("uset g_fps"))
+        {
             md.push_str(l.trim_end());
             md.push('\n');
         }
@@ -634,7 +807,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("wts-baseline-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("x.frames.csv");
-        std::fs::write(&p, "# one poll per 100 us\n0,10\n4000,11\n8000,12\n20000,14\n").unwrap();
+        std::fs::write(
+            &p,
+            "# one poll per 100 us\n0,10\n4000,11\n8000,12\n20000,14\n",
+        )
+        .unwrap();
         let s = Stats::of_log(&p).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!((s.frames, s.merged), (4, 1));
@@ -646,12 +823,24 @@ mod tests {
 
     #[test]
     fn frame_counter_is_read_from_a_status_line() {
-        assert_eq!(number_after("{\"reply\":\"status\",\"frames\":1234,\"hooks\":[]}", "\"frames\":"), Some(1234));
+        assert_eq!(
+            number_after(
+                "{\"reply\":\"status\",\"frames\":1234,\"hooks\":[]}",
+                "\"frames\":"
+            ),
+            Some(1234)
+        );
     }
 
     #[test]
     fn heading_follows_the_forward_vector() {
-        let s = Spot { id: String::new(), name: String::new(), kind: String::new(), pos: [0.0; 3], forward: [1.0, 0.0] };
+        let s = Spot {
+            id: String::new(),
+            name: String::new(),
+            kind: String::new(),
+            pos: [0.0; 3],
+            forward: [1.0, 0.0],
+        };
         assert_eq!(s.heading_deg(), 90.0);
     }
 }

@@ -11,7 +11,8 @@ pub const VEHICLE_CACHE_REFRESH: f32 = 5.0;
 /// `spawn_frequency_bias`: the spawn timer draw range.
 pub const SPAWN_FREQUENCY_BIAS: [f32; 2] = [0.5, 1.5];
 /// `spawn_frequency_speed_factors`: (camera ground speed m/s, factor), after (0, 1).
-pub const SPAWN_FREQUENCY_SPEED_FACTORS: [[f32; 2]; 4] = [[5.556, 1.0], [25.0, 2.0], [55.556, 3.0], [83.333, 4.0]];
+pub const SPAWN_FREQUENCY_SPEED_FACTORS: [[f32; 2]; 4] =
+    [[5.556, 1.0], [25.0, 2.0], [55.556, 3.0], [83.333, 4.0]];
 pub const SPAWN_DISTANCE_FORWARD: f32 = 600.0;
 pub const SPAWN_DISTANCE_BACKWARD: f32 = 200.0;
 pub const SPAWN_DISTANCE_MIN: f32 = 80.0;
@@ -88,10 +89,31 @@ pub struct TypeDefaults {
 }
 
 impl TypeDefaults {
-    pub const TRUCK: TypeDefaults = TypeDefaults { max_speed: 25.0, mass: 10_500.0, engine_power: 330.0, deceleration_limit: 7.0, safe_distance: 0.8, suspension_coef: 0.6 };
-    pub const BUS: TypeDefaults = TypeDefaults { max_speed: 27.78, mass: 15_000.0, engine_power: 200.0, deceleration_limit: 8.0, safe_distance: 0.8, suspension_coef: 0.6 };
+    pub const TRUCK: TypeDefaults = TypeDefaults {
+        max_speed: 25.0,
+        mass: 10_500.0,
+        engine_power: 330.0,
+        deceleration_limit: 7.0,
+        safe_distance: 0.8,
+        suspension_coef: 0.6,
+    };
+    pub const BUS: TypeDefaults = TypeDefaults {
+        max_speed: 27.78,
+        mass: 15_000.0,
+        engine_power: 200.0,
+        deceleration_limit: 8.0,
+        safe_distance: 0.8,
+        suspension_coef: 0.6,
+    };
     /// Car, tram, train and every other class.
-    pub const OTHER: TypeDefaults = TypeDefaults { max_speed: 41.67, mass: 1500.0, engine_power: 70.0, deceleration_limit: 9.0, safe_distance: 0.6, suspension_coef: 0.6 };
+    pub const OTHER: TypeDefaults = TypeDefaults {
+        max_speed: 41.67,
+        mass: 1500.0,
+        engine_power: 70.0,
+        deceleration_limit: 9.0,
+        safe_distance: 0.6,
+        suspension_coef: 0.6,
+    };
 }
 
 /// `lerp(a, b, t) = a + (b - a) t`.

@@ -1,8 +1,12 @@
 //! Decodes saves, checks the BSII round trip, and prints a structure/unit census.
 //! `--struct=<name>` also prints that structure's field types and names.
 fn main() {
-    let (opts, files): (Vec<String>, Vec<String>) = std::env::args().skip(1).partition(|a| a.starts_with("--"));
-    let want: Vec<&str> = opts.iter().filter_map(|o| o.strip_prefix("--struct=")).collect();
+    let (opts, files): (Vec<String>, Vec<String>) =
+        std::env::args().skip(1).partition(|a| a.starts_with("--"));
+    let want: Vec<&str> = opts
+        .iter()
+        .filter_map(|o| o.strip_prefix("--struct="))
+        .collect();
     for f in files {
         let b = std::fs::read(&f).unwrap();
         let d = match wts_save::container::decode(&b) {

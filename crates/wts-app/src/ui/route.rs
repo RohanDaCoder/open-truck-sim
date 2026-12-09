@@ -15,7 +15,8 @@ use wts_render::overlay::{LineView, Overlay, TextBuf};
 /// hud-complete.md 4.7: the active route's colour, `map_data` field `navigation_current_color`, code default
 /// `FF0C42DF` (ABGR, so #DF420C), which the stock `/def/map_data.sii` does not set. Measured #DE430B to #E0430C.
 pub const COLOR: [u8; 4] = [0xDF, 0x42, 0x0C, 255];
-static NAVIGATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::from_le_bytes(COLOR));
+static NAVIGATION: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(u32::from_le_bytes(COLOR));
 
 /// Sets the route's color from the game's map data (`map.rs`, `MapStyle`).
 pub fn set_color(c: [u8; 4]) {
@@ -24,7 +25,9 @@ pub fn set_color(c: [u8; 4]) {
 
 /// The route's color.
 pub fn color() -> [u8; 4] {
-    NAVIGATION.load(std::sync::atomic::Ordering::Relaxed).to_le_bytes()
+    NAVIGATION
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .to_le_bytes()
 }
 /// Line pieces drawn at most in one map.
 const MAX_PIECES: usize = 2400;
@@ -59,7 +62,14 @@ pub fn set_count() -> u64 {
 pub fn set(line: Option<Arc<Line>>, target: [f64; 2]) {
     SET_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut g) = SHOWN.lock() {
-        *g = line.map(|line| Shown { line, segment: 0, row: TextBuf::new(), target, show_line: true, left: (0.0, 0.0, true) });
+        *g = line.map(|line| Shown {
+            line,
+            segment: 0,
+            row: TextBuf::new(),
+            target,
+            show_line: true,
+            left: (0.0, 0.0, true),
+        });
     }
 }
 
@@ -83,7 +93,14 @@ pub fn progress(segment: usize, seconds: f64, metres: f64, miles: bool, name: &s
         s.left = (seconds, metres, miles);
         s.row.clear();
         let minutes = gps_shown::minutes(seconds);
-        let _ = write!(s.row, " {}h {:02}min   {} {}   {name}", minutes / 60, minutes % 60, gps_shown::strip_distance(metres, miles), unit(miles));
+        let _ = write!(
+            s.row,
+            " {}h {:02}min   {} {}   {name}",
+            minutes / 60,
+            minutes % 60,
+            gps_shown::strip_distance(metres, miles),
+            unit(miles)
+        );
     }
 }
 
@@ -117,7 +134,12 @@ pub fn take_map() -> Option<(bool, [f64; 2], f64)> {
 fn clip(a: [f32; 2], b: [f32; 2], r: [f32; 4]) -> Option<([f32; 2], [f32; 2])> {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let (mut t0, mut t1) = (0.0f32, 1.0f32);
-    for (p, q) in [(-dx, a[0] - r[0]), (dx, r[0] + r[2] - a[0]), (-dy, a[1] - r[1]), (dy, r[1] + r[3] - a[1])] {
+    for (p, q) in [
+        (-dx, a[0] - r[0]),
+        (dx, r[0] + r[2] - a[0]),
+        (-dy, a[1] - r[1]),
+        (dy, r[1] + r[3] - a[1]),
+    ] {
         if p == 0.0 {
             if q < 0.0 {
                 return None;
@@ -131,13 +153,24 @@ fn clip(a: [f32; 2], b: [f32; 2], r: [f32; 4]) -> Option<([f32; 2], [f32; 2])> {
             }
         }
     }
-    (t0 < t1).then(|| ([a[0] + dx * t0, a[1] + dy * t0], [a[0] + dx * t1, a[1] + dy * t1]))
+    (t0 < t1).then(|| {
+        (
+            [a[0] + dx * t0, a[1] + dy * t0],
+            [a[0] + dx * t1, a[1] + dy * t1],
+        )
+    })
 }
 
 /// Walks the line from segment `first` on, as pieces in window pixels clipped to
 /// `inner`, and gives each to `emit` (start, end). Points closer together on
 /// screen than a step are joined; the step grows until the pieces fit.
-fn pieces(pts: &[[f32; 2]], first: usize, to_px: &dyn Fn(f32, f32) -> [f32; 2], inner: [f32; 4], emit: &mut dyn FnMut([f32; 2], [f32; 2])) {
+fn pieces(
+    pts: &[[f32; 2]],
+    first: usize,
+    to_px: &dyn Fn(f32, f32) -> [f32; 2],
+    inner: [f32; 4],
+    emit: &mut dyn FnMut([f32; 2], [f32; 2]),
+) {
     let mut step = 2.5f32;
     loop {
         let (mut last, mut count) = (to_px(pts[first][0], pts[first][1]), 0usize);
@@ -178,18 +211,37 @@ pub fn draw(o: &mut Overlay, view: &LineView, half: f32, mark: f32) {
     let pts = &s.line.pts;
     let (cos, sin) = (view.turn.cos(), view.turn.sin());
     let to_px = |x: f32, z: f32| {
-        let (dx, dy) = ((x - view.center[0]) * view.zoom, (z - view.center[1]) * view.zoom);
-        [view.origin[0] + dx * cos - dy * sin, view.origin[1] + dx * sin + dy * cos]
+        let (dx, dy) = (
+            (x - view.center[0]) * view.zoom,
+            (z - view.center[1]) * view.zoom,
+        );
+        [
+            view.origin[0] + dx * cos - dy * sin,
+            view.origin[1] + dx * sin + dy * cos,
+        ]
     };
     // The line keeps inside the map by its own half width.
-    let inner = [view.clip[0] + half, view.clip[1] + half, (view.clip[2] - 2.0 * half).max(0.0), (view.clip[3] - 2.0 * half).max(0.0)];
+    let inner = [
+        view.clip[0] + half,
+        view.clip[1] + half,
+        (view.clip[2] - 2.0 * half).max(0.0),
+        (view.clip[3] - 2.0 * half).max(0.0),
+    ];
     if pts.len() >= 2 && s.show_line {
         let first = s.segment.min(pts.len() - 2);
         pieces(pts, first, &to_px, inner, &mut |a, b| {
             let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
             let len = dx.hypot(dy).max(1e-6);
             let (nx, ny) = (-dy / len * half, dx / len * half);
-            o.solid([[a[0] + nx, a[1] + ny], [b[0] + nx, b[1] + ny], [a[0] - nx, a[1] - ny], [b[0] - nx, b[1] - ny]], color());
+            o.solid(
+                [
+                    [a[0] + nx, a[1] + ny],
+                    [b[0] + nx, b[1] + ny],
+                    [a[0] - nx, a[1] - ny],
+                    [b[0] - nx, b[1] - ny],
+                ],
+                color(),
+            );
             // A square over the joint closes the notch a bend leaves between two pieces.
             o.rect(b[0] - half, b[1] - half, 2.0 * half, 2.0 * half, color());
         });
@@ -197,8 +249,18 @@ pub fn draw(o: &mut Overlay, view: &LineView, half: f32, mark: f32) {
     // The destination: a white square with a dark rim, when it is inside the map.
     let t = to_px(s.target[0] as f32, s.target[1] as f32);
     let d = mark * 1.6;
-    if t[0] - d >= view.clip[0] && t[1] - d >= view.clip[1] && t[0] + d <= view.clip[0] + view.clip[2] && t[1] + d <= view.clip[1] + view.clip[3] {
-        o.rect(t[0] - d - 1.0, t[1] - d - 1.0, 2.0 * d + 2.0, 2.0 * d + 2.0, [20, 20, 20, 255]);
+    if t[0] - d >= view.clip[0]
+        && t[1] - d >= view.clip[1]
+        && t[0] + d <= view.clip[0] + view.clip[2]
+        && t[1] + d <= view.clip[1] + view.clip[3]
+    {
+        o.rect(
+            t[0] - d - 1.0,
+            t[1] - d - 1.0,
+            2.0 * d + 2.0,
+            2.0 * d + 2.0,
+            [20, 20, 20, 255],
+        );
         o.rect(t[0] - d, t[1] - d, 2.0 * d, 2.0 * d, [255, 255, 255, 255]);
         o.rect(t[0] - d * 0.5, t[1] - d * 0.5, d, d, color());
     }
@@ -226,7 +288,9 @@ fn draw_tilted(o: &mut Overlay, view: &LineView, s: &Shown, half: f32, mark: f32
             if view.depth(ends.0) > FAR && view.depth(ends.1) > FAR {
                 continue;
             }
-            let Some((a, b)) = view.in_front(ends.0, ends.1) else { continue };
+            let Some((a, b)) = view.in_front(ends.0, ends.1) else {
+                continue;
+            };
             if count == MAX_PIECES {
                 break;
             }
@@ -234,8 +298,18 @@ fn draw_tilted(o: &mut Overlay, view: &LineView, s: &Shown, half: f32, mark: f32
             let len = dx.hypot(dy).max(1e-6);
             let (ax, ay) = (dx / len * half, dy / len * half);
             // Half a width past each end closes the notch a bend leaves between two pieces.
-            let corner = |p: [f32; 2], along: f32, side: f32| view.window([p[0] + ax * along * 0.5 - ay * side, p[1] + ay * along * 0.5 + ax * side]);
-            if let (Some(c0), Some(c1), Some(c2), Some(c3)) = (corner(a, -1.0, 1.0), corner(b, 1.0, 1.0), corner(a, -1.0, -1.0), corner(b, 1.0, -1.0)) {
+            let corner = |p: [f32; 2], along: f32, side: f32| {
+                view.window([
+                    p[0] + ax * along * 0.5 - ay * side,
+                    p[1] + ay * along * 0.5 + ax * side,
+                ])
+            };
+            if let (Some(c0), Some(c1), Some(c2), Some(c3)) = (
+                corner(a, -1.0, 1.0),
+                corner(b, 1.0, 1.0),
+                corner(a, -1.0, -1.0),
+                corner(b, 1.0, -1.0),
+            ) {
                 o.solid([c0, c1, c2, c3], color());
                 count += 1;
             }
@@ -243,8 +317,18 @@ fn draw_tilted(o: &mut Overlay, view: &LineView, s: &Shown, half: f32, mark: f32
     }
     if let Some(t) = view.window(view.ground([s.target[0] as f32, s.target[1] as f32])) {
         let d = mark * 1.6;
-        if t[0] - d >= view.clip[0] && t[1] - d >= view.clip[1] && t[0] + d <= view.clip[0] + view.clip[2] && t[1] + d <= view.clip[1] + view.clip[3] {
-            o.rect(t[0] - d - 1.0, t[1] - d - 1.0, 2.0 * d + 2.0, 2.0 * d + 2.0, [20, 20, 20, 255]);
+        if t[0] - d >= view.clip[0]
+            && t[1] - d >= view.clip[1]
+            && t[0] + d <= view.clip[0] + view.clip[2]
+            && t[1] + d <= view.clip[1] + view.clip[3]
+        {
+            o.rect(
+                t[0] - d - 1.0,
+                t[1] - d - 1.0,
+                2.0 * d + 2.0,
+                2.0 * d + 2.0,
+                [20, 20, 20, 255],
+            );
             o.rect(t[0] - d, t[1] - d, 2.0 * d, 2.0 * d, [255, 255, 255, 255]);
             o.rect(t[0] - d * 0.5, t[1] - d * 0.5, d, d, color());
         }
@@ -259,14 +343,22 @@ mod tests {
     #[test]
     fn clip_keeps_the_part_inside() {
         let r = [10.0, 10.0, 100.0, 50.0];
-        assert_eq!(clip([0.0, 20.0], [200.0, 20.0], r), Some(([10.0, 20.0], [110.0, 20.0])));
+        assert_eq!(
+            clip([0.0, 20.0], [200.0, 20.0], r),
+            Some(([10.0, 20.0], [110.0, 20.0]))
+        );
         assert_eq!(clip([0.0, 0.0], [5.0, 100.0], r), None);
-        assert_eq!(clip([20.0, 20.0], [30.0, 30.0], r), Some(([20.0, 20.0], [30.0, 30.0])));
+        assert_eq!(
+            clip([20.0, 20.0], [30.0, 30.0], r),
+            Some(([20.0, 20.0], [30.0, 30.0]))
+        );
     }
 
     fn collect(pts: &[[f32; 2]], first: usize, inner: [f32; 4]) -> Vec<([f32; 2], [f32; 2])> {
         let mut out = Vec::new();
-        pieces(pts, first, &|x, z| [x, z], inner, &mut |a, b| out.push((a, b)));
+        pieces(pts, first, &|x, z| [x, z], inner, &mut |a, b| {
+            out.push((a, b))
+        });
         out
     }
 
@@ -280,7 +372,10 @@ mod tests {
         assert_eq!(p.last().map(|p| p.1), Some([120.0, 50.0]));
         // After the last segment's start only that segment is left.
         let p = collect(&pts, 2, all);
-        assert_eq!((p.first().map(|p| p.0), p.last().map(|p| p.1)), (Some([80.0, 50.0]), Some([120.0, 50.0])));
+        assert_eq!(
+            (p.first().map(|p| p.0), p.last().map(|p| p.1)),
+            (Some([80.0, 50.0]), Some([120.0, 50.0]))
+        );
     }
 
     #[test]
@@ -293,7 +388,9 @@ mod tests {
     #[test]
     fn a_long_line_is_joined_into_a_bounded_number_of_pieces() {
         // 60000 points a pixel apart: more than the budget, so the step grows.
-        let pts: Vec<[f32; 2]> = (0..60_000).map(|i| [i as f32, 10.0 + (i % 2) as f32 * 0.1]).collect();
+        let pts: Vec<[f32; 2]> = (0..60_000)
+            .map(|i| [i as f32, 10.0 + (i % 2) as f32 * 0.1])
+            .collect();
         let p = collect(&pts, 0, [0.0, 0.0, 70_000.0, 100.0]);
         assert!(p.len() <= super::MAX_PIECES, "{}", p.len());
         assert!(!p.is_empty());

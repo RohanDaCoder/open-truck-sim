@@ -22,8 +22,8 @@
 
 use std::fmt::Write;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use anyhow::Result;
@@ -89,8 +89,14 @@ pub fn notice(text: &str) {
 
 /// [`notice`] with formatting: `hud::notice_fmt(format_args!("teleported to {city}"))`.
 pub fn notice_fmt(args: std::fmt::Arguments<'_>) {
-    let Ok(mut guard) = NOTICES.lock() else { return };
-    let q = guard.get_or_insert_with(|| Notices { lines: std::array::from_fn(|_| TextBuf::new()), first: 0, len: 0 });
+    let Ok(mut guard) = NOTICES.lock() else {
+        return;
+    };
+    let q = guard.get_or_insert_with(|| Notices {
+        lines: std::array::from_fn(|_| TextBuf::new()),
+        first: 0,
+        len: 0,
+    });
     if q.len == NOTICE_CAPACITY {
         q.first = (q.first + 1) % NOTICE_CAPACITY;
         q.len -= 1;
@@ -126,8 +132,12 @@ pub fn clear_notices() {
 
 /// Takes the oldest waiting notice into `out`; false when none waits.
 fn next_notice(out: &mut TextBuf<NOTICE_BYTES>) -> (bool, usize) {
-    let Ok(mut guard) = NOTICES.lock() else { return (false, 0) };
-    let Some(q) = guard.as_mut() else { return (false, 0) };
+    let Ok(mut guard) = NOTICES.lock() else {
+        return (false, 0);
+    };
+    let Some(q) = guard.as_mut() else {
+        return (false, 0);
+    };
     if q.len == 0 {
         return (false, 0);
     }
@@ -139,7 +149,16 @@ fn next_notice(out: &mut TextBuf<NOTICE_BYTES>) -> (bool, usize) {
 }
 
 /// What the keys and the mouse asked of the route advisor and the world map since the last frame, and whether the left button is down.
-static INPUT: Mutex<(UiInput, bool)> = Mutex::new((UiInput { map_toggle: false, zoom_cycle: false, wheel: 0.0, drag: [0.0; 2], cursor: [0.0; 2] }, false));
+static INPUT: Mutex<(UiInput, bool)> = Mutex::new((
+    UiInput {
+        map_toggle: false,
+        zoom_cycle: false,
+        wheel: 0.0,
+        drag: [0.0; 2],
+        cursor: [0.0; 2],
+    },
+    false,
+));
 
 /// A window event that is not a key: the mouse pans and zooms the world map.
 pub fn window_event(event: &WindowEvent) {
@@ -148,11 +167,18 @@ pub fn window_event(event: &WindowEvent) {
         WindowEvent::CursorMoved { position, .. } => {
             let p = [position.x as f32, position.y as f32];
             if g.1 {
-                g.0.drag = [g.0.drag[0] + p[0] - g.0.cursor[0], g.0.drag[1] + p[1] - g.0.cursor[1]];
+                g.0.drag = [
+                    g.0.drag[0] + p[0] - g.0.cursor[0],
+                    g.0.drag[1] + p[1] - g.0.cursor[1],
+                ];
             }
             g.0.cursor = p;
         }
-        WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => g.1 = *state == ElementState::Pressed,
+        WindowEvent::MouseInput {
+            state,
+            button: MouseButton::Left,
+            ..
+        } => g.1 = *state == ElementState::Pressed,
         WindowEvent::MouseWheel { delta, .. } => {
             g.0.wheel += match delta {
                 MouseScrollDelta::LineDelta(_, y) => *y,
@@ -164,9 +190,14 @@ pub fn window_event(event: &WindowEvent) {
 }
 
 fn take_input() -> UiInput {
-    let Ok(mut g) = INPUT.lock() else { return UiInput::default() };
+    let Ok(mut g) = INPUT.lock() else {
+        return UiInput::default();
+    };
     let taken = g.0;
-    g.0 = UiInput { cursor: taken.cursor, ..UiInput::default() };
+    g.0 = UiInput {
+        cursor: taken.cursor,
+        ..UiInput::default()
+    };
     taken
 }
 
@@ -242,7 +273,15 @@ fn text_sizes(height: u32) -> [f32; 3] {
 
 impl Hud {
     /// `window` is the window's size in pixels; `game` the game folder (ETS2 gets km/h).
-    pub fn new(r: &mut Renderer, window: (u32, u32), spec: &TruckSpec, game: &Path, vfs: &Arc<Vfs>, graph: &Graph, at: [f64; 3]) -> Hud {
+    pub fn new(
+        r: &mut Renderer,
+        window: (u32, u32),
+        spec: &TruckSpec,
+        game: &Path,
+        vfs: &Arc<Vfs>,
+        graph: &Graph,
+        at: [f64; 3],
+    ) -> Hud {
         let mode = std::env::var("OTS_HUD").unwrap_or_default();
         if mode == "0" || HIDE.load(Ordering::Relaxed) {
             return Hud { inner: None };
@@ -252,14 +291,18 @@ impl Hud {
             notice("teleported to Reno (test notice)");
         }
         let height = window.1.max(1);
-        let mut overlay = match system_font().and_then(|font| Overlay::new(r, &font, &text_sizes(height))) {
-            Ok(o) => o,
-            Err(e) => {
-                eprintln!("ots play: no dashboard: {e:#}");
-                return Hud { inner: None };
-            }
-        };
-        let metric = crate::hud_stock::feed::metric(game.join("bin/win_x64/eurotrucks2.exe").is_file() || game.to_string_lossy().to_lowercase().contains("euro truck")); // HUD lane: g_mph of the profile, else the game's default
+        let mut overlay =
+            match system_font().and_then(|font| Overlay::new(r, &font, &text_sizes(height))) {
+                Ok(o) => o,
+                Err(e) => {
+                    eprintln!("ots play: no dashboard: {e:#}");
+                    return Hud { inner: None };
+                }
+            };
+        let metric = crate::hud_stock::feed::metric(
+            game.join("bin/win_x64/eurotrucks2.exe").is_file()
+                || game.to_string_lossy().to_lowercase().contains("euro truck"),
+        ); // HUD lane: g_mph of the profile, else the game's default
         let rpm_limit = spec.engine.rpm_limit.max(500.0);
         let adviser = match Adviser::new(vfs, game, &mut overlay, r, graph, rpm_limit, metric) {
             Ok(mut a) => {
@@ -268,7 +311,10 @@ impl Hud {
                 // metres from the truck and sets the metres per design unit (pictures of a pan and zoom).
                 if let Some(rest) = mode.strip_prefix("map") {
                     a.open_map(at);
-                    let mut n = rest.trim_start_matches(':').split(',').filter_map(|v| v.trim().parse::<f64>().ok());
+                    let mut n = rest
+                        .trim_start_matches(':')
+                        .split(',')
+                        .filter_map(|v| v.trim().parse::<f64>().ok());
                     if let (Some(east), Some(south), Some(scale)) = (n.next(), n.next(), n.next()) {
                         a.place_map(east, south, scale.clamp(1.0, 400.0));
                     }
@@ -276,7 +322,9 @@ impl Hud {
                 Some(a)
             }
             Err(e) => {
-                eprintln!("ots play: plain dashboard, the game's route advisor did not load: {e:#}");
+                eprintln!(
+                    "ots play: plain dashboard, the game's route advisor did not load: {e:#}"
+                );
                 None
             }
         };
@@ -317,8 +365,18 @@ impl Hud {
 
     /// Builds this frame's dashboard. `window` is the swapchain size, `dt`
     /// the last frame's time in seconds, `gpu_ms` the scene's GPU time.
-    pub fn frame(&mut self, r: &mut Renderer, window: (u32, u32), s: &TruckState, graph: &Graph, dt: f64, gpu_ms: f64) -> Result<()> {
-        let Some(h) = self.inner.as_mut() else { return Ok(()) };
+    pub fn frame(
+        &mut self,
+        r: &mut Renderer,
+        window: (u32, u32),
+        s: &TruckState,
+        graph: &Graph,
+        dt: f64,
+        gpu_ms: f64,
+    ) -> Result<()> {
+        let Some(h) = self.inner.as_mut() else {
+            return Ok(());
+        };
         if window.0 == 0 || window.1 == 0 {
             return Ok(());
         }
@@ -373,7 +431,11 @@ impl Inner {
         let px = |v: f32| (v * u).round();
         let o = &mut self.overlay;
         o.begin(w, h);
-        let (small, medium, big) = (o.line_height(SMALL), o.line_height(MEDIUM), o.line_height(BIG));
+        let (small, medium, big) = (
+            o.line_height(SMALL),
+            o.line_height(MEDIUM),
+            o.line_height(BIG),
+        );
         let (pad, m) = (px(24.0), px(14.0));
         let mut buf: TextBuf<128> = TextBuf::new();
         let input = take_input();
@@ -382,7 +444,10 @@ impl Inner {
         let covered = COVERED.load(Ordering::Relaxed);
         if let Some(a) = self.adviser.as_mut().filter(|_| !covered) {
             let hours = f32::from_bits(WORLD_HOURS.load(Ordering::Relaxed));
-            a.set_world((!hours.is_nan()).then_some(hours), WORLD_LIGHTS.load(Ordering::Relaxed));
+            a.set_world(
+                (!hours.is_nan()).then_some(hours),
+                WORLD_LIGHTS.load(Ordering::Relaxed),
+            );
             a.draw(o, (w, h), s, graph, dt, input);
             map_open = a.map_open();
         }
@@ -390,76 +455,116 @@ impl Inner {
         self.mirror.draw(o, (w, h));
         // Read once: on Windows every `var_os` call allocates the wide name, and this runs every frame.
         static NOTICE_TEST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let notice_test = *NOTICE_TEST.get_or_init(|| std::env::var_os("OTS_NOTICE_TEST").is_some());
-        self.notices.update(dt, crate::brakes::engine_running() && !notice_test);
+        let notice_test =
+            *NOTICE_TEST.get_or_init(|| std::env::var_os("OTS_NOTICE_TEST").is_some());
+        self.notices
+            .update(dt, crate::brakes::engine_running() && !notice_test);
         self.notices.draw(o, (w, h), SMALL, MEDIUM);
 
         // ---- the plain dashboard, bottom right, when the game's own did not load
         let x0 = w - pad - px(380.0);
         if !stock {
-        let panel_w = px(380.0);
-        let bar_h = px(14.0);
-        let panel_h = m + big + px(4.0) + bar_h + px(5.0) + small + px(8.0) + small + m;
-        let y0 = h - pad - panel_h;
-        let (left, right) = (x0 + m, x0 + panel_w - m);
-        o.rect(x0, y0, panel_w, panel_h, PANEL);
-        let mut y = y0 + m;
-        // Range and gear.
-        let shifting = s.flags & 1 != 0;
-        match s.gear {
-            g if g < 0 => drop(buf.write_str("R")),
-            0 => drop(buf.write_str("N")),
-            g => drop(write!(buf, "D{g}")),
-        }
-        o.text(BIG, left, y, if shifting { DIM } else { TEXT }, buf.as_str());
-        // Speed, right-aligned, with its unit.
-        let (factor, unit) = if self.metric { (3.6, "km/h") } else { (2.236_936, "mph") };
-        let unit_w = o.text_width(SMALL, unit);
-        o.text(SMALL, right - unit_w, y + big - small - px(7.0), DIM, unit);
-        buf.clear();
-        let _ = write!(buf, "{:.0}", (f64::from(s.speed) * factor).abs());
-        let speed_w = o.text_width(BIG, buf.as_str());
-        o.text(BIG, right - unit_w - px(8.0) - speed_w, y, TEXT, buf.as_str());
-        y += big + px(4.0);
-        // The rpm bar: the part past the engine's limit is red.
-        let bar_w = right - left;
-        let at = |rpm: f32| (bar_w * (rpm / self.rpm_scale).clamp(0.0, 1.0)).round();
-        let limit_x = at(self.rpm_limit);
-        o.rect(left, y, bar_w, bar_h, [58, 62, 70, 255]);
-        o.rect(left + limit_x, y, bar_w - limit_x, bar_h, [120, 28, 24, 255]);
-        let fill = at(s.rpm);
-        o.rect(left, y, fill.min(limit_x), bar_h, TEXT);
-        if fill > limit_x {
-            o.rect(left + limit_x, y, fill - limit_x, bar_h, RED);
-        }
-        let mut mark = 500.0;
-        while mark < self.rpm_scale {
-            o.rect(left + at(mark) - px(1.0), y, px(2.0).max(1.0), bar_h, [8, 10, 14, 255]);
-            mark += 500.0;
-        }
-        y += bar_h + px(5.0);
-        buf.clear();
-        // The number sits right-aligned in a four-digit field, so "rpm" stays still.
-        let _ = write!(buf, "{:.0}", s.rpm.clamp(0.0, 9999.0));
-        let field = left + 4.0 * o.digit_width(SMALL);
-        o.text_right(SMALL, field, y, TEXT, buf.as_str());
-        o.text(SMALL, field, y, TEXT, " rpm");
-        buf.clear();
-        let _ = write!(buf, "limit {:.0}", self.rpm_limit);
-        let limit_w = o.text_width(SMALL, buf.as_str());
-        o.text(SMALL, right - limit_w, y, DIM, buf.as_str());
-        y += small + px(8.0);
-        // Lamps: parking brake, then the fuel placeholder.
-        let parking = s.flags & 2 != 0;
-        let label = "P BRAKE";
-        let lamp_w = o.text_width(SMALL, label) + px(12.0);
-        if parking {
-            o.rect(left, y - px(1.0), lamp_w, small + px(2.0), RED);
-        }
-        o.text(SMALL, left + px(6.0), y, if parking { [255, 255, 255, 255] } else { [128, 134, 144, 255] }, label);
-        let fuel = "FUEL  n/a";
-        let fuel_w = o.text_width(SMALL, fuel);
-        o.text(SMALL, right - fuel_w, y, DIM, fuel);
+            let panel_w = px(380.0);
+            let bar_h = px(14.0);
+            let panel_h = m + big + px(4.0) + bar_h + px(5.0) + small + px(8.0) + small + m;
+            let y0 = h - pad - panel_h;
+            let (left, right) = (x0 + m, x0 + panel_w - m);
+            o.rect(x0, y0, panel_w, panel_h, PANEL);
+            let mut y = y0 + m;
+            // Range and gear.
+            let shifting = s.flags & 1 != 0;
+            match s.gear {
+                g if g < 0 => drop(buf.write_str("R")),
+                0 => drop(buf.write_str("N")),
+                g => drop(write!(buf, "D{g}")),
+            }
+            o.text(
+                BIG,
+                left,
+                y,
+                if shifting { DIM } else { TEXT },
+                buf.as_str(),
+            );
+            // Speed, right-aligned, with its unit.
+            let (factor, unit) = if self.metric {
+                (3.6, "km/h")
+            } else {
+                (2.236_936, "mph")
+            };
+            let unit_w = o.text_width(SMALL, unit);
+            o.text(SMALL, right - unit_w, y + big - small - px(7.0), DIM, unit);
+            buf.clear();
+            let _ = write!(buf, "{:.0}", (f64::from(s.speed) * factor).abs());
+            let speed_w = o.text_width(BIG, buf.as_str());
+            o.text(
+                BIG,
+                right - unit_w - px(8.0) - speed_w,
+                y,
+                TEXT,
+                buf.as_str(),
+            );
+            y += big + px(4.0);
+            // The rpm bar: the part past the engine's limit is red.
+            let bar_w = right - left;
+            let at = |rpm: f32| (bar_w * (rpm / self.rpm_scale).clamp(0.0, 1.0)).round();
+            let limit_x = at(self.rpm_limit);
+            o.rect(left, y, bar_w, bar_h, [58, 62, 70, 255]);
+            o.rect(
+                left + limit_x,
+                y,
+                bar_w - limit_x,
+                bar_h,
+                [120, 28, 24, 255],
+            );
+            let fill = at(s.rpm);
+            o.rect(left, y, fill.min(limit_x), bar_h, TEXT);
+            if fill > limit_x {
+                o.rect(left + limit_x, y, fill - limit_x, bar_h, RED);
+            }
+            let mut mark = 500.0;
+            while mark < self.rpm_scale {
+                o.rect(
+                    left + at(mark) - px(1.0),
+                    y,
+                    px(2.0).max(1.0),
+                    bar_h,
+                    [8, 10, 14, 255],
+                );
+                mark += 500.0;
+            }
+            y += bar_h + px(5.0);
+            buf.clear();
+            // The number sits right-aligned in a four-digit field, so "rpm" stays still.
+            let _ = write!(buf, "{:.0}", s.rpm.clamp(0.0, 9999.0));
+            let field = left + 4.0 * o.digit_width(SMALL);
+            o.text_right(SMALL, field, y, TEXT, buf.as_str());
+            o.text(SMALL, field, y, TEXT, " rpm");
+            buf.clear();
+            let _ = write!(buf, "limit {:.0}", self.rpm_limit);
+            let limit_w = o.text_width(SMALL, buf.as_str());
+            o.text(SMALL, right - limit_w, y, DIM, buf.as_str());
+            y += small + px(8.0);
+            // Lamps: parking brake, then the fuel placeholder.
+            let parking = s.flags & 2 != 0;
+            let label = "P BRAKE";
+            let lamp_w = o.text_width(SMALL, label) + px(12.0);
+            if parking {
+                o.rect(left, y - px(1.0), lamp_w, small + px(2.0), RED);
+            }
+            o.text(
+                SMALL,
+                left + px(6.0),
+                y,
+                if parking {
+                    [255, 255, 255, 255]
+                } else {
+                    [128, 134, 144, 255]
+                },
+                label,
+            );
+            let fuel = "FUEL  n/a";
+            let fuel_w = o.text_width(SMALL, fuel);
+            o.text(SMALL, right - fuel_w, y, DIM, fuel);
         }
 
         // ---- the notice line, top centre: the next one is taken here, drawn below
@@ -492,17 +597,41 @@ impl Inner {
         self.since += dt;
         if self.since >= 0.25 {
             let n = f64::from(self.acc_n.max(1));
-            self.shown = [self.acc_ms / n, self.acc_worst, self.acc_gpu / n, o.gpu_ms()];
-            (self.acc_ms, self.acc_worst, self.acc_gpu, self.acc_n, self.since) = (0.0, 0.0, 0.0, 0, 0.0);
+            self.shown = [
+                self.acc_ms / n,
+                self.acc_worst,
+                self.acc_gpu / n,
+                o.gpu_ms(),
+            ];
+            (
+                self.acc_ms,
+                self.acc_worst,
+                self.acc_gpu,
+                self.acc_n,
+                self.since,
+            ) = (0.0, 0.0, 0.0, 0, 0.0);
         }
         if SHOW_TIMES.load(Ordering::Relaxed) {
             let [mean, worst, gpu, own] = self.shown;
             // Each number is right-aligned in its own field, so nothing moves as digits change.
             let cell = 5.0 * o.digit_width(SMALL);
-            let parts: [(&str, f64, usize); 5] = [("frame", mean, 1), (" ms    fps", 1000.0 / mean.max(1e-3), 0), ("    worst", worst, 1), (" ms    GPU", gpu, 1), (" ms    overlay", own, 2)];
-            let labels: f32 = parts.iter().map(|p| o.text_width(SMALL, p.0)).sum::<f32>() + o.text_width(SMALL, " ms");
+            let parts: [(&str, f64, usize); 5] = [
+                ("frame", mean, 1),
+                (" ms    fps", 1000.0 / mean.max(1e-3), 0),
+                ("    worst", worst, 1),
+                (" ms    GPU", gpu, 1),
+                (" ms    overlay", own, 2),
+            ];
+            let labels: f32 = parts.iter().map(|p| o.text_width(SMALL, p.0)).sum::<f32>()
+                + o.text_width(SMALL, " ms");
             let ty = pad + px(6.0);
-            o.rect(pad, pad, labels + 5.0 * cell + 2.0 * m, small + px(12.0), PANEL);
+            o.rect(
+                pad,
+                pad,
+                labels + 5.0 * cell + 2.0 * m,
+                small + px(12.0),
+                PANEL,
+            );
             let mut x = pad + m;
             for (label, value, decimals) in parts {
                 x = o.text(SMALL, x, ty, DIM, label) + cell;
@@ -514,7 +643,11 @@ impl Inner {
             readout = (pad + labels + 5.0 * cell + 2.0 * m, pad + small + px(12.0));
         }
         // ---- the key help: top left over the game's tachometer, bottom left beside the plain dashboard
-        let help_w = HELP.iter().map(|l| o.text_width(SMALL, l)).fold(0.0, f32::max) + 2.0 * m;
+        let help_w = HELP
+            .iter()
+            .map(|l| o.text_width(SMALL, l))
+            .fold(0.0, f32::max)
+            + 2.0 * m;
         let help_h = HELP.len() as f32 * (small + px(4.0)) + px(8.0);
         let help_y = match (stock, readout.1 > 0.0) {
             (true, true) => readout.1 + px(8.0),
@@ -523,13 +656,29 @@ impl Inner {
         };
         let help = SHOW_HELP.load(Ordering::Relaxed) && !map_open && !covered;
         if help {
-            o.rect(pad, help_y, help_w, help_h, if stock { [8, 10, 14, 150] } else { PANEL });
+            o.rect(
+                pad,
+                help_y,
+                help_w,
+                help_h,
+                if stock { [8, 10, 14, 150] } else { PANEL },
+            );
             for (i, line) in HELP.iter().enumerate() {
-                o.text(SMALL, pad + m, help_y + px(6.0) + i as f32 * (small + px(4.0)), if i == 0 { TEXT } else { DIM }, line);
+                o.text(
+                    SMALL,
+                    pad + m,
+                    help_y + px(6.0) + i as f32 * (small + px(4.0)),
+                    if i == 0 { TEXT } else { DIM },
+                    line,
+                );
             }
         }
         // What the notice keeps clear of at the top left: the readout, and the help under it.
-        let taken = if help && stock { (readout.0.max(pad + help_w), help_y + help_h) } else { readout };
+        let taken = if help && stock {
+            (readout.0.max(pad + help_w), help_y + help_h)
+        } else {
+            readout
+        };
         if self.notice_left > 0.0 {
             let fade = (self.notice_left / 0.4).clamp(0.0, 1.0) as f32;
             let alpha = |c: [u8; 4]| [c[0], c[1], c[2], (f32::from(c[3]) * fade) as u8];
@@ -537,9 +686,19 @@ impl Inner {
             let (bw, bh) = (tw + 2.0 * m, medium + px(12.0));
             let bx = ((w - bw) * 0.5).round();
             // Under the readout and the help when it would touch them.
-            let by = if bx < taken.0 + px(8.0) { taken.1 + px(8.0) } else { pad };
+            let by = if bx < taken.0 + px(8.0) {
+                taken.1 + px(8.0)
+            } else {
+                pad
+            };
             o.rect(bx, by, bw, bh, alpha(PANEL));
-            o.text(MEDIUM, bx + m, by + px(6.0), alpha(TEXT), self.notice.as_str());
+            o.text(
+                MEDIUM,
+                bx + m,
+                by + px(6.0),
+                alpha(TEXT),
+                self.notice.as_str(),
+            );
         }
     }
 }
@@ -550,6 +709,12 @@ pub fn shot_due(time_s: f64) -> bool {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static AT: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
     static TAKEN: AtomicU64 = AtomicU64::new(0);
-    let Some(at) = *AT.get_or_init(|| std::env::var("OTS_HUD_SHOT_AT").ok().and_then(|v| v.trim().parse().ok())) else { return false };
+    let Some(at) = *AT.get_or_init(|| {
+        std::env::var("OTS_HUD_SHOT_AT")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+    }) else {
+        return false;
+    };
     time_s >= at && TAKEN.swap(1, Relaxed) == 0
 }

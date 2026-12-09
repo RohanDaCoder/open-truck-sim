@@ -58,16 +58,28 @@ pub fn enabled() -> bool {
 /// The truck model's note of its interior's `dashboard_path` and `dashboard_drawable_size`.
 pub fn note(path: &str, size: Option<&str>) {
     let size = size.and_then(|s| {
-        let mut n = s.trim().trim_matches(|c| c == '(' || c == ')').split(',').filter_map(|v| v.trim().parse::<usize>().ok());
+        let mut n = s
+            .trim()
+            .trim_matches(|c| c == '(' || c == ')')
+            .split(',')
+            .filter_map(|v| v.trim().parse::<usize>().ok());
         Some((n.next()?, n.next()?))
     });
-    *FOUND.lock().unwrap() = Some((path.trim().trim_matches('"').to_string(), size.unwrap_or(SIZE)));
+    *FOUND.lock().unwrap() = Some((
+        path.trim().trim_matches('"').to_string(),
+        size.unwrap_or(SIZE),
+    ));
 }
 
 /// What the screen shows before its first picture is ready: the dark glass.
 pub fn placeholder() -> CookedTexture {
     let size = FOUND.lock().unwrap().as_ref().map_or(SIZE, |f| f.1);
-    cpu_ui::texture(size.0, size.1, [8u8, 8, 8, 255].repeat(size.0 * size.1), LEVELS)
+    cpu_ui::texture(
+        size.0,
+        size.1,
+        [8u8, 8, 8, 255].repeat(size.0 * size.1),
+        LEVELS,
+    )
 }
 
 struct Widget {
@@ -113,23 +125,42 @@ impl Dash {
     pub fn new(vfs: &Vfs) -> Option<Dash> {
         let (path, size) = FOUND.lock().unwrap().clone()?;
         let script = crate::ui::Script::load(vfs, &path).ok()?;
-        let stem = path.rsplit('/').next().unwrap_or("").trim_end_matches(".sii");
+        let stem = path
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(".sii");
         let mut templates = HashMap::new();
-        for file in [format!("/ui/template/dashboard_text.{stem}.sii"), "/ui/template/dashboard_text.sii".to_string()] {
+        for file in [
+            format!("/ui/template/dashboard_text.{stem}.sii"),
+            "/ui/template/dashboard_text.sii".to_string(),
+        ] {
             for u in wts_formats::defs::units(vfs, &file) {
                 if let Some(t) = u.get("text") {
-                    let name = u.name.strip_prefix(':').and_then(|r| r.split_once(" : ")).map_or(u.name.clone(), |(_, n)| n.trim().to_string());
+                    let name = u
+                        .name
+                        .strip_prefix(':')
+                        .and_then(|r| r.split_once(" : "))
+                        .map_or(u.name.clone(), |(_, n)| n.trim().to_string());
                     templates.insert(name, t.trim().trim_matches('"').to_string());
                 }
             }
         }
-        let page = std::env::var("OTS_DASH_PAGE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(7usize).clamp(1, 7);
+        let page = std::env::var("OTS_DASH_PAGE")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(7usize)
+            .clamp(1, 7);
         let widgets = script
             .elements
             .iter()
             .filter(|e| e.kind == "ui::text_common" || e.kind == "ui::text")
             .map(|e| {
-                let get = |k: &str| e.unit.get(k).map(|v| v.trim().trim_matches('"').to_string());
+                let get = |k: &str| {
+                    e.unit
+                        .get(k)
+                        .map(|v| v.trim().trim_matches('"').to_string())
+                };
                 Widget {
                     name: e.name.rsplit('.').next().unwrap_or("").to_string(),
                     parent: e.parent.rsplit('.').next().unwrap_or("").to_string(),
@@ -137,19 +168,48 @@ impl Dash {
                     value: get("value"),
                     template: get("look_template"),
                     rect: [e.coords[0], e.coords[3], e.coords[1], e.coords[2]],
-                    layer: e.unit.get("layer").and_then(|v| v.trim().parse().ok()).unwrap_or(0),
+                    layer: e
+                        .unit
+                        .get("layer")
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0),
                 }
             })
             .collect();
-        let painter = Painter { ui: Ui::default(), widgets, templates, size, page, dump: std::env::var("OTS_DASH_DUMP").ok() };
-        Some(Dash { painter: Arc::new(Mutex::new(painter)), driven: 0.0, last_time: f64::NAN, last_key: String::with_capacity(64), key: String::with_capacity(64), sent_at: f64::NEG_INFINITY, painting: None, pending: None })
+        let painter = Painter {
+            ui: Ui::default(),
+            widgets,
+            templates,
+            size,
+            page,
+            dump: std::env::var("OTS_DASH_DUMP").ok(),
+        };
+        Some(Dash {
+            painter: Arc::new(Mutex::new(painter)),
+            driven: 0.0,
+            last_time: f64::NAN,
+            last_key: String::with_capacity(64),
+            key: String::with_capacity(64),
+            sent_at: f64::NEG_INFINITY,
+            painting: None,
+            pending: None,
+        })
     }
 
     /// Called every frame from the play loop. When a shown value changed, a job paints the
     /// screen and a later frame uploads it; the frame thread only writes the values (no
     /// allocation while they stand). The screen is kept current from the chase camera too, so
     /// the first frame from the seat has it.
-    pub fn frame(&mut self, vfs: &Arc<Vfs>, jobs: &wts_jobs::Jobs, r: &mut Renderer, st: &TruckState, v: &Values, now: f64, seated: bool) {
+    pub fn frame(
+        &mut self,
+        vfs: &Arc<Vfs>,
+        jobs: &wts_jobs::Jobs,
+        r: &mut Renderer,
+        st: &TruckState,
+        v: &Values,
+        now: f64,
+        seated: bool,
+    ) {
         if seated {
             if self.last_time.is_finite() {
                 self.driven += f64::from(st.speed.abs()) * (now - self.last_time).clamp(0.0, 0.5);
@@ -196,7 +256,8 @@ impl Dash {
         let q = glam::Quat::from_array(st.orientation);
         let fwd = q * glam::Vec3::NEG_Z;
         let heading = fwd.x.atan2(-fwd.z).to_degrees().rem_euclid(360.0);
-        let compass = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][((heading + 22.5) / 45.0) as usize % 8];
+        let compass =
+            ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][((heading + 22.5) / 45.0) as usize % 8];
         let k = &mut self.key;
         k.clear();
         let _ = write!(k, "70|F\n{miles}\n");
@@ -208,7 +269,11 @@ impl Dash {
         // The hour the route advisor shows (its own clock while the world clock is off), else the world clock, else 1 pm.
         let m = clock_minutes(crate::hud::shown_hours().or(v.hours));
         let (hh, mm) = (m / 60, m % 60);
-        let _ = write!(k, "\n{miles}|mi\n0|hrs\n{compass}\n{}:{mm:02}", if hh % 12 == 0 { 12 } else { hh % 12 });
+        let _ = write!(
+            k,
+            "\n{miles}|mi\n0|hrs\n{compass}\n{}:{mm:02}",
+            if hh % 12 == 0 { 12 } else { hh % 12 }
+        );
     }
 }
 
@@ -223,7 +288,9 @@ impl Painter {
         let mut order: Vec<usize> = (0..self.widgets.len())
             .filter(|&i| {
                 let w = &self.widgets[i];
-                let shown = w.parent == "sharedisplay" || w.parent == page || !(w.parent.starts_with("display") || w.parent == "warning");
+                let shown = w.parent == "sharedisplay"
+                    || w.parent == page
+                    || !(w.parent.starts_with("display") || w.parent == "warning");
                 shown && w.name != "cc_i" && w.parent != "warning"
             })
             .collect();
@@ -244,12 +311,19 @@ impl Painter {
                 (Some(t), Some(value)) => {
                     let mut parts = value.split('|');
                     let (a, b) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-                    self.templates.get(t).map_or(String::new(), |tpl| tpl.replace("%0", a).replace("%1", b))
+                    self.templates
+                        .get(t)
+                        .map_or(String::new(), |tpl| tpl.replace("%0", a).replace("%1", b))
                 }
                 _ => w.markup.clone(),
             };
             let r = w.rect;
-            let rect = [r[0] * SUPER, (DESIGN[1] - r[3]) * SUPER, (r[2] - r[0]) * SUPER, (r[3] - r[1]) * SUPER];
+            let rect = [
+                r[0] * SUPER,
+                (DESIGN[1] - r[3]) * SUPER,
+                (r[2] - r[0]) * SUPER,
+                (r[3] - r[1]) * SUPER,
+            ];
             self.ui.markup(vfs, &mut canvas, &src, rect, SUPER);
         }
         canvas.reduce(self.size.0, self.size.1)

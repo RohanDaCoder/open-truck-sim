@@ -38,13 +38,22 @@ fn hex_name(profile_name: &str) -> String {
 
 /// The `profile_name` value of a decoded profile.sii text.
 fn profile_name_of(text: &str) -> Option<String> {
-    text.lines().find_map(|l| l.trim().strip_prefix("profile_name:").map(|v| v.trim().trim_matches('"').to_string()))
+    text.lines().find_map(|l| {
+        l.trim()
+            .strip_prefix("profile_name:")
+            .map(|v| v.trim().trim_matches('"').to_string())
+    })
 }
 
 /// The next free numbered slot: one above the highest plain number below 1,000,000
 /// (the console's 4294967295 is not a numbered slot).
 fn next_slot(existing: &[String]) -> u32 {
-    existing.iter().filter_map(|s| s.parse::<u32>().ok()).filter(|&n| n < 1_000_000).max().map_or(1, |n| n + 1)
+    existing
+        .iter()
+        .filter_map(|s| s.parse::<u32>().ok())
+        .filter(|&n| n < 1_000_000)
+        .max()
+        .map_or(1, |n| n + 1)
 }
 
 fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -58,7 +67,11 @@ fn yaw_of(dx: f64, dz: f64) -> f64 {
 
 /// `x;y;z` or `x;y;z;yaw`.
 fn parse_target(s: &str) -> Result<(Vec<f64>, [f64; 3])> {
-    let v: Vec<f64> = s.split(';').map(|p| p.trim().parse::<f64>()).collect::<Result<_, _>>().with_context(|| format!("target '{s}'"))?;
+    let v: Vec<f64> = s
+        .split(';')
+        .map(|p| p.trim().parse::<f64>())
+        .collect::<Result<_, _>>()
+        .with_context(|| format!("target '{s}'"))?;
     if v.len() != 3 && v.len() != 4 {
         bail!("target '{s}' is not x;y;z or x;y;z;yaw");
     }
@@ -67,7 +80,13 @@ fn parse_target(s: &str) -> Result<(Vec<f64>, [f64; 3])> {
 }
 
 fn target_line(v: &[f64]) -> String {
-    format!("cheat teleport {}", v.iter().map(|x| format!("{x:.2}")).collect::<Vec<_>>().join(";"))
+    format!(
+        "cheat teleport {}",
+        v.iter()
+            .map(|x| format!("{x:.2}"))
+            .collect::<Vec<_>>()
+            .join(";")
+    )
 }
 
 /// Tracks "speed 0 and position unchanged for `need` seconds".
@@ -84,7 +103,9 @@ impl Settle {
     fn push(&mut self, pos: [f64; 3], speed: f64, now: Instant) -> bool {
         let still = speed.abs() < 0.05;
         match self.anchor {
-            Some((a, t)) if still && dist3(a, pos) < 0.05 => now.duration_since(t).as_secs_f64() >= self.need,
+            Some((a, t)) if still && dist3(a, pos) < 0.05 => {
+                now.duration_since(t).as_secs_f64() >= self.need
+            }
             _ => {
                 self.anchor = Some((pos, now));
                 false
@@ -102,7 +123,15 @@ struct Args {
 
 impl Args {
     fn parse(raw: &[String]) -> Self {
-        const FLAGS: [&str; 7] = ["--no-verify", "--quit", "--all", "--launch", "--keep", "--no-roadcheck", "--exact"];
+        const FLAGS: [&str; 7] = [
+            "--no-verify",
+            "--quit",
+            "--all",
+            "--launch",
+            "--keep",
+            "--no-roadcheck",
+            "--exact",
+        ];
         let (mut pos, mut opts) = (vec![], vec![]);
         let mut i = 0;
         while i < raw.len() {
@@ -125,7 +154,10 @@ impl Args {
         self.opts.iter().any(|(o, _)| o == k)
     }
     fn val(&self, k: &str) -> Option<&str> {
-        self.opts.iter().find(|(o, _)| o == k).and_then(|(_, v)| v.as_deref())
+        self.opts
+            .iter()
+            .find(|(o, _)| o == k)
+            .and_then(|(_, v)| v.as_deref())
     }
     fn num(&self, k: &str, default: f64) -> f64 {
         self.val(k).and_then(|v| v.parse().ok()).unwrap_or(default)
@@ -133,13 +165,24 @@ impl Args {
 }
 
 fn run_root() -> PathBuf {
-    std::env::var_os("OTS_STOCK_RUN_ROOT").map_or_else(|| PathBuf::from("A:/dev/world-truck-sim/run"), PathBuf::from)
+    std::env::var_os("OTS_STOCK_RUN_ROOT").map_or_else(
+        || PathBuf::from("A:/dev/world-truck-sim/run"),
+        PathBuf::from,
+    )
 }
 
 fn home_dir(a: &Args) -> PathBuf {
-    let n = a.val("--home").map(str::to_string).or_else(|| std::env::var("OTS_STOCK_HOME").ok()).unwrap_or_else(|| "kit".into());
+    let n = a
+        .val("--home")
+        .map(str::to_string)
+        .or_else(|| std::env::var("OTS_STOCK_HOME").ok())
+        .unwrap_or_else(|| "kit".into());
     let p = PathBuf::from(&n);
-    if p.is_absolute() { p } else { run_root().join("stock-kit").join(n) }
+    if p.is_absolute() {
+        p
+    } else {
+        run_root().join("stock-kit").join(n)
+    }
 }
 
 fn profiles_dir(home: &Path) -> PathBuf {
@@ -175,7 +218,8 @@ fn sii_text(p: &Path) -> Result<String> {
     let b = std::fs::read(p).with_context(|| p.display().to_string())?;
     let d = wts_save::container::decode(&b).map_err(|e| anyhow!("{}: {e}", p.display()))?;
     if d.bytes.starts_with(b"BSII") {
-        let doc = wts_save::bsii::Document::parse(&d.bytes).map_err(|e| anyhow!("{}: {e}", p.display()))?;
+        let doc = wts_save::bsii::Document::parse(&d.bytes)
+            .map_err(|e| anyhow!("{}: {e}", p.display()))?;
         Ok(wts_save::text::to_text(&doc))
     } else {
         Ok(String::from_utf8_lossy(&d.bytes).into_owned())
@@ -197,7 +241,12 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
 
 /// Numbered slot folders and their names, sorted.
 fn slots_of(profile: &Path) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(profile.join("save")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let mut v: Vec<String> = std::fs::read_dir(profile.join("save"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
     v.sort();
     v
 }
@@ -205,7 +254,10 @@ fn slots_of(profile: &Path) -> Vec<String> {
 // ---------- manifest ----------
 
 fn read_manifest(profile: &Path) -> Value {
-    std::fs::read_to_string(profile.join(MANIFEST)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| json!({ "slots": {} }))
+    std::fs::read_to_string(profile.join(MANIFEST))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| json!({ "slots": {} }))
 }
 
 fn write_manifest(profile: &Path, m: &Value) -> Result<()> {
@@ -216,7 +268,11 @@ fn write_manifest(profile: &Path, m: &Value) -> Result<()> {
 fn slot_of_label(m: &Value, label: &str) -> Option<String> {
     let s = m.get("slots")?.as_object()?;
     // The newest entry with that label wins (highest slot number).
-    s.iter().filter(|(_, v)| v.get("label").and_then(Value::as_str) == Some(label)).filter_map(|(k, _)| k.parse::<u32>().ok()).max().map(|n| n.to_string())
+    s.iter()
+        .filter(|(_, v)| v.get("label").and_then(Value::as_str) == Some(label))
+        .filter_map(|(k, _)| k.parse::<u32>().ok())
+        .max()
+        .map(|n| n.to_string())
 }
 
 // ---------- driving rw-run ----------
@@ -228,8 +284,14 @@ struct Game {
 
 impl Game {
     fn new(home: &Path) -> Self {
-        let rw = std::env::var_os("OTS_STOCK_RW_RUN").map_or_else(|| run_root().join("ots-control/bin/rw-run.exe"), PathBuf::from);
-        Self { home: home.to_path_buf(), rw }
+        let rw = std::env::var_os("OTS_STOCK_RW_RUN").map_or_else(
+            || run_root().join("ots-control/bin/rw-run.exe"),
+            PathBuf::from,
+        );
+        Self {
+            home: home.to_path_buf(),
+            rw,
+        }
     }
 
     /// One `rw-run game ...` call from the run home (never through a spira ticket).
@@ -244,9 +306,14 @@ impl Game {
             .output()
             .with_context(|| format!("run {}", self.rw.display()))?;
         let text = String::from_utf8_lossy(&out.stdout);
-        let v: Value = serde_json::from_str(text.trim()).unwrap_or_else(|_| json!({ "raw": text.trim() }));
+        let v: Value =
+            serde_json::from_str(text.trim()).unwrap_or_else(|_| json!({ "raw": text.trim() }));
         if let Some(e) = v.get("error") {
-            bail!("rw-run game {}: {}", args.first().copied().unwrap_or(""), e.as_str().map_or_else(|| e.to_string(), str::to_string));
+            bail!(
+                "rw-run game {}: {}",
+                args.first().copied().unwrap_or(""),
+                e.as_str().map_or_else(|| e.to_string(), str::to_string)
+            );
         }
         Ok(v)
     }
@@ -262,7 +329,10 @@ impl Game {
     fn in_world(&self) -> Option<([f64; 3], f64)> {
         let s = self.state().ok()?;
         if s.get("in_world")?.as_bool()? {
-            Some((pos_of(&s)?, s.get("speed_mps").and_then(Value::as_f64).unwrap_or(0.0)))
+            Some((
+                pos_of(&s)?,
+                s.get("speed_mps").and_then(Value::as_f64).unwrap_or(0.0),
+            ))
         } else {
             None
         }
@@ -298,12 +368,30 @@ impl Game {
         }
         if !self.running() {
             if !steam_running() {
-                bail!("Steam is not running (the game exits with code 53 after 2.5 s). Start Steam first; the kit does not start it on the owner's desktop.");
+                bail!(
+                    "Steam is not running (the game exits with code 53 after 2.5 s). Start Steam first; the kit does not start it on the owner's desktop."
+                );
             }
             std::fs::create_dir_all(&self.home)?;
             // 30 fps and the low look when the runner supports it; ignored by older runners.
             let _ = std::fs::write(self.home.join("gpu-profile.txt"), "low");
-            let mut la: Vec<String> = ["launch", "--menu", "--no-queue", "--secs", "570", "--wait", "300", "--cfg", "r_mode_width=640", "--cfg", "r_mode_height=360", "--cfg", FPS_CFG].map(String::from).to_vec();
+            let mut la: Vec<String> = [
+                "launch",
+                "--menu",
+                "--no-queue",
+                "--secs",
+                "570",
+                "--wait",
+                "300",
+                "--cfg",
+                "r_mode_width=640",
+                "--cfg",
+                "r_mode_height=360",
+                "--cfg",
+                FPS_CFG,
+            ]
+            .map(String::from)
+            .to_vec();
             if let Ok(x) = std::env::var("OTS_STOCK_CFG_EXTRA") {
                 for kv in x.split(',').filter(|s| !s.is_empty()) {
                     la.extend(["--cfg".to_string(), kv.to_string()]);
@@ -370,15 +458,32 @@ impl Game {
 
 fn pos_of(s: &Value) -> Option<[f64; 3]> {
     let a = s.get("position")?.as_array()?;
-    Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?])
+    Some([
+        a.first()?.as_f64()?,
+        a.get(1)?.as_f64()?,
+        a.get(2)?.as_f64()?,
+    ])
 }
 
 fn steam_running() -> bool {
-    Command::new("tasklist").args(["/FI", "IMAGENAME eq steam.exe", "/NH"]).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("steam.exe"))
+    Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq steam.exe", "/NH"])
+        .output()
+        .is_ok_and(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .to_ascii_lowercase()
+                .contains("steam.exe")
+        })
 }
 
 fn below_normal(pid: u64) {
-    let _ = Command::new("powershell").args(["-NoProfile", "-Command", &format!("(Get-Process -Id {pid}).PriorityClass='BelowNormal'")]).output();
+    let _ = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            &format!("(Get-Process -Id {pid}).PriorityClass='BelowNormal'"),
+        ])
+        .output();
 }
 
 // ---------- road check (wts-nav) ----------
@@ -398,9 +503,14 @@ impl Road {
         let game = std::env::var("WTS_GAME").unwrap_or_else(|_| DEFAULT_GAME.into());
         let path = wts_nav::cache::path_for(Path::new(&game))?;
         if !path.is_file() {
-            bail!("no cached lane graph at {} (run `wts-nav build --game DIR` once)", path.display());
+            bail!(
+                "no cached lane graph at {} (run `wts-nav build --game DIR` once)",
+                path.display()
+            );
         }
-        Ok(Self { graph: wts_nav::cache::load(&path)? })
+        Ok(Self {
+            graph: wts_nav::cache::load(&path)?,
+        })
     }
 
     fn nearest(&self, p: [f64; 3]) -> Option<RoadHit> {
@@ -408,19 +518,31 @@ impl Road {
         let n = self.graph.local_points(h.edge).len();
         let mut yaw = None;
         if n >= 2 {
-            let i = (0..n).min_by(|&a, &b| dist3(self.graph.point(h.edge, a), h.position).total_cmp(&dist3(self.graph.point(h.edge, b), h.position))).unwrap_or(0);
+            let i = (0..n)
+                .min_by(|&a, &b| {
+                    dist3(self.graph.point(h.edge, a), h.position)
+                        .total_cmp(&dist3(self.graph.point(h.edge, b), h.position))
+                })
+                .unwrap_or(0);
             let (a, b) = if i + 1 < n { (i, i + 1) } else { (i - 1, i) };
             let (pa, pb) = (self.graph.point(h.edge, a), self.graph.point(h.edge, b));
             yaw = Some(yaw_of(pb[0] - pa[0], pb[2] - pa[2]));
         }
-        Some(RoadHit { distance: dist3(p, h.position), at: h.position, yaw })
+        Some(RoadHit {
+            distance: dist3(p, h.position),
+            at: h.position,
+            yaw,
+        })
     }
 }
 
 // ---------- subcommands ----------
 
 fn cmd_teleport(a: &Args) -> Result<Value> {
-    let target = a.pos.get(1).ok_or_else(|| anyhow!("usage: teleport x;y;z[;yaw]"))?;
+    let target = a
+        .pos
+        .get(1)
+        .ok_or_else(|| anyhow!("usage: teleport x;y;z[;yaw]"))?;
     let (v, want) = parse_target(target)?;
     let home = home_dir(a);
     let g = Game::new(&home);
@@ -445,7 +567,13 @@ fn cmd_teleport(a: &Args) -> Result<Value> {
         }
         return Ok(out);
     }
-    let road = if a.flag("--no-roadcheck") { None } else { Road::open().map_err(|e| eprintln!("road check unavailable: {e:#}")).ok() };
+    let road = if a.flag("--no-roadcheck") {
+        None
+    } else {
+        Road::open()
+            .map_err(|e| eprintln!("road check unavailable: {e:#}"))
+            .ok()
+    };
 
     let before = g.in_world().map(|(p, _)| p);
     g.cheat(&target_line(&v))?;
@@ -504,9 +632,20 @@ fn cmd_fps(a: &Args) -> Result<Value> {
 /// A save source the game just wrote: a folder under save/ whose files changed.
 fn changed_slot(profile: &Path, before: &[(String, std::time::SystemTime)]) -> Option<String> {
     let mut best: Option<(String, std::time::SystemTime)> = None;
-    for e in std::fs::read_dir(profile.join("save")).into_iter().flatten().flatten() {
+    for e in std::fs::read_dir(profile.join("save"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
         let name = e.file_name().to_string_lossy().into_owned();
-        let Ok(t) = e.path().join("game.sii").metadata().and_then(|m| m.modified()) else { continue };
+        let Ok(t) = e
+            .path()
+            .join("game.sii")
+            .metadata()
+            .and_then(|m| m.modified())
+        else {
+            continue;
+        };
         let old = before.iter().find(|(n, _)| *n == name).map(|(_, t)| *t);
         if old.is_none_or(|o| t > o) && best.as_ref().is_none_or(|(_, bt)| t > *bt) {
             best = Some((name, t));
@@ -520,12 +659,21 @@ fn snapshot(profile: &Path) -> Vec<(String, std::time::SystemTime)> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|e| Some((e.file_name().to_string_lossy().into_owned(), e.path().join("game.sii").metadata().ok()?.modified().ok()?)))
+        .filter_map(|e| {
+            Some((
+                e.file_name().to_string_lossy().into_owned(),
+                e.path().join("game.sii").metadata().ok()?.modified().ok()?,
+            ))
+        })
         .collect()
 }
 
 fn cmd_save(a: &Args) -> Result<Value> {
-    let label = a.pos.get(1).ok_or_else(|| anyhow!("usage: save <label>"))?.clone();
+    let label = a
+        .pos
+        .get(1)
+        .ok_or_else(|| anyhow!("usage: save <label>"))?
+        .clone();
     let home = home_dir(a);
     let profile = find_profile(&home, a)?;
     let g = Game::new(&home);
@@ -538,7 +686,11 @@ fn cmd_save(a: &Args) -> Result<Value> {
     let n = g.log_lines();
     // The game's own quicksave (ScrollLock) never touches the scrambled text box; the new
     // folder is then copied to the next free numbered slot. Fallbacks: the control, the console.
-    let attempts: [&[&str]; 3] = [&["key", "vk:145"], &["press", "quicksave"], &["console", "save"]];
+    let attempts: [&[&str]; 3] = [
+        &["key", "vk:145"],
+        &["press", "quicksave"],
+        &["console", "save"],
+    ];
     let mut method = None;
     let mut src = None;
     for att in attempts {
@@ -556,7 +708,10 @@ fn cmd_save(a: &Args) -> Result<Value> {
     }
     let (method, src) = method.zip(src).ok_or_else(|| anyhow!("no save appeared (tried ScrollLock, press quicksave, console save); is the game in the world and unpaused?"))?;
     let slot = next_slot(&slots_of(&profile)).to_string();
-    copy_dir(&profile.join("save").join(&src), &profile.join("save").join(&slot))?;
+    copy_dir(
+        &profile.join("save").join(&src),
+        &profile.join("save").join(&slot),
+    )?;
     let mut m = read_manifest(&profile);
     m["slots"][&slot] = json!({
         "label": label,
@@ -568,7 +723,8 @@ fn cmd_save(a: &Args) -> Result<Value> {
         "unix": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
     });
     write_manifest(&profile, &m)?;
-    let mut out = json!({ "label": label, "slot": slot, "from": src, "method": method, "position": pos });
+    let mut out =
+        json!({ "label": label, "slot": slot, "from": src, "method": method, "position": pos });
     if a.flag("--no-verify") {
         out["verified"] = Value::Null;
     } else {
@@ -582,7 +738,12 @@ fn cmd_save(a: &Args) -> Result<Value> {
 }
 
 /// Copy `profile` into `dest_profiles/<hex>` with only `slots` saves and the manifest.
-fn copy_profile(profile: &Path, dest_root: &Path, slots: &[String], manifest_all: bool) -> Result<PathBuf> {
+fn copy_profile(
+    profile: &Path,
+    dest_root: &Path,
+    slots: &[String],
+    manifest_all: bool,
+) -> Result<PathBuf> {
     let name = profile_name(profile)?;
     let dest = dest_root.join(hex_name(&name));
     if dest.exists() {
@@ -637,16 +798,29 @@ fn verify(home: &Path, profile: &Path, slot: &str, want: [f64; 3], keep: bool) -
 }
 
 fn cmd_export(a: &Args) -> Result<Value> {
-    let label = a.pos.get(1).ok_or_else(|| anyhow!("usage: export <label> <dest>"))?;
-    let dest = PathBuf::from(a.pos.get(2).ok_or_else(|| anyhow!("usage: export <label> <dest>"))?);
+    let label = a
+        .pos
+        .get(1)
+        .ok_or_else(|| anyhow!("usage: export <label> <dest>"))?;
+    let dest = PathBuf::from(
+        a.pos
+            .get(2)
+            .ok_or_else(|| anyhow!("usage: export <label> <dest>"))?,
+    );
     let home = home_dir(a);
     let profile = find_profile(&home, a)?;
     let m = read_manifest(&profile);
-    let slots: Vec<String> = if a.flag("--all") {
-        m["slots"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default()
-    } else {
-        vec![slot_of_label(&m, label).ok_or_else(|| anyhow!("no label '{label}' in {}", profile.join(MANIFEST).display()))?]
-    };
+    let slots: Vec<String> =
+        if a.flag("--all") {
+            m["slots"]
+                .as_object()
+                .map(|o| o.keys().cloned().collect())
+                .unwrap_or_default()
+        } else {
+            vec![slot_of_label(&m, label).ok_or_else(|| {
+                anyhow!("no label '{label}' in {}", profile.join(MANIFEST).display())
+            })?]
+        };
     let out = copy_profile(&profile, &dest, &slots, a.flag("--all"))?;
     Ok(json!({ "exported": out.display().to_string(), "slots": slots, "label": label }))
 }
@@ -656,9 +830,17 @@ fn cmd_import(a: &Args) -> Result<Value> {
     let src = if src.join("profile.sii").is_file() {
         src
     } else {
-        let v: Vec<PathBuf> = std::fs::read_dir(&src)?.flatten().map(|e| e.path()).filter(|p| p.join("profile.sii").is_file()).collect();
+        let v: Vec<PathBuf> = std::fs::read_dir(&src)?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.join("profile.sii").is_file())
+            .collect();
         if v.len() != 1 {
-            bail!("{} is not a profile folder and holds {} profile folders", src.display(), v.len());
+            bail!(
+                "{} is not a profile folder and holds {} profile folders",
+                src.display(),
+                v.len()
+            );
         }
         v[0].clone()
     };
@@ -666,7 +848,10 @@ fn cmd_import(a: &Args) -> Result<Value> {
     if home.exists() {
         // Only ever replace a kit home.
         if !home.starts_with(run_root().join("stock-kit")) {
-            bail!("{} exists outside the kit folder; not replacing it", home.display());
+            bail!(
+                "{} exists outside the kit folder; not replacing it",
+                home.display()
+            );
         }
         let g = Game::new(&home);
         if g.running() {
@@ -681,11 +866,21 @@ fn cmd_import(a: &Args) -> Result<Value> {
         Some(l) => slot_of_label(&m, l).ok_or_else(|| anyhow!("no label '{l}' in the manifest"))?,
         None => {
             // The newest save of a copy is its highest numbered slot.
-            let n = slots_of(&src).iter().filter_map(|s| s.parse::<u32>().ok()).filter(|&n| n < 1_000_000).max().ok_or_else(|| anyhow!("{} holds no numbered save", src.display()))?;
+            let n = slots_of(&src)
+                .iter()
+                .filter_map(|s| s.parse::<u32>().ok())
+                .filter(|&n| n < 1_000_000)
+                .max()
+                .ok_or_else(|| anyhow!("{} holds no numbered save", src.display()))?;
             n.to_string()
         }
     };
-    let dest = copy_profile(&src, &profiles_dir(&home), std::slice::from_ref(&slot), false)?;
+    let dest = copy_profile(
+        &src,
+        &profiles_dir(&home),
+        std::slice::from_ref(&slot),
+        false,
+    )?;
     std::fs::write(home.join("gpu-profile.txt"), "low")?;
     let mut out = json!({ "home": home.display().to_string(), "profile": dest.display().to_string(), "slot": slot });
     if a.flag("--launch") {
@@ -699,7 +894,9 @@ fn cmd_import(a: &Args) -> Result<Value> {
 /// `road x;y;z`: nearest lane of our own map data, no game needed.
 fn cmd_road(a: &Args) -> Result<Value> {
     let (_, p) = parse_target(a.pos.get(1).ok_or_else(|| anyhow!("usage: road x;y;z"))?)?;
-    let h = Road::open()?.nearest(p).ok_or_else(|| anyhow!("no lane near {p:?}"))?;
+    let h = Road::open()?
+        .nearest(p)
+        .ok_or_else(|| anyhow!("no lane near {p:?}"))?;
     Ok(json!({ "distance_m": h.distance, "lane_point": h.at, "yaw": h.yaw }))
 }
 
@@ -713,13 +910,17 @@ fn main() {
         Some("export") => cmd_export(&a),
         Some("import") => cmd_import(&a),
         Some("road") => cmd_road(&a),
-        Some("up") => Game::new(&home_dir(&a)).up().map(|s| json!({ "up_seconds": s })),
+        Some("up") => Game::new(&home_dir(&a))
+            .up()
+            .map(|s| json!({ "up_seconds": s })),
         Some("state") => Game::new(&home_dir(&a)).state(),
         Some("down") => {
             Game::new(&home_dir(&a)).down();
             Ok(json!({ "quit": true }))
         }
-        _ => Err(anyhow!("usage: ots-stock import|up|road|teleport|save|export|state|down (see the header of crates/wts-stock/src/main.rs)")),
+        _ => Err(anyhow!(
+            "usage: ots-stock import|up|road|teleport|save|export|state|down (see the header of crates/wts-stock/src/main.rs)"
+        )),
     };
     match r {
         Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default()),
@@ -742,14 +943,23 @@ mod tests {
 
     #[test]
     fn profile_name_is_read_unquoted() {
-        assert_eq!(profile_name_of(" a: 1\n profile_name: TesterPantasy\n").as_deref(), Some("TesterPantasy"));
-        assert_eq!(profile_name_of(" profile_name: \"Two Words\"").as_deref(), Some("Two Words"));
+        assert_eq!(
+            profile_name_of(" a: 1\n profile_name: TesterPantasy\n").as_deref(),
+            Some("TesterPantasy")
+        );
+        assert_eq!(
+            profile_name_of(" profile_name: \"Two Words\"").as_deref(),
+            Some("Two Words")
+        );
     }
 
     #[test]
     fn next_slot_skips_the_console_slot() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(next_slot(&s(&["1", "4", "autosave", "4294967295", "quicksave"])), 5);
+        assert_eq!(
+            next_slot(&s(&["1", "4", "autosave", "4294967295", "quicksave"])),
+            5
+        );
         assert_eq!(next_slot(&s(&["autosave"])), 1);
     }
 
@@ -772,7 +982,10 @@ mod tests {
     #[test]
     fn target_parses_with_and_without_yaw() {
         assert_eq!(parse_target("1;2;3").unwrap().1, [1.0, 2.0, 3.0]);
-        assert_eq!(target_line(&parse_target("1;2;3;0.5").unwrap().0), "cheat teleport 1.00;2.00;3.00;0.50");
+        assert_eq!(
+            target_line(&parse_target("1;2;3;0.5").unwrap().0),
+            "cheat teleport 1.00;2.00;3.00;0.50"
+        );
         assert!(parse_target("1;2").is_err());
     }
 

@@ -32,7 +32,10 @@ impl Line {
     /// A copy that runs on to `p` (when `p` is not already at its end): the
     /// part from the last lane to the unloading place, for the maps.
     pub fn with_end(&self, p: [f32; 2]) -> Line {
-        let mut out = Line { pts: self.pts.clone(), along: self.along.clone() };
+        let mut out = Line {
+            pts: self.pts.clone(),
+            along: self.along.clone(),
+        };
         if let Some(&last) = out.pts.last() {
             let step = f64::from((p[0] - last[0]).hypot(p[1] - last[1]));
             if step > 0.5 {
@@ -69,12 +72,18 @@ impl Line {
                 continue;
             }
             let r = ROUND_REACH_M.min(0.45 * lu).min(0.45 * lv);
-            let (s, e) = ([p[0] - ux / lu * r, p[1] - uz / lu * r], [p[0] + vx / lv * r, p[1] + vz / lv * r]);
+            let (s, e) = (
+                [p[0] - ux / lu * r, p[1] - uz / lu * r],
+                [p[0] + vx / lv * r, p[1] + vz / lv * r],
+            );
             pts.push(s);
             for k in 1..6 {
                 let t = k as f32 / 6.0;
                 let (w0, w1, w2) = ((1.0 - t) * (1.0 - t), 2.0 * (1.0 - t) * t, t * t);
-                pts.push([w0 * s[0] + w1 * p[0] + w2 * e[0], w0 * s[1] + w1 * p[1] + w2 * e[1]]);
+                pts.push([
+                    w0 * s[0] + w1 * p[0] + w2 * e[0],
+                    w0 * s[1] + w1 * p[1] + w2 * e[1],
+                ]);
             }
             pts.push(e);
         }
@@ -100,7 +109,10 @@ impl Line {
         let (a, b) = (self.pts[i - 1], self.pts[i]);
         let span = (self.along[i] - self.along[i - 1]).max(1e-6);
         let t = ((m - self.along[i - 1]) / span).clamp(0.0, 1.0);
-        Some([f64::from(a[0]) + f64::from(b[0] - a[0]) * t, f64::from(a[1]) + f64::from(b[1] - a[1]) * t])
+        Some([
+            f64::from(a[0]) + f64::from(b[0] - a[0]) * t,
+            f64::from(a[1]) + f64::from(b[1] - a[1]) * t,
+        ])
     }
 }
 
@@ -118,7 +130,10 @@ pub struct Route {
 }
 
 fn continues(graph: &Graph, a: u32, b: u32) -> bool {
-    graph.successors(a).iter().any(|&v| link::edge(v) == b && link::kind(v) == link::CONTINUE)
+    graph
+        .successors(a)
+        .iter()
+        .any(|&v| link::edge(v) == b && link::kind(v) == link::CONTINUE)
 }
 
 /// The line of a lane path between two lane positions. A lane left by a lane
@@ -134,7 +149,18 @@ pub fn line(graph: &Graph, path: &[u32], from: &Hit, to: &Hit) -> Line {
             continue;
         }
         let n = graph.edges[e as usize].point_count as usize;
-        let (lo, hi) = (if k == 0 { f64::from(from.s) } else { f64::NEG_INFINITY }, if k == last { f64::from(to.s) } else { f64::INFINITY });
+        let (lo, hi) = (
+            if k == 0 {
+                f64::from(from.s)
+            } else {
+                f64::NEG_INFINITY
+            },
+            if k == last {
+                f64::from(to.s)
+            } else {
+                f64::INFINITY
+            },
+        );
         let mut s = 0.0f64;
         let mut prev: Option<[f64; 3]> = None;
         if k == 0 {
@@ -177,7 +203,8 @@ pub fn line(graph: &Graph, path: &[u32], from: &Hit, to: &Hit) -> Line {
         let (a, b) = (raw[anchor], raw[end]);
         let step = f64::from((b[0] - a[0]).hypot(b[1] - a[1]));
         if step > 0.0 {
-            out.along.push(out.along.last().copied().unwrap_or(0.0) + step);
+            out.along
+                .push(out.along.last().copied().unwrap_or(0.0) + step);
             out.pts.push(b);
         }
         anchor = end;
@@ -192,12 +219,30 @@ pub fn search(graph: &Graph, from: Hit, to: Hit, scratch: &mut RouteScratch) -> 
     let mut path = Vec::new();
     let info = graph.route(from, to, scratch, &mut path)?;
     let line = line(graph, &path, &from, &to);
-    Some(Route { path, line, length: info.length, from, to, expanded: info.expanded, search_ms: t.elapsed().as_secs_f64() * 1e3 })
+    Some(Route {
+        path,
+        line,
+        length: info.length,
+        from,
+        to,
+        expanded: info.expanded,
+        search_ms: t.elapsed().as_secs_f64() * 1e3,
+    })
 }
 
 /// The route from the lane of the drivable network nearest to `position`.
-pub fn search_from(graph: &Graph, position: [f64; 3], to: Hit, scratch: &mut RouteScratch) -> Option<Route> {
-    search(graph, graph.nearest_with(position, 1.0, eflag::MAIN)?, to, scratch)
+pub fn search_from(
+    graph: &Graph,
+    position: [f64; 3],
+    to: Hit,
+    scratch: &mut RouteScratch,
+) -> Option<Route> {
+    search(
+        graph,
+        graph.nearest_with(position, 1.0, eflag::MAIN)?,
+        to,
+        scratch,
+    )
 }
 
 /// Where the truck is on a [`Line`].
@@ -224,7 +269,12 @@ impl Tracker {
             let mut best = (f64::MAX, 0usize, 0.0f64);
             for i in range {
                 let (a, b) = (line.pts[i], line.pts[i + 1]);
-                let (ax, az, dx, dz) = (f64::from(a[0]), f64::from(a[1]), f64::from(b[0] - a[0]), f64::from(b[1] - a[1]));
+                let (ax, az, dx, dz) = (
+                    f64::from(a[0]),
+                    f64::from(a[1]),
+                    f64::from(b[0] - a[0]),
+                    f64::from(b[1] - a[1]),
+                );
                 let len2 = (dx * dx + dz * dz).max(1e-9);
                 let t = (((x - ax) * dx + (z - az) * dz) / len2).clamp(0.0, 1.0);
                 let d = (ax + dx * t - x).hypot(az + dz * t - z);
@@ -249,7 +299,6 @@ impl Tracker {
     }
 }
 
-
 // ---- The stock GPS route (A:/dev/wts-re/specs/gps-complete.md): the item graph, its ends and the shown pair. ----
 
 use std::sync::{Arc, OnceLock};
@@ -273,7 +322,12 @@ pub fn gps_graph(vfs: &wts_formats::vfs::Vfs, jobs: &wts_jobs::Jobs) -> Option<A
         let t = std::time::Instant::now();
         match GpsGraph::build(vfs, jobs) {
             Ok(g) => {
-                println!("gps: item graph of {} nodes, {} edges in {:.1} s", g.nodes.len(), g.edges.len(), t.elapsed().as_secs_f64());
+                println!(
+                    "gps: item graph of {} nodes, {} edges in {:.1} s",
+                    g.nodes.len(),
+                    g.edges.len(),
+                    t.elapsed().as_secs_f64()
+                );
                 Some(Arc::new(g))
             }
             Err(e) => {
@@ -289,16 +343,31 @@ pub fn gps_graph(vfs: &wts_formats::vfs::Vfs, jobs: &wts_jobs::Jobs) -> Option<A
 /// (difficulty 1); then the nearest exit map point of the company's prefab (first in file order on a tie), else the
 /// prefab node nearest P with an item on both sides (the site's gates), else P.
 pub fn company_point(gps: &GpsGraph, site: &Site, unloading: bool) -> [f64; 3] {
-    let p = if unloading { site.unload_of(1).next().map_or(site.position, |s| s.position) } else { site.position };
+    let p = if unloading {
+        site.unload_of(1)
+            .next()
+            .map_or(site.position, |s| s.position)
+    } else {
+        site.position
+    };
     let d2 = |q: &[f64; 3]| (0..3).map(|i| (q[i] - p[i]).powi(2)).sum::<f64>();
-    let nearest = |it: &mut dyn Iterator<Item = &[f64; 3]>| it.min_by(|a, b| d2(a).total_cmp(&d2(b))).copied();
+    let nearest = |it: &mut dyn Iterator<Item = &[f64; 3]>| {
+        it.min_by(|a, b| d2(a).total_cmp(&d2(b))).copied()
+    };
     let exits = gps.exits.get(&site.prefab).filter(|_| site.prefab != 0);
-    exits.and_then(|e| nearest(&mut e.iter())).or_else(|| nearest(&mut site.gates.iter())).unwrap_or(p)
+    exits
+        .and_then(|e| nearest(&mut e.iter()))
+        .or_else(|| nearest(&mut site.gates.iter()))
+        .unwrap_or(p)
 }
 
 /// The company rule node (3.3): [`company_point`] snapped with the 200.125 m box. (node, item)
 pub fn company_node(gps: &GpsGraph, site: &Site, unloading: bool) -> Option<(u32, u32)> {
-    gps.snap(company_point(gps, site, unloading), SNAP_ITEM_M, vehicle::TRUCK)
+    gps.snap(
+        company_point(gps, site, unloading),
+        SNAP_ITEM_M,
+        vehicle::TRUCK,
+    )
 }
 
 /// Where a search starts (3.2).
@@ -356,14 +425,28 @@ impl GpsRoute {
         if self.entries.is_empty() {
             return (shown::shown(&self.entries, Arm::Empty, false), false);
         }
-        let got = gps_locate::update(gps, &self.entries, self.cur, self.front, self.plan_item, truck);
+        let got = gps_locate::update(
+            gps,
+            &self.entries,
+            self.cur,
+            self.front,
+            self.plan_item,
+            truck,
+        );
         self.cur = got.cur;
         if got.drop {
             return (shown::shown(&self.entries, Arm::Invalid, false), true);
         }
-        let Some(c) = self.cur else { return (shown::shown(&self.entries, Arm::Empty, false), false) };
+        let Some(c) = self.cur else {
+            return (shown::shown(&self.entries, Arm::Empty, false), false);
+        };
         self.front = self.front.max(c.saturating_sub(1));
-        let (pos, dist) = (truck.pos, |i: usize| (0..3).map(|k| (self.entries[i].pos[k] - truck.pos[k]).powi(2)).sum::<f64>().sqrt());
+        let (pos, dist) = (truck.pos, |i: usize| {
+            (0..3)
+                .map(|k| (self.entries[i].pos[k] - truck.pos[k]).powi(2))
+                .sum::<f64>()
+                .sqrt()
+        });
         // Arm B while the truck is on the edge that reaches the current entry (between the previous entry and it);
         // arm A otherwise (equivalent: the spec's "stands at / between" is read as the item under the truck).
         let on_edge = c >= 1 && truck.under.is_some_and(|u| u.uid == self.uids[c]);
@@ -374,7 +457,10 @@ impl GpsRoute {
             };
             Arm::B { prev: c - 1, f }
         } else {
-            Arm::A { next: c, d: dist(c) }
+            Arm::A {
+                next: c,
+                d: dist(c),
+            }
         };
         (shown::shown(&self.entries, arm, false), false)
     }
@@ -393,18 +479,36 @@ pub fn curve_t(c: &[[f64; 3]; 4], p: [f64; 3]) -> f64 {
         }
         (0..3).map(|i| (q[i] - p[i]).powi(2)).sum::<f64>()
     };
-    let best = |lo: f64, hi: f64| (0..=64).map(|k| lo + (hi - lo) * f64::from(k) / 64.0).min_by(|a, b| at(*a).total_cmp(&at(*b))).unwrap_or(lo);
+    let best = |lo: f64, hi: f64| {
+        (0..=64)
+            .map(|k| lo + (hi - lo) * f64::from(k) / 64.0)
+            .min_by(|a, b| at(*a).total_cmp(&at(*b)))
+            .unwrap_or(lo)
+    };
     let t = best(0.0, 1.0);
     best((t - 1.0 / 64.0).max(0.0), (t + 1.0 / 64.0).min(1.0))
 }
 
 /// Runs a GPS search (3.2, 5) and makes its entries; `start_item` is the snapped item of a start with no edges.
-pub fn gps_search(gps: &GpsGraph, sites: &[Site], req: &GpsRequest, scratch: &mut SearchScratch) -> Option<GpsRoute> {
+pub fn gps_search(
+    gps: &GpsGraph,
+    sites: &[Site],
+    req: &GpsRequest,
+    scratch: &mut SearchScratch,
+) -> Option<GpsRoute> {
     let t = std::time::Instant::now();
     let (starts, start_item): (Vec<u32>, u32) = match req.start {
-        GpsStart::Truck(p) => gps.snap(p, SNAP_BARE_M, vehicle::TRUCK).map(|(n, i)| (GpsGraph::states_of(n).to_vec(), i))?,
-        GpsStart::Yard(s) => company_node(gps, sites.get(s)?, false).map(|(n, i)| (GpsGraph::states_of(n).to_vec(), i))?,
-        GpsStart::State(s) => (vec![s], gps.edges_from(s).first().map_or(wts_nav::gps::NONE, |e| e.item)),
+        GpsStart::Truck(p) => gps
+            .snap(p, SNAP_BARE_M, vehicle::TRUCK)
+            .map(|(n, i)| (GpsGraph::states_of(n).to_vec(), i))?,
+        GpsStart::Yard(s) => company_node(gps, sites.get(s)?, false)
+            .map(|(n, i)| (GpsGraph::states_of(n).to_vec(), i))?,
+        GpsStart::State(s) => (
+            vec![s],
+            gps.edges_from(s)
+                .first()
+                .map_or(wts_nav::gps::NONE, |e| e.item),
+        ),
     };
     let (to, _) = match req.target {
         GpsTarget::Site(s, unloading) => company_node(gps, sites.get(s)?, unloading)?,
@@ -418,31 +522,70 @@ pub fn gps_search(gps: &GpsGraph, sites: &[Site], req: &GpsRequest, scratch: &mu
         let p = gps.search(&starts, &targets, scratch)?;
         (p.edges, p.cost, p.pops)
     };
-    Some(route_of(gps, &path, starts[0], start_item, cost, pops, t.elapsed().as_secs_f64() * 1e3))
+    Some(route_of(
+        gps,
+        &path,
+        starts[0],
+        start_item,
+        cost,
+        pops,
+        t.elapsed().as_secs_f64() * 1e3,
+    ))
 }
 
 /// A route of `path` (or of the start state alone when `path` is empty: the truck and the target share a node).
-pub fn route_of(gps: &GpsGraph, path: &[GEdge], start: u32, start_item: u32, cost: f64, pops: usize, search_ms: f64) -> GpsRoute {
+pub fn route_of(
+    gps: &GpsGraph,
+    path: &[GEdge],
+    start: u32,
+    start_item: u32,
+    cost: f64,
+    pops: usize,
+    search_ms: f64,
+) -> GpsRoute {
     let mut entries = shown::entries(gps, path);
     if entries.is_empty() {
         let tc = item_tc(gps, start, start_item);
-        entries.push(Entry { state: start, item: start_item, pos: gps.node_pos(GpsGraph::node_of(start)), tc, ..Entry::default() });
+        entries.push(Entry {
+            state: start,
+            item: start_item,
+            pos: gps.node_pos(GpsGraph::node_of(start)),
+            tc,
+            ..Entry::default()
+        });
     }
     let uids = entries.iter().map(|e| gps.item_uid(e.item)).collect();
     let curves = std::iter::once(None)
         .chain(path.iter().map(|e| {
             let c = gps.road_curve(e.item)?;
-            let along = gps.items.get(e.item as usize).is_some_and(|it| GpsGraph::node_of(e.from) == it.node0);
+            let along = gps
+                .items
+                .get(e.item as usize)
+                .is_some_and(|it| GpsGraph::node_of(e.from) == it.node0);
             Some((c, along))
         }))
         .collect();
-    GpsRoute { entries, uids, curves, cost, pops, search_ms, front: 0, cur: Some(0), plan_item: 0 }
+    GpsRoute {
+        entries,
+        uids,
+        curves,
+        cost,
+        pops,
+        search_ms,
+        front: 0,
+        cur: Some(0),
+        plan_item: 0,
+    }
 }
 
 /// Time compression of `item` as its edges at `state`'s node carry it (section 4); 20 when none is found.
 fn item_tc(gps: &GpsGraph, state: u32, item: u32) -> f64 {
     let node = GpsGraph::node_of(state);
-    GpsGraph::states_of(node).iter().flat_map(|&s| gps.edges_from(s)).find(|e| e.item == item).map_or(20.0, |e| f64::from(e.tc))
+    GpsGraph::states_of(node)
+        .iter()
+        .flat_map(|&s| gps.edges_from(s))
+        .find(|e| e.item == item)
+        .map_or(20.0, |e| f64::from(e.tc))
 }
 
 #[cfg(test)]
@@ -451,7 +594,10 @@ mod tests {
 
     fn bent() -> Line {
         // 100 m east, then 50 m south.
-        Line { pts: vec![[0.0, 0.0], [100.0, 0.0], [100.0, 50.0]], along: vec![0.0, 100.0, 150.0] }
+        Line {
+            pts: vec![[0.0, 0.0], [100.0, 0.0], [100.0, 50.0]],
+            along: vec![0.0, 100.0, 150.0],
+        }
     }
 
     #[test]
@@ -476,12 +622,23 @@ mod tests {
         assert_eq!(line.pts.last(), Some(&[100.0, 50.0]));
         assert!(line.pts.len() > 3 && line.along.len() == line.pts.len());
         // No point is left on the old corner, and the curve stays inside it.
-        let near = line.pts.iter().map(|p| (p[0] - 100.0).hypot(p[1])).fold(f32::MAX, f32::min);
+        let near = line
+            .pts
+            .iter()
+            .map(|p| (p[0] - 100.0).hypot(p[1]))
+            .fold(f32::MAX, f32::min);
         assert!(near > 2.0 && near < 5.0, "{near}");
         // Rounding cuts the corner, so the line is shorter than the 150 m of the square corner, but only a little.
-        assert!(line.length() < 150.0 && line.length() > 144.0, "{}", line.length());
+        assert!(
+            line.length() < 150.0 && line.length() > 144.0,
+            "{}",
+            line.length()
+        );
         // A gentle bend is left alone.
-        let mut gentle = Line { pts: vec![[0.0, 0.0], [50.0, 0.0], [100.0, 3.0]], along: vec![0.0, 50.0, 100.1] };
+        let mut gentle = Line {
+            pts: vec![[0.0, 0.0], [50.0, 0.0], [100.0, 3.0]],
+            along: vec![0.0, 50.0, 100.1],
+        };
         gentle.round_corners();
         assert_eq!(gentle.pts.len(), 3);
     }

@@ -84,9 +84,15 @@ pub fn to_document(text: &str) -> Result<Document, TextError> {
             continue;
         }
         let Some((_, kind, _, fields)) = unit.as_mut() else {
-            let h = t.strip_suffix('{').map(str::trim).ok_or_else(|| TextError(i, format!("expected a unit header, got {t}")))?;
-            let (k, id) = h.split_once(" : ").ok_or_else(|| TextError(i, "unit header without ' : '".into()))?;
-            let id = parse_id(id.trim()).ok_or_else(|| TextError(i, format!("bad unit id {id}")))?;
+            let h = t
+                .strip_suffix('{')
+                .map(str::trim)
+                .ok_or_else(|| TextError(i, format!("expected a unit header, got {t}")))?;
+            let (k, id) = h
+                .split_once(" : ")
+                .ok_or_else(|| TextError(i, "unit header without ' : '".into()))?;
+            let id =
+                parse_id(id.trim()).ok_or_else(|| TextError(i, format!("bad unit id {id}")))?;
             unit = Some((i, k.trim().to_string(), id, Vec::new()));
             continue;
         };
@@ -97,32 +103,64 @@ pub fn to_document(text: &str) -> Result<Document, TextError> {
             let values: Vec<Value> = std::mem::take(fields).into_iter().map(|f| f.1).collect();
             if sid == next {
                 let tys: Vec<u32> = values.iter().map(type_code).collect();
-                let fields = names.into_iter().zip(&tys).map(|(name, &ty)| Field { ty, name, ordinals: vec![] }).collect();
-                blocks.push(Block::Struct(Struct { id: sid, name: kind.clone(), fields }));
+                let fields = names
+                    .into_iter()
+                    .zip(&tys)
+                    .map(|(name, &ty)| Field {
+                        ty,
+                        name,
+                        ordinals: vec![],
+                    })
+                    .collect();
+                blocks.push(Block::Struct(Struct {
+                    id: sid,
+                    name: kind.clone(),
+                    fields,
+                }));
             }
             let (_, _, id, _) = unit.take().expect("in a unit");
-            blocks.push(Block::Unit(Unit { struct_id: sid, id, values }));
+            blocks.push(Block::Unit(Unit {
+                struct_id: sid,
+                id,
+                values,
+            }));
             continue;
         }
-        let (key, raw) = t.split_once(':').ok_or_else(|| TextError(i, format!("expected key: value, got {t}")))?;
+        let (key, raw) = t
+            .split_once(':')
+            .ok_or_else(|| TextError(i, format!("expected key: value, got {t}")))?;
         let (key, raw) = (key.trim(), raw.trim());
         // `key: N` then `key[0]: ..` .. `key[N-1]: ..`.
         let prefix = format!("{key}[");
         let mut items = Vec::new();
         while let Some((_, n)) = lines.peek() {
-            let Some(rest) = n.trim().strip_prefix(prefix.as_str()) else { break };
-            let (_, v) = rest.split_once("]:").ok_or_else(|| TextError(i, format!("bad array item {}", n.trim())))?;
+            let Some(rest) = n.trim().strip_prefix(prefix.as_str()) else {
+                break;
+            };
+            let (_, v) = rest
+                .split_once("]:")
+                .ok_or_else(|| TextError(i, format!("bad array item {}", n.trim())))?;
             items.push(v.trim().to_string());
             lines.next();
         }
         let h = hint(key);
         let v = if !items.is_empty() {
-            let count: usize = raw.parse().map_err(|_| TextError(i, format!("array {key} without a count")))?;
+            let count: usize = raw
+                .parse()
+                .map_err(|_| TextError(i, format!("array {key} without a count")))?;
             if count != items.len() {
-                return Err(TextError(i, format!("array {key}: count {count}, {} items", items.len())));
+                return Err(TextError(
+                    i,
+                    format!("array {key}: count {count}, {} items", items.len()),
+                ));
             }
             array(&items, h)
-        } else if raw == "0" && matches!(h, Some(Hint::Ids | Hint::Places | Hint::Tokens | Hint::Strs | Hint::U32s)) {
+        } else if raw == "0"
+            && matches!(
+                h,
+                Some(Hint::Ids | Hint::Places | Hint::Tokens | Hint::Strs | Hint::U32s)
+            )
+        {
             array(&[], h)
         } else {
             scalar(raw, h)
@@ -132,7 +170,11 @@ pub fn to_document(text: &str) -> Result<Document, TextError> {
     if let Some((i, ..)) = unit {
         return Err(TextError(i, "unit not closed".into()));
     }
-    Ok(Document { version: 1, blocks, trailer: vec![] })
+    Ok(Document {
+        version: 1,
+        blocks,
+        trailer: vec![],
+    })
 }
 
 fn floats(s: &str) -> Option<Vec<f32>> {
@@ -163,10 +205,21 @@ fn scalar(s: &str, h: Option<Hint>) -> Value {
     if let Some(inner) = s.strip_prefix('(') {
         if let Some((pos, rot)) = s.split_once(") (") {
             let p = floats(pos.trim_start_matches('('));
-            let r = rot.strip_suffix(')').and_then(|r| r.split_once(';')).and_then(|(w, xyz)| Some((parse_float(w)?, floats(xyz)?)));
+            let r = rot
+                .strip_suffix(')')
+                .and_then(|r| r.split_once(';'))
+                .and_then(|(w, xyz)| Some((parse_float(w)?, floats(xyz)?)));
             if let (Some(p), Some((w, xyz))) = (p, r) {
                 if p.len() == 3 && xyz.len() == 3 {
-                    return Value::Place(vec![bits(p[0]), bits(p[1]), bits(p[2]), bits(w), bits(xyz[0]), bits(xyz[1]), bits(xyz[2])]);
+                    return Value::Place(vec![
+                        bits(p[0]),
+                        bits(p[1]),
+                        bits(p[2]),
+                        bits(w),
+                        bits(xyz[0]),
+                        bits(xyz[1]),
+                        bits(xyz[2]),
+                    ]);
                 }
             }
         }
@@ -216,7 +269,9 @@ fn scalar(s: &str, h: Option<Hint>) -> Value {
             return Value::U64(v);
         }
     }
-    if (s.starts_with('-') || s.starts_with(|c: char| c.is_ascii_digit())) && s.parse::<f32>().is_ok() {
+    if (s.starts_with('-') || s.starts_with(|c: char| c.is_ascii_digit()))
+        && s.parse::<f32>().is_ok()
+    {
         return Value::F32(bits(s.parse::<f32>().unwrap_or_default()));
     }
     if s == "null" || s.starts_with("_nameless.") || s.contains('.') {
@@ -234,7 +289,19 @@ fn scalar(s: &str, h: Option<Hint>) -> Value {
 fn array(raw: &[String], h: Option<Hint>) -> Value {
     use Value::*;
     // A string array keeps each item as written (unquoted): its items may look like numbers or ids.
-    let strs = || StrArr(raw.iter().map(|s| if s.starts_with('"') { unquote(s) } else { s.clone() }).collect());
+    let strs = || {
+        StrArr(
+            raw.iter()
+                .map(|s| {
+                    if s.starts_with('"') {
+                        unquote(s)
+                    } else {
+                        s.clone()
+                    }
+                })
+                .collect(),
+        )
+    };
     let items: Vec<Value> = raw.iter().map(|s| scalar(s, h)).collect();
     let all = |f: fn(&Value) -> bool| items.iter().all(f);
     if items.is_empty() {
@@ -248,31 +315,61 @@ fn array(raw: &[String], h: Option<Hint>) -> Value {
     }
     fn int(v: &Value) -> Option<i128> {
         match v {
-        U32(x) => Some(i128::from(*x)),
-        I32(x) => Some(i128::from(*x)),
-        I64(x) => Some(i128::from(*x)),
-        U64(x) => Some(i128::from(*x)),
-        _ => None,
+            U32(x) => Some(i128::from(*x)),
+            I32(x) => Some(i128::from(*x)),
+            I64(x) => Some(i128::from(*x)),
+            U64(x) => Some(i128::from(*x)),
+            _ => None,
         }
     }
     if h == Some(Hint::Strs) || all(|v| matches!(v, Str(_))) {
         return strs();
     }
     if all(|v| matches!(v, Bool(_))) {
-        return BoolArr(items.into_iter().map(|v| if let Bool(b) = v { b } else { 0 }).collect());
+        return BoolArr(
+            items
+                .into_iter()
+                .map(|v| if let Bool(b) = v { b } else { 0 })
+                .collect(),
+        );
     }
     if all(|v| matches!(v, Id(_) | Token(_))) && items.iter().any(|v| matches!(v, Id(_))) {
-        return IdArr(items.into_iter().map(|v| match v { Id(i) => i, Token(t) => bsii::Id::Named(vec![t]), _ => unreachable!() }).collect());
+        return IdArr(
+            items
+                .into_iter()
+                .map(|v| match v {
+                    Id(i) => i,
+                    Token(t) => bsii::Id::Named(vec![t]),
+                    _ => unreachable!(),
+                })
+                .collect(),
+        );
     }
     if all(|v| matches!(v, Token(_)) || matches!(v, Str(s) if s.is_empty())) {
-        return TokenArr(items.into_iter().map(|v| if let Token(t) = v { t } else { 0 }).collect());
+        return TokenArr(
+            items
+                .into_iter()
+                .map(|v| if let Token(t) = v { t } else { 0 })
+                .collect(),
+        );
     }
     if all(|v| matches!(v, F32(_)) || int(v).is_some()) {
         if h == Some(Hint::Float) || items.iter().any(|v| matches!(v, F32(_))) {
-            return F32Arr(items.iter().map(|v| match v { F32(b) => *b, v => (int(v).unwrap_or(0) as f32).to_bits() }).collect());
+            return F32Arr(
+                items
+                    .iter()
+                    .map(|v| match v {
+                        F32(b) => *b,
+                        v => (int(v).unwrap_or(0) as f32).to_bits(),
+                    })
+                    .collect(),
+            );
         }
         let n: Vec<i128> = items.iter().filter_map(int).collect();
-        let (lo, hi) = (n.iter().copied().min().unwrap_or(0), n.iter().copied().max().unwrap_or(0));
+        let (lo, hi) = (
+            n.iter().copied().min().unwrap_or(0),
+            n.iter().copied().max().unwrap_or(0),
+        );
         return if lo >= 0 && hi <= 0xffff_ffff {
             U32Arr(n.iter().map(|&x| x as u32).collect())
         } else if lo >= -0x8000_0000 && hi <= 0x7fff_ffff {
@@ -284,16 +381,40 @@ fn array(raw: &[String], h: Option<Hint>) -> Value {
         };
     }
     if all(|v| matches!(v, V3i(_))) {
-        return V3iArr(items.into_iter().map(|v| if let V3i(a) = v { a } else { [0; 3] }).collect());
+        return V3iArr(
+            items
+                .into_iter()
+                .map(|v| if let V3i(a) = v { a } else { [0; 3] })
+                .collect(),
+        );
     }
     if all(|v| matches!(v, V3(_) | V3i(_))) {
-        return V3Arr(items.into_iter().map(|v| match v { V3(a) => a, V3i(a) => a.map(|x| (x as f32).to_bits()), _ => [0; 3] }).collect());
+        return V3Arr(
+            items
+                .into_iter()
+                .map(|v| match v {
+                    V3(a) => a,
+                    V3i(a) => a.map(|x| (x as f32).to_bits()),
+                    _ => [0; 3],
+                })
+                .collect(),
+        );
     }
     if all(|v| matches!(v, V4(_))) {
-        return V4Arr(items.into_iter().map(|v| if let V4(a) = v { a } else { [0; 4] }).collect());
+        return V4Arr(
+            items
+                .into_iter()
+                .map(|v| if let V4(a) = v { a } else { [0; 4] })
+                .collect(),
+        );
     }
     if all(|v| matches!(v, Place(_))) {
-        return PlaceArr(items.into_iter().map(|v| if let Place(p) = v { p } else { vec![] }).collect());
+        return PlaceArr(
+            items
+                .into_iter()
+                .map(|v| if let Place(p) = v { p } else { vec![] })
+                .collect(),
+        );
     }
     // Mixed spellings (strings that read as words, ids or numbers): a string array.
     strs()

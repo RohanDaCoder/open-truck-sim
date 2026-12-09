@@ -29,14 +29,19 @@ fn work(seed: u64) -> u64 {
 fn main() {
     let pin = std::env::args().any(|a| a == "--pin");
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    println!("CPU-bound par_for, {ITEMS} items in chunks of {CHUNK}, {cores} logical cores, pin_workers={pin}");
+    println!(
+        "CPU-bound par_for, {ITEMS} items in chunks of {CHUNK}, {cores} logical cores, pin_workers={pin}"
+    );
     println!("| workers | best ms | speedup | efficiency |");
     println!("|---|---|---|---|");
     let mut base = 0.0;
     let mut expect = None;
     let mut eff16 = 0.0;
     for workers in [1usize, 4, 8, 16, 32] {
-        let jobs = Jobs::with_config(JobsConfig { workers, pin_workers: pin });
+        let jobs = Jobs::with_config(JobsConfig {
+            workers,
+            pin_workers: pin,
+        });
         let mut best = f64::MAX;
         for _ in 0..7 {
             let sum = AtomicU64::new(0);

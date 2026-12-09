@@ -87,7 +87,9 @@ struct Table {
 impl Table {
     fn slot(&mut self, name: &'static str) -> usize {
         // Names are literals: the same pointer nearly every time.
-        if let Some(i) = self.zones.iter().position(|z| std::ptr::eq(z.name.as_ptr(), name.as_ptr()) && z.name.len() == name.len()) {
+        if let Some(i) = self.zones.iter().position(|z| {
+            std::ptr::eq(z.name.as_ptr(), name.as_ptr()) && z.name.len() == name.len()
+        }) {
             return i;
         }
         if let Some(i) = self.zones.iter().position(|z| z.name == name) {
@@ -96,7 +98,10 @@ impl Table {
         if self.zones.len() == MAX_ZONES {
             return MAX_ZONES - 1;
         }
-        self.zones.push(Zone { name, ..Zone::default() });
+        self.zones.push(Zone {
+            name,
+            ..Zone::default()
+        });
         self.zones.len() - 1
     }
 
@@ -105,7 +110,14 @@ impl Table {
             return false;
         }
         let zone = self.slot(name);
-        self.stack[self.depth] = Open { zone, wall0: now_ns(), cycles0: os::thread_cycles(), child_wall: 0, child_cycles: 0, section };
+        self.stack[self.depth] = Open {
+            zone,
+            wall0: now_ns(),
+            cycles0: os::thread_cycles(),
+            child_wall: 0,
+            child_cycles: 0,
+            section,
+        };
         self.depth += 1;
         true
     }
@@ -145,8 +157,21 @@ fn with_table<R>(f: impl FnOnce(&mut Table) -> R) -> Option<R> {
         .try_with(|t| {
             let mut t = t.borrow_mut();
             let table = t.get_or_insert_with(|| {
-                let table = Arc::new(Mutex::new(Table { thread_id: os::thread_id(), zones: Vec::with_capacity(MAX_ZONES), stack: [Open::default(); MAX_DEPTH], depth: 0, hist: if COST.load(Ordering::Relaxed) { vec![0; HIST_ZONES * HIST_BUCKETS] } else { Vec::new() } }));
-                TABLES.lock().unwrap_or_else(|e| e.into_inner()).push(table.clone());
+                let table = Arc::new(Mutex::new(Table {
+                    thread_id: os::thread_id(),
+                    zones: Vec::with_capacity(MAX_ZONES),
+                    stack: [Open::default(); MAX_DEPTH],
+                    depth: 0,
+                    hist: if COST.load(Ordering::Relaxed) {
+                        vec![0; HIST_ZONES * HIST_BUCKETS]
+                    } else {
+                        Vec::new()
+                    },
+                }));
+                TABLES
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(table.clone());
                 table
             });
             let mut g = table.lock().unwrap_or_else(|e| e.into_inner());
@@ -262,7 +287,12 @@ pub fn begin() {
         t.hist.fill(0);
     }
     FRAMES.store(0, Ordering::Relaxed);
-    *START.lock().unwrap_or_else(|e| e.into_inner()) = Some(Start { wall: Instant::now(), tsc: os::tsc(), threads: os::thread_times(), main_thread: os::thread_id() });
+    *START.lock().unwrap_or_else(|e| e.into_inner()) = Some(Start {
+        wall: Instant::now(),
+        tsc: os::tsc(),
+        threads: os::thread_times(),
+        main_thread: os::thread_id(),
+    });
     ON.store(true, Ordering::Relaxed);
 }
 
@@ -312,12 +342,15 @@ impl Report {
     }
 
     pub fn main(&self) -> Option<&ThreadRow> {
-        self.threads.iter().find(|t| t.thread_id == self.main_thread)
+        self.threads
+            .iter()
+            .find(|t| t.thread_id == self.main_thread)
     }
 
     /// Main thread's share of the process's CPU time, 0..1.
     pub fn main_share(&self) -> f64 {
-        self.main().map_or(0.0, |m| m.cpu_s / self.cpu_s().max(1e-9))
+        self.main()
+            .map_or(0.0, |m| m.cpu_s / self.cpu_s().max(1e-9))
     }
 
     /// The text table: `top` zones per thread, every zone of the main thread.
@@ -326,15 +359,53 @@ impl Report {
         let mut s = String::new();
         let cpu = self.cpu_s();
         let frames = self.frames.max(1) as f64;
-        let _ = writeln!(s, "thread report: {:.1} s, {} frames ({:.2} ms mean), {} logical cores", self.wall_s, self.frames, self.wall_s * 1e3 / frames, self.cores);
+        let _ = writeln!(
+            s,
+            "thread report: {:.1} s, {} frames ({:.2} ms mean), {} logical cores",
+            self.wall_s,
+            self.frames,
+            self.wall_s * 1e3 / frames,
+            self.cores
+        );
         if self.frames == 0 {
-            let _ = writeln!(s, "  no frames in this window: every \"per frame\" number below is the total for the window, in ms");
+            let _ = writeln!(
+                s,
+                "  no frames in this window: every \"per frame\" number below is the total for the window, in ms"
+            );
         }
-        let _ = writeln!(s, "  process CPU {:.2} s = {:.2} cores busy on average ({:.1}% of the machine), {:.2} ms CPU per frame", cpu, cpu / self.wall_s, 100.0 * cpu / self.wall_s / self.cores as f64, cpu * 1e3 / frames);
-        let _ = writeln!(s, "  main thread: {:.1}% busy, {:.1}% of the process's CPU time", 100.0 * self.main().map_or(0.0, |m| m.cpu_s) / self.wall_s, 100.0 * self.main_share());
-        let over = |pct: f64| self.threads.iter().filter(|t| t.cpu_s / self.wall_s * 100.0 >= pct).count();
-        let _ = writeln!(s, "  threads over 50% busy: {}; over 10%: {}; over 1%: {}; threads seen: {}", over(50.0), over(10.0), over(1.0), self.threads.len());
-        let _ = writeln!(s, "  {:<22} {:>7} {:>7} {:>7} {:>9}  top zones (own CPU ms per frame)", "thread", "busy %", "share %", "kernel %", "ms/frame");
+        let _ = writeln!(
+            s,
+            "  process CPU {:.2} s = {:.2} cores busy on average ({:.1}% of the machine), {:.2} ms CPU per frame",
+            cpu,
+            cpu / self.wall_s,
+            100.0 * cpu / self.wall_s / self.cores as f64,
+            cpu * 1e3 / frames
+        );
+        let _ = writeln!(
+            s,
+            "  main thread: {:.1}% busy, {:.1}% of the process's CPU time",
+            100.0 * self.main().map_or(0.0, |m| m.cpu_s) / self.wall_s,
+            100.0 * self.main_share()
+        );
+        let over = |pct: f64| {
+            self.threads
+                .iter()
+                .filter(|t| t.cpu_s / self.wall_s * 100.0 >= pct)
+                .count()
+        };
+        let _ = writeln!(
+            s,
+            "  threads over 50% busy: {}; over 10%: {}; over 1%: {}; threads seen: {}",
+            over(50.0),
+            over(10.0),
+            over(1.0),
+            self.threads.len()
+        );
+        let _ = writeln!(
+            s,
+            "  {:<22} {:>7} {:>7} {:>7} {:>9}  top zones (own CPU ms per frame)",
+            "thread", "busy %", "share %", "kernel %", "ms/frame"
+        );
         let mut rest = (0usize, 0.0f64);
         for t in &self.threads {
             if t.cpu_s / self.wall_s < 0.002 && t.thread_id != self.main_thread {
@@ -345,26 +416,65 @@ impl Report {
             for (name, cpu_ms, _, _, _) in t.zones.iter().take(top) {
                 let _ = write!(zones, "{name} {cpu_ms:.3}; ");
             }
-            let name = if t.thread_id == self.main_thread { format!("{} (main)", t.name) } else { t.name.clone() };
-            let _ = writeln!(s, "  {:<22} {:>7.1} {:>7.1} {:>7.0} {:>9.3}  {}", name, 100.0 * t.cpu_s / self.wall_s, 100.0 * t.cpu_s / cpu.max(1e-9), 100.0 * t.kernel_s / t.cpu_s.max(1e-9), t.cpu_s * 1e3 / frames, zones.trim_end_matches("; "));
+            let name = if t.thread_id == self.main_thread {
+                format!("{} (main)", t.name)
+            } else {
+                t.name.clone()
+            };
+            let _ = writeln!(
+                s,
+                "  {:<22} {:>7.1} {:>7.1} {:>7.0} {:>9.3}  {}",
+                name,
+                100.0 * t.cpu_s / self.wall_s,
+                100.0 * t.cpu_s / cpu.max(1e-9),
+                100.0 * t.kernel_s / t.cpu_s.max(1e-9),
+                t.cpu_s * 1e3 / frames,
+                zones.trim_end_matches("; ")
+            );
         }
-        let _ = writeln!(s, "  {:<22} {:>7.1} {:>7.1}  ({} threads under 0.2% each)", "the rest", 100.0 * rest.1 / self.wall_s, 100.0 * rest.1 / cpu.max(1e-9), rest.0);
+        let _ = writeln!(
+            s,
+            "  {:<22} {:>7.1} {:>7.1}  ({} threads under 0.2% each)",
+            "the rest",
+            100.0 * rest.1 / self.wall_s,
+            100.0 * rest.1 / cpu.max(1e-9),
+            rest.0
+        );
         if let Some(m) = self.main() {
             let _ = writeln!(s, "main thread by zone (own time, children taken out):");
-            let _ = writeln!(s, "  {:<44} {:>10} {:>10} {:>10} {:>14}", "zone", "CPU ms/fr", "wall ms/fr", "calls/fr", "worst call ms");
+            let _ = writeln!(
+                s,
+                "  {:<44} {:>10} {:>10} {:>10} {:>14}",
+                "zone", "CPU ms/fr", "wall ms/fr", "calls/fr", "worst call ms"
+            );
             let (mut c, mut w) = (0.0, 0.0);
             for (name, cpu_ms, wall_ms, calls, worst) in &m.zones {
-                let _ = writeln!(s, "  {:<44} {:>10.3} {:>10.3} {:>10.2} {:>14.3}", name, cpu_ms, wall_ms, calls, worst);
+                let _ = writeln!(
+                    s,
+                    "  {:<44} {:>10.3} {:>10.3} {:>10.2} {:>14.3}",
+                    name, cpu_ms, wall_ms, calls, worst
+                );
                 c += cpu_ms;
                 w += wall_ms;
             }
             let _ = writeln!(s, "  {:<44} {:>10.3} {:>10.3}", "in zones", c, w);
-            let _ = writeln!(s, "  {:<44} {:>10.3} {:>10.3}", "outside any zone", (m.cpu_s * 1e3 / frames - c).max(0.0), (self.wall_s * 1e3 / frames - w).max(0.0));
+            let _ = writeln!(
+                s,
+                "  {:<44} {:>10.3} {:>10.3}",
+                "outside any zone",
+                (m.cpu_s * 1e3 / frames - c).max(0.0),
+                (self.wall_s * 1e3 / frames - w).max(0.0)
+            );
         }
         // Every other thread, summed by zone. Wall far above CPU means the zone waits (for a file,
         // a lock or another job) instead of working.
-        let mut all: std::collections::BTreeMap<&str, (f64, f64, f64, f64)> = std::collections::BTreeMap::new();
-        for t in self.threads.iter().filter(|t| t.thread_id != self.main_thread) {
+        let mut all: std::collections::BTreeMap<&str, (f64, f64, f64, f64)> =
+            std::collections::BTreeMap::new();
+        for t in self
+            .threads
+            .iter()
+            .filter(|t| t.thread_id != self.main_thread)
+        {
             for (name, cpu_ms, wall_ms, calls, worst) in &t.zones {
                 let e = all.entry(name).or_default();
                 e.0 += cpu_ms;
@@ -377,9 +487,17 @@ impl Report {
             let mut rows: Vec<_> = all.into_iter().collect();
             rows.sort_by(|a, b| b.1.1.total_cmp(&a.1.1));
             let _ = writeln!(s, "other threads by zone, summed (own time):");
-            let _ = writeln!(s, "  {:<44} {:>10} {:>10} {:>10} {:>14}", "zone", "CPU ms/fr", "wall ms/fr", "calls/fr", "worst call ms");
+            let _ = writeln!(
+                s,
+                "  {:<44} {:>10} {:>10} {:>10} {:>14}",
+                "zone", "CPU ms/fr", "wall ms/fr", "calls/fr", "worst call ms"
+            );
             for (name, (cpu_ms, wall_ms, calls, worst)) in rows.into_iter().take(top.max(12)) {
-                let _ = writeln!(s, "  {:<44} {:>10.3} {:>10.3} {:>10.2} {:>14.3}", name, cpu_ms, wall_ms, calls, worst);
+                let _ = writeln!(
+                    s,
+                    "  {:<44} {:>10.3} {:>10.3} {:>10.2} {:>14.3}",
+                    name, cpu_ms, wall_ms, calls, worst
+                );
             }
         }
         s
@@ -396,7 +514,15 @@ pub fn report() -> Report {
     let cycles_per_s = os::tsc().wrapping_sub(start.tsc) as f64 / wall_s;
     let frames = FRAMES.load(Ordering::Relaxed);
     let per_frame = 1.0 / frames.max(1) as f64;
-    let main_ghz = os::thread_times().into_iter().find(|t| t.id == start.main_thread).zip(start.threads.iter().find(|t| t.id == start.main_thread)).map_or(0.0, |(n, b)| (n.cycles.saturating_sub(b.cycles)) as f64 / (n.kernel_s + n.user_s - b.kernel_s - b.user_s).max(1e-9) / 1e9);
+    let main_ghz = os::thread_times()
+        .into_iter()
+        .find(|t| t.id == start.main_thread)
+        .zip(start.threads.iter().find(|t| t.id == start.main_thread))
+        .map_or(0.0, |(n, b)| {
+            (n.cycles.saturating_sub(b.cycles)) as f64
+                / (n.kernel_s + n.user_s - b.kernel_s - b.user_s).max(1e-9)
+                / 1e9
+        });
     let tables = TABLES.lock().unwrap_or_else(|e| e.into_inner());
     let mut threads: Vec<ThreadRow> = os::thread_times()
         .into_iter()
@@ -406,17 +532,45 @@ pub fn report() -> Report {
             let kernel = now.kernel_s - before.map_or(0.0, |b| b.kernel_s);
             let user = now.user_s - before.map_or(0.0, |b| b.user_s);
             // Cycle time is exact; the kernel/user split comes from the coarser tick counts.
-            let cpu_s = if cycles_per_s > 0.0 && now.cycles > 0 { cycles as f64 / cycles_per_s } else { kernel + user };
+            let cpu_s = if cycles_per_s > 0.0 && now.cycles > 0 {
+                cycles as f64 / cycles_per_s
+            } else {
+                kernel + user
+            };
             let mut zones: Vec<(&'static str, f64, f64, f64, f64)> = tables
                 .iter()
                 .filter_map(|t| {
                     let t = t.lock().unwrap_or_else(|e| e.into_inner());
-                    (t.thread_id == now.id).then(|| t.zones.iter().filter(|z| z.calls > 0).map(|z| (z.name, z.cycles as f64 / cycles_per_s * 1e3 * per_frame, z.wall_ns as f64 * 1e-6 * per_frame, z.calls as f64 * per_frame, z.worst_ns as f64 * 1e-6)).collect::<Vec<_>>())
+                    (t.thread_id == now.id).then(|| {
+                        t.zones
+                            .iter()
+                            .filter(|z| z.calls > 0)
+                            .map(|z| {
+                                (
+                                    z.name,
+                                    z.cycles as f64 / cycles_per_s * 1e3 * per_frame,
+                                    z.wall_ns as f64 * 1e-6 * per_frame,
+                                    z.calls as f64 * per_frame,
+                                    z.worst_ns as f64 * 1e-6,
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    })
                 })
                 .flatten()
                 .collect();
             zones.sort_by(|a, b| b.1.total_cmp(&a.1));
-            ThreadRow { name: if now.name.is_empty() { format!("tid {}", now.id) } else { now.name }, thread_id: now.id, cpu_s, kernel_s: cpu_s * kernel / (kernel + user).max(1e-9), zones }
+            ThreadRow {
+                name: if now.name.is_empty() {
+                    format!("tid {}", now.id)
+                } else {
+                    now.name
+                },
+                thread_id: now.id,
+                cpu_s,
+                kernel_s: cpu_s * kernel / (kernel + user).max(1e-9),
+                zones,
+            }
         })
         .collect();
     threads.sort_by(|a, b| b.cpu_s.total_cmp(&a.cpu_s));
@@ -426,11 +580,32 @@ pub fn report() -> Report {
         if t.hist.is_empty() {
             continue;
         }
-        for (i, z) in t.zones.iter().enumerate().take(HIST_ZONES).filter(|(_, z)| z.calls > 0) {
-            hists.push(ZoneHist { name: z.name, thread_id: t.thread_id, calls: z.calls, cycles: z.cycles, buckets: t.hist[i * HIST_BUCKETS..(i + 1) * HIST_BUCKETS].to_vec() });
+        for (i, z) in t
+            .zones
+            .iter()
+            .enumerate()
+            .take(HIST_ZONES)
+            .filter(|(_, z)| z.calls > 0)
+        {
+            hists.push(ZoneHist {
+                name: z.name,
+                thread_id: t.thread_id,
+                calls: z.calls,
+                cycles: z.cycles,
+                buckets: t.hist[i * HIST_BUCKETS..(i + 1) * HIST_BUCKETS].to_vec(),
+            });
         }
     }
-    Report { wall_s, frames, cores: std::thread::available_parallelism().map_or(1, |n| n.get()), main_thread: start.main_thread, threads, cycles_per_s, main_ghz, hists }
+    Report {
+        wall_s,
+        frames,
+        cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
+        main_thread: start.main_thread,
+        threads,
+        cycles_per_s,
+        main_ghz,
+        hists,
+    }
 }
 
 #[cfg(windows)]
@@ -466,7 +641,13 @@ mod os {
         fn Thread32First(snapshot: *mut c_void, entry: *mut ThreadEntry) -> i32;
         fn Thread32Next(snapshot: *mut c_void, entry: *mut ThreadEntry) -> i32;
         fn OpenThread(access: u32, inherit: i32, id: u32) -> *mut c_void;
-        fn GetThreadTimes(thread: *mut c_void, creation: *mut u64, exit: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+        fn GetThreadTimes(
+            thread: *mut c_void,
+            creation: *mut u64,
+            exit: *mut u64,
+            kernel: *mut u64,
+            user: *mut u64,
+        ) -> i32;
         fn GetThreadDescription(thread: *mut c_void, name: *mut *mut u16) -> i32;
         fn LocalFree(p: *mut c_void) -> *mut c_void;
         fn CloseHandle(h: *mut c_void) -> i32;
@@ -505,13 +686,22 @@ mod os {
             if snap.is_null() || snap as isize == -1 {
                 return out;
             }
-            let mut e = ThreadEntry { size: size_of::<ThreadEntry>() as u32, usage: 0, thread_id: 0, owner: 0, base_pri: 0, delta_pri: 0, flags: 0 };
+            let mut e = ThreadEntry {
+                size: size_of::<ThreadEntry>() as u32,
+                usage: 0,
+                thread_id: 0,
+                owner: 0,
+                base_pri: 0,
+                delta_pri: 0,
+                flags: 0,
+            };
             let mut more = Thread32First(snap, &mut e);
             while more != 0 {
                 if e.owner == pid {
                     let h = OpenThread(0x0800, 0, e.thread_id); // THREAD_QUERY_LIMITED_INFORMATION
                     if !h.is_null() {
-                        let (mut c, mut x, mut k, mut u, mut cycles) = (0u64, 0u64, 0u64, 0u64, 0u64);
+                        let (mut c, mut x, mut k, mut u, mut cycles) =
+                            (0u64, 0u64, 0u64, 0u64, 0u64);
                         GetThreadTimes(h, &mut c, &mut x, &mut k, &mut u);
                         QueryThreadCycleTime(h, &mut cycles);
                         let mut name = String::new();
@@ -524,7 +714,13 @@ mod os {
                             name = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
                             LocalFree(p.cast());
                         }
-                        out.push(ThreadTime { id: e.thread_id, name, cycles, kernel_s: k as f64 * 1e-7, user_s: u as f64 * 1e-7 });
+                        out.push(ThreadTime {
+                            id: e.thread_id,
+                            name,
+                            cycles,
+                            kernel_s: k as f64 * 1e-7,
+                            user_s: u as f64 * 1e-7,
+                        });
                         CloseHandle(h);
                     }
                 }
@@ -607,12 +803,24 @@ pub(crate) mod tests {
         let main = r.main().expect("the calling thread");
         let wall = |n: &str| main.zones.iter().find(|z| z.0 == n).map_or(-1.0, |z| z.2);
         assert!((wall("a") - 30.0).abs() < 15.0, "a {}", wall("a"));
-        assert!((wall("inner") - 20.0).abs() < 15.0, "inner {}", wall("inner"));
+        assert!(
+            (wall("inner") - 20.0).abs() < 15.0,
+            "inner {}",
+            wall("inner")
+        );
         assert!(wall("b") >= 0.0 && wall("b") < 10.0, "b {}", wall("b"));
-        assert!(wall("outer") >= 0.0 && wall("outer") < 10.0, "outer {}", wall("outer"));
+        assert!(
+            wall("outer") >= 0.0 && wall("outer") < 10.0,
+            "outer {}",
+            wall("outer")
+        );
         // Sleeping costs no CPU time.
         assert!(main.zones.iter().all(|z| z.1 < 10.0));
-        let t = r.threads.iter().find(|t| t.name == "report-test").expect("the named thread");
+        let t = r
+            .threads
+            .iter()
+            .find(|t| t.name == "report-test")
+            .expect("the named thread");
         assert!(t.cpu_s > 0.03 && t.cpu_s < 0.2, "cpu {}", t.cpu_s);
         assert!(t.zones.iter().any(|z| z.0 == "burn" && z.1 > 30.0));
         assert!(r.table(3).contains("report-test"));

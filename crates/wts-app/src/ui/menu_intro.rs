@@ -10,8 +10,8 @@
 use wts_render::Renderer;
 use wts_render::overlay::Overlay;
 
-use super::screen::{Locale, Screen, Templates};
 use super::Assets;
+use super::screen::{Locale, Screen, Templates};
 
 const CONTINUE: i32 = 210;
 const CLOSE: i32 = 500;
@@ -32,10 +32,28 @@ pub struct Intro {
 }
 
 impl Intro {
-    pub fn new(vfs: &wts_formats::vfs::Vfs, assets: &mut Assets, o: &mut Overlay, r: &mut Renderer) -> anyhow::Result<Intro> {
+    pub fn new(
+        vfs: &wts_formats::vfs::Vfs,
+        assets: &mut Assets,
+        o: &mut Overlay,
+        r: &mut Renderer,
+    ) -> anyhow::Result<Intro> {
         let (locale, templates) = (Locale::load(vfs), Templates::load(vfs));
-        let screen = Screen::load(vfs, "/ui/cutscene_msg.sii", assets, &locale, &templates, o, r)?;
-        Ok(Intro { screen, locale, texts: Vec::new(), at: 0 })
+        let screen = Screen::load(
+            vfs,
+            "/ui/cutscene_msg.sii",
+            assets,
+            &locale,
+            &templates,
+            o,
+            r,
+        )?;
+        Ok(Intro {
+            screen,
+            locale,
+            texts: Vec::new(),
+            at: 0,
+        })
     }
 
     /// Starts the boxes. `cargo`, `company` and `city` fill the first job's brief (`$JOB_CARGO$`,
@@ -43,7 +61,14 @@ impl Intro {
     pub fn begin(&mut self, cargo: &str, company: &str, city: &str) {
         self.texts = ["intro_1", "intro_2", "intro_3", "intro_4"]
             .iter()
-            .map(|k| self.locale.get(k).unwrap_or("").replace("$JOB_CARGO$", cargo).replace("$JOB_TARGET_COMPANY$", company).replace("$JOB_TARGET_CITY$", city))
+            .map(|k| {
+                self.locale
+                    .get(k)
+                    .unwrap_or("")
+                    .replace("$JOB_CARGO$", cargo)
+                    .replace("$JOB_TARGET_COMPANY$", company)
+                    .replace("$JOB_TARGET_CITY$", city)
+            })
             .collect();
         self.at = 0;
         self.show();
@@ -52,7 +77,11 @@ impl Intro {
     fn show(&mut self) {
         let text = self.texts.get(self.at).cloned().unwrap_or_default();
         self.screen.set_label(MESSAGE, &text);
-        let label = self.locale.get("intro_continue").unwrap_or("Continue ($KEY$)").replace("$KEY$", "Enter");
+        let label = self
+            .locale
+            .get("intro_continue")
+            .unwrap_or("Continue ($KEY$)")
+            .replace("$KEY$", "Enter");
         self.screen.set_label(CONTINUE, &label);
     }
 

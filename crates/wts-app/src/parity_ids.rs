@@ -28,7 +28,9 @@ use serde_json::json;
 use wts_formats::material::Material as Mat;
 use wts_formats::vfs::Vfs;
 use wts_render::gpu_types::{
-    FX_AMOD, FX_DIF, FX_GLASS, FX_GRASS, FX_LAMP, FX_LEAVES, FX_MSDF, FX_MULT, FX_MULT_IAMOD, FX_OCLU, FX_OVER_OPAC, FX_PAINT, FX_SIGN, FX_WEIGHT, FX_WEIGHT_TG, MAT_GLOW, MAT_LAMP, MAT_LIGHT, MAT_VEG, MAT_WATER,
+    FX_AMOD, FX_DIF, FX_GLASS, FX_GRASS, FX_LAMP, FX_LEAVES, FX_MSDF, FX_MULT, FX_MULT_IAMOD,
+    FX_OCLU, FX_OVER_OPAC, FX_PAINT, FX_SIGN, FX_WEIGHT, FX_WEIGHT_TG, MAT_GLOW, MAT_LAMP,
+    MAT_LIGHT, MAT_VEG, MAT_WATER,
 };
 use wts_render::scene::Flat;
 use wts_render::{Camera, Renderer};
@@ -74,28 +76,53 @@ fn family(kind: u32, flags: u32, effect: &str) -> &'static str {
             FX_SIGN | FX_MSDF => "signs",
             FX_PAINT => "paint",
             // The effect asks for a second layer the shader does not draw (`tg1`): the base layer stands in.
-            FX_DIF if wts_render::scene::effect_kind(effect).0 != FX_DIF || effect.contains(".tg1") => "base (second layer not drawn)",
+            FX_DIF
+                if wts_render::scene::effect_kind(effect).0 != FX_DIF
+                    || effect.contains(".tg1") =>
+            {
+                "base (second layer not drawn)"
+            }
             _ => "base",
         }
     }
 }
 
 /// Renders the ID picture of the scene. The renderer holds the colour scene on entry and again on exit.
-pub fn capture(r: &mut Renderer, cam: &Camera, scene: &Scene, flat: &Flat, ids: (&Flat, Vec<(u32, u32, u32)>)) -> Result<Ids> {
+pub fn capture(
+    r: &mut Renderer,
+    cam: &Camera,
+    scene: &Scene,
+    flat: &Flat,
+    ids: (&Flat, Vec<(u32, u32, u32)>),
+) -> Result<Ids> {
     let (flat_ids, keys) = ids;
-    ensure!(keys.len() < SKY as usize, "{} draws in the ID picture, it holds 65535", keys.len());
+    ensure!(
+        keys.len() < SKY as usize,
+        "{} draws in the ID picture, it holds 65535",
+        keys.len()
+    );
     r.set_scene(flat_ids)?;
     wts_render::set_id_view(true);
     // Four frames: the culling of a frame uses the depth of the one before.
-    let px = (0..4).try_for_each(|_| r.render(cam).map(drop)).and_then(|()| r.read_rgba());
+    let px = (0..4)
+        .try_for_each(|_| r.render(cam).map(drop))
+        .and_then(|()| r.read_rgba());
     wts_render::set_id_view(false);
     r.set_scene(flat)?;
     let mut px = px?;
-    let kinds: Vec<(u32, u32)> = flat_ids.materials.iter().map(|m| (m.k[0], m.m[1])).collect();
+    let kinds: Vec<(u32, u32)> = flat_ids
+        .materials
+        .iter()
+        .map(|m| (m.k[0], m.m[1]))
+        .collect();
     let mut unknown = 0;
     for p in px.chunks_exact_mut(4) {
         let (slot, kind) = (u32::from(p[0]) | u32::from(p[1]) << 8, u32::from(p[2]));
-        let good = if slot == SKY { kind == 255 } else { kinds.get(slot as usize).is_some_and(|k| k.0 & 255 == kind) };
+        let good = if slot == SKY {
+            kind == 255
+        } else {
+            kinds.get(slot as usize).is_some_and(|k| k.0 & 255 == kind)
+        };
         p[3] = 255;
         unknown += u64::from(!good);
     }
@@ -103,9 +130,25 @@ pub fn capture(r: &mut Renderer, cam: &Camera, scene: &Scene, flat: &Flat, ids: 
         .meshes
         .iter()
         .enumerate()
-        .map(|(i, m)| (m.vertices.len(), m.submeshes.iter().map(|s| s.lods[0].index_count as usize / 3).sum(), i as u32 >= scene.first_generated_mesh))
+        .map(|(i, m)| {
+            (
+                m.vertices.len(),
+                m.submeshes
+                    .iter()
+                    .map(|s| s.lods[0].index_count as usize / 3)
+                    .sum(),
+                i as u32 >= scene.first_generated_mesh,
+            )
+        })
         .collect();
-    Ok(Ids { px, keys, kinds, materials: scene.materials.clone(), meshes, unknown_pixels: unknown })
+    Ok(Ids {
+        px,
+        keys,
+        kinds,
+        materials: scene.materials.clone(),
+        meshes,
+        unknown_pixels: unknown,
+    })
 }
 
 /// One ranked draw of a pose.
@@ -143,9 +186,20 @@ fn block(img: &Rgba, mask: &[bool], b: [u32; 4]) -> Option<[f64; 3]> {
 }
 
 /// Ranks the draws of one pose by the difference of the worst tiles; writes `<id>.ids.json` and `.ids.png`.
-pub fn attribute(id: &str, game: &Rgba, ours: &Rgba, mask: &[bool], ids: &Ids, vfs: &Vfs, out: &Path) -> Result<()> {
+pub fn attribute(
+    id: &str,
+    game: &Rgba,
+    ours: &Rgba,
+    mask: &[bool],
+    ids: &Ids,
+    vfs: &Vfs,
+    out: &Path,
+) -> Result<()> {
     let (w, h) = (game.w, game.h);
-    ensure!(ids.px.len() == (w * h * 4) as usize, "the ID picture does not have the size of the pictures");
+    ensure!(
+        ids.px.len() == (w * h * 4) as usize,
+        "the ID picture does not have the size of the pictures"
+    );
     let (bw, bh) = (w / crate::parity::BLOCK, h / crate::parity::BLOCK);
     let b = crate::parity::BLOCK;
     let mut de = vec![0.0f64; (bw * bh) as usize];
@@ -154,7 +208,8 @@ pub fn attribute(id: &str, game: &Rgba, ours: &Rgba, mask: &[bool], ids: &Ids, v
             let px = [bx * b, by * b, (bx + 1) * b, (by + 1) * b];
             if let (Some(g), Some(o)) = (block(game, mask, px), block(ours, mask, px)) {
                 let (g, o) = (lab(g), lab(o));
-                de[(by * bw + bx) as usize] = ((g[0] - o[0]).powi(2) + (g[1] - o[1]).powi(2) + (g[2] - o[2]).powi(2)).sqrt();
+                de[(by * bw + bx) as usize] =
+                    ((g[0] - o[0]).powi(2) + (g[1] - o[1]).powi(2) + (g[2] - o[2]).powi(2)).sqrt();
             }
         }
     }
@@ -162,7 +217,10 @@ pub fn attribute(id: &str, game: &Rgba, ours: &Rgba, mask: &[bool], ids: &Ids, v
     let mut tiles: Vec<(f64, u32, u32)> = Vec::new();
     for ty in 0..th {
         for tx in 0..tw {
-            let sum: f64 = (ty * TILE..((ty + 1) * TILE).min(bh)).flat_map(|y| (tx * TILE..((tx + 1) * TILE).min(bw)).map(move |x| (x, y))).map(|(x, y)| de[(y * bw + x) as usize]).sum();
+            let sum: f64 = (ty * TILE..((ty + 1) * TILE).min(bh))
+                .flat_map(|y| (tx * TILE..((tx + 1) * TILE).min(bw)).map(move |x| (x, y)))
+                .map(|(x, y)| de[(y * bw + x) as usize])
+                .sum();
             tiles.push((sum, tx, ty));
         }
     }
@@ -184,7 +242,9 @@ pub fn attribute(id: &str, game: &Rgba, ours: &Rgba, mask: &[bool], ids: &Ids, v
                 for py in y * b..(y + 1) * b {
                     for px in x * b..(x + 1) * b {
                         let i = ((py * w + px) * 4) as usize;
-                        *count.entry(u32::from(ids.px[i]) | u32::from(ids.px[i + 1]) << 8).or_default() += 1;
+                        *count
+                            .entry(u32::from(ids.px[i]) | u32::from(ids.px[i + 1]) << 8)
+                            .or_default() += 1;
                     }
                 }
                 for (slot, n) in count {
@@ -206,7 +266,9 @@ pub fn attribute(id: &str, game: &Rgba, ours: &Rgba, mask: &[bool], ids: &Ids, v
             sky = (diff, pixels);
             continue;
         }
-        let Some(&(mesh, sub, mat)) = ids.keys.get(slot as usize) else { continue };
+        let Some(&(mesh, sub, mat)) = ids.keys.get(slot as usize) else {
+            continue;
+        };
         let name = ids.materials[mat as usize].clone();
         let effect = effects
             .entry(mat)
@@ -217,7 +279,20 @@ pub fn attribute(id: &str, game: &Rgba, ours: &Rgba, mask: &[bool], ids: &Ids, v
             .clone();
         let (kind, flags) = ids.kinds[slot as usize];
         let (verts, tris, generated) = ids.meshes[mesh as usize];
-        rows.push(Row { pose: id.to_string(), mesh, sub, material: name, family: family(kind, flags, &effect).to_string(), effect, verts, tris, generated, pixels, tiles: n, diff });
+        rows.push(Row {
+            pose: id.to_string(),
+            mesh,
+            sub,
+            material: name,
+            family: family(kind, flags, &effect).to_string(),
+            effect,
+            verts,
+            tris,
+            generated,
+            pixels,
+            tiles: n,
+            diff,
+        });
     }
     rows.sort_by(|a, b| b.diff.total_cmp(&a.diff));
 
@@ -245,7 +320,10 @@ pub fn attribute(id: &str, game: &Rgba, ours: &Rgba, mask: &[bool], ids: &Ids, v
             "vertices": r.verts, "triangles": r.tris, "generated": r.generated, "pixels": r.pixels, "tiles": r.tiles, "diff": r1(r.diff),
         })).collect::<Vec<_>>(),
     });
-    std::fs::write(out.join(format!("{id}.ids.json")), serde_json::to_string_pretty(&doc)?)?;
+    std::fs::write(
+        out.join(format!("{id}.ids.json")),
+        serde_json::to_string_pretty(&doc)?,
+    )?;
     crate::shot::write_png(&out.join(format!("{id}.ids.png")), w, h, &ids.px)?;
     Ok(())
 }
@@ -255,12 +333,32 @@ fn read_rows(dir: &Path) -> Result<Vec<Row>> {
     let mut rows = Vec::new();
     for e in std::fs::read_dir(dir)? {
         let p = e?.path();
-        let Some(id) = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".ids.json")).map(str::to_string) else { continue };
+        let Some(id) = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".ids.json"))
+            .map(str::to_string)
+        else {
+            continue;
+        };
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p)?)?;
         for d in v["draws"].as_array().into_iter().flatten() {
             let s = |k: &str| d[k].as_str().unwrap_or("").to_string();
             let n = |k: &str| d[k].as_u64().unwrap_or(0);
-            rows.push(Row { pose: id.clone(), mesh: n("mesh") as u32, sub: n("submesh") as u32, material: s("material"), effect: s("effect"), family: s("family"), verts: n("vertices") as usize, tris: n("triangles") as usize, generated: d["generated"].as_bool().unwrap_or(false), pixels: n("pixels"), tiles: n("tiles") as usize, diff: d["diff"].as_f64().unwrap_or(0.0) });
+            rows.push(Row {
+                pose: id.clone(),
+                mesh: n("mesh") as u32,
+                sub: n("submesh") as u32,
+                material: s("material"),
+                effect: s("effect"),
+                family: s("family"),
+                verts: n("vertices") as usize,
+                tris: n("triangles") as usize,
+                generated: d["generated"].as_bool().unwrap_or(false),
+                pixels: n("pixels"),
+                tiles: n("tiles") as usize,
+                diff: d["diff"].as_f64().unwrap_or(0.0),
+            });
         }
     }
     Ok(rows)
@@ -269,7 +367,11 @@ fn read_rows(dir: &Path) -> Result<Vec<Row>> {
 /// `docs/parity-attribution.md`: the draws with the largest difference over all poses, and the same by material.
 pub fn write_doc(path: &Path, dir: &Path) -> Result<()> {
     let rows = read_rows(dir)?;
-    let poses = rows.iter().map(|r| r.pose.as_str()).collect::<std::collections::BTreeSet<_>>().len();
+    let poses = rows
+        .iter()
+        .map(|r| r.pose.as_str())
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
     let rows = &rows[..];
     let mut all: Vec<&Row> = rows.iter().collect();
     all.sort_by(|a, b| b.diff.total_cmp(&a.diff));
@@ -281,11 +383,27 @@ pub fn write_doc(path: &Path, dir: &Path) -> Result<()> {
          | # | Pose | Mesh | Sub | Material | Effect | Family | Verts | Pixels | Tiles | Diff |\n|---|---|---|---|---|---|---|---|---|---|---|\n"
     );
     for (i, r) in all.iter().take(30).enumerate() {
-        md += &format!("| {} | `{}` | {}{} | {} | `{}` | `{}` | {} | {} | {} | {} | {:.0} |\n", i + 1, r.pose, r.mesh, if r.generated { " (generated)" } else { "" }, r.sub, r.material, r.effect, r.family, r.verts, r.pixels, r.tiles, r.diff);
+        md += &format!(
+            "| {} | `{}` | {}{} | {} | `{}` | `{}` | {} | {} | {} | {} | {:.0} |\n",
+            i + 1,
+            r.pose,
+            r.mesh,
+            if r.generated { " (generated)" } else { "" },
+            r.sub,
+            r.material,
+            r.effect,
+            r.family,
+            r.verts,
+            r.pixels,
+            r.tiles,
+            r.diff
+        );
     }
     let mut by: BTreeMap<(&str, &str), (f64, usize, Vec<&str>)> = BTreeMap::new();
     for r in rows {
-        let e = by.entry((r.material.as_str(), r.effect.as_str())).or_default();
+        let e = by
+            .entry((r.material.as_str(), r.effect.as_str()))
+            .or_default();
         e.0 += r.diff;
         e.1 += 1;
         if !e.2.contains(&r.pose.as_str()) {
@@ -296,7 +414,11 @@ pub fn write_doc(path: &Path, dir: &Path) -> Result<()> {
     by.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
     md += "\n## Top 20 materials, summed over poses\n\n| # | Material | Effect | Diff | Draws | Poses |\n|---|---|---|---|---|---|\n";
     for (i, ((m, e), (d, n, p))) in by.iter().take(20).enumerate() {
-        md += &format!("| {} | `{m}` | `{e}` | {d:.0} | {n} | {} |\n", i + 1, p.len());
+        md += &format!(
+            "| {} | `{m}` | `{e}` | {d:.0} | {n} | {} |\n",
+            i + 1,
+            p.len()
+        );
     }
     std::fs::write(path, md)?;
     Ok(())

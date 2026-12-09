@@ -9,15 +9,15 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::keyboard::KeyCode;
 use wts_formats::vfs::Vfs;
 use wts_render::Renderer;
 use wts_render::overlay::Overlay;
-use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::keyboard::KeyCode;
 
+use crate::ui::Assets;
 use crate::ui::menu_intro::{Event, Intro};
 use crate::ui::screen::Fit;
-use crate::ui::Assets;
 
 static WANT: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -49,7 +49,10 @@ pub fn finished() -> bool {
 
 /// The cargo's shown name from `/def/cargo/<token>.sii` (`name: "Bitumen"`), the token's words without it.
 fn cargo_name(vfs: &Vfs, token: &str) -> String {
-    let text = vfs.read(&format!("/def/cargo/{token}.sii")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    let text = vfs
+        .read(&format!("/def/cargo/{token}.sii"))
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
     text.lines()
         .filter_map(|l| l.trim().strip_prefix("name:"))
         .map(|v| v.trim().trim_matches('"').to_string())
@@ -64,8 +67,12 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32)) {
     }
     let Ok(mut state) = STATE.lock() else { return };
     if state.is_none() && !FINISHED.load(Ordering::Relaxed) {
-        let Some(card) = crate::ui::route::job() else { return };
-        let Ok(mut assets) = Assets::new(vfs) else { return };
+        let Some(card) = crate::ui::route::job() else {
+            return;
+        };
+        let Ok(mut assets) = Assets::new(vfs) else {
+            return;
+        };
         crate::ui::screen::fix_text_templates(vfs, &mut assets);
         let Ok(mut intro) = Intro::new(vfs, &mut assets, o, r) else {
             FINISHED.store(true, Ordering::Relaxed);
@@ -84,7 +91,20 @@ pub fn frame(vfs: &Vfs, o: &mut Overlay, r: &mut Renderer, window: (u32, u32)) {
     b.intro.screen().draw(o, &b.assets, fit, None, None);
     if click {
         let at = fit.design(cursor);
-        let hit = b.intro.screen().items.iter().find(|i| i.visible && i.is_button() && at[0] >= i.coords[0] && at[0] <= i.coords[1] && at[1] <= i.coords[2] && at[1] >= i.coords[3]).map(|i| i.id);
+        let hit = b
+            .intro
+            .screen()
+            .items
+            .iter()
+            .find(|i| {
+                i.visible
+                    && i.is_button()
+                    && at[0] >= i.coords[0]
+                    && at[0] <= i.coords[1]
+                    && at[1] <= i.coords[2]
+                    && at[1] >= i.coords[3]
+            })
+            .map(|i| i.id);
         if let Some(id) = hit
             && b.intro.act(id) == Event::Done
         {
@@ -105,7 +125,9 @@ pub fn key(code: KeyCode) -> bool {
     if !active() {
         return false;
     }
-    let Ok(mut state) = STATE.lock() else { return true };
+    let Ok(mut state) = STATE.lock() else {
+        return true;
+    };
     let done = match (state.as_mut(), code) {
         (Some(b), KeyCode::Enter | KeyCode::NumpadEnter) => b.intro.enter() == Event::Done,
         (Some(b), KeyCode::Escape) => b.intro.escape() == Event::Done,
@@ -125,7 +147,11 @@ pub fn event(e: &WindowEvent) {
     let Ok(mut p) = POINTER.lock() else { return };
     match e {
         WindowEvent::CursorMoved { position, .. } => p.0 = [position.x as f32, position.y as f32],
-        WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => p.1 = true,
+        WindowEvent::MouseInput {
+            state: ElementState::Pressed,
+            button: MouseButton::Left,
+            ..
+        } => p.1 = true,
         _ => {}
     }
 }
