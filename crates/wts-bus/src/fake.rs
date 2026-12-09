@@ -40,7 +40,7 @@ pub fn values(tick: u64) -> (Camera, FrameStats, StreamState) {
             -0.0,
             1.0 / 3.0,
         ],
-        fov_y: 1.047_197_6,
+        fov_y: std::f32::consts::FRAC_PI_3,
         aspect: 16.0 / 9.0,
     };
     let frame = FrameStats {

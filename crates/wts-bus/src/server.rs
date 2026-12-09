@@ -81,7 +81,7 @@ impl Server {
                     })?,
             );
         }
-        let mut pipe = None;
+        let pipe = None;
         #[cfg(windows)]
         if let Some(name) = config.pipe_name {
             let first = pipe::PipeConn::create(&name, true)?;
