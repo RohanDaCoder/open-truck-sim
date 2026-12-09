@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  fmt:
+    name: rustfmt
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@v1 # moving tag, by design
+        with:
+          toolchain: stable
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@v1 # moving tag, by design
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@v2.9.3 # 2201cc584a47
+        with:
+          # Fresh cache series: the old key is still stored, so a save under
+          # it is skipped ("Cache up-to-date") and the workspace crates the
+          # new mode adds would never land in the cache. Bumping the prefix
+          # starts a new series and pays one cold run.
+          prefix-key: v1-rust
+          # A failed run still saves what it compiled, so a retry or a
+          # fix-and-push does not pay for the same compile again.
+          cache-on-failure: true
+          # Cache the workspace crates too: between releases the workspace
+          # version is unchanged, so unchanged crates are restored from the
+          # cache and only changed crates recompile.
+          cache-workspace-crates: true
+      - name: Install system libraries (udev, ALSA)
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev libasound2-dev
+      - name: Install glslc (wts-render shaders)
+        run: bash .github/scripts/install-glslc-linux.sh
+      # Correctness, suspicious and perf lints fail the build. The style and
+      # complexity groups are allowed: the code predates them, and their ~100
+      # open findings are not worth blocking on (2026-12).
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings -A clippy::style -A clippy::complexity
+
+  test:
+    name: test and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@v1 # moving tag, by design
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2.9.3 # 2201cc584a47
+        with:
+          # Fresh cache series: the old key is still stored, so a save under
+          # it is skipped ("Cache up-to-date") and the workspace crates the
+          # new mode adds would never land in the cache. Bumping the prefix
+          # starts a new series and pays one cold run.
+          prefix-key: v1-rust
+          # A failed run still saves what it compiled, so a retry or a
+          # fix-and-push does not pay for the same compile again.
+          cache-on-failure: true
+          # Cache the workspace crates too: between releases the workspace
+          # version is unchanged, so unchanged crates are restored from the
+          # cache and only changed crates recompile.
+          cache-workspace-crates: true
+      - name: Install system libraries (udev, ALSA)
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev libasound2-dev
+      - name: Install glslc (wts-render shaders)
+        run: bash .github/scripts/install-glslc-linux.sh
+      # A plain build proves every workspace binary links on Linux; the
+      # headless test suite then runs without a GPU, a display or a game
+      # install (game-dependent tests are #[ignore]d in wts-app).
+      - run: cargo build --workspace --locked
+      - run: cargo test --workspace --locked
