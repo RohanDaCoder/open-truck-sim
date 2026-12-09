@@ -262,7 +262,6 @@ pub(crate) const PMG_MAGIC: u32 = u32::from_le_bytes([0x15, b'g', b'm', b'P']);
 /// understanding). The `.pmd` stays version 4 for both.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PmgHeader {
-    pub(crate) version: u32,
     /// Where the bounds float3s sit (read with `f32x3`).
     min_at: usize,
     max_at: usize,
@@ -286,7 +285,6 @@ pub(crate) fn pmg_header(pmg: &[u8]) -> Result<PmgHeader> {
     let at = |a: usize| u32_at(pmg, a).map(|v| v as usize);
     Ok(match word & 0xff {
         0x14 => PmgHeader {
-            version: 0x14,
             min_at: 0x28,
             max_at: 0x34,
             bone_off: at(0x40)?,
@@ -297,7 +295,6 @@ pub(crate) fn pmg_header(pmg: &[u8]) -> Result<PmgHeader> {
             index_size: at(0x64)?,
         },
         0x15 => PmgHeader {
-            version: 0x15,
             min_at: 0x30,
             max_at: 0x3c,
             bone_off: at(0x48)?,
