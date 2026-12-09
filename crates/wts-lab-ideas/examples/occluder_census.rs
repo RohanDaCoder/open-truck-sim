@@ -1249,7 +1249,7 @@ fn main() -> Result<()> {
                         // and without terrain's help), and the first box that hid it.
                         let (mut seg, mut seen_terr, mut comb, mut strict, mut who) =
                             (u32::MAX, false, 0xffu8, 0xffu8, [u32::MAX; 2]);
-                        let mut close = |v: &mut Vis,
+                        let close = |v: &mut Vis,
                                          seg: u32,
                                          seen_terr: bool,
                                          comb: u8,
