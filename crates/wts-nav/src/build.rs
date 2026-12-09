@@ -1020,8 +1020,8 @@ pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
     let mut node_index: HashMap<u64, u32> = HashMap::with_capacity(raw.nodes.len());
     let mut nodes: Vec<RawNode> = Vec::with_capacity(raw.nodes.len());
     for n in raw.nodes.drain(..) {
-        if !node_index.contains_key(&n.uid) {
-            node_index.insert(n.uid, nodes.len() as u32);
+        if let std::collections::hash_map::Entry::Vacant(e) = node_index.entry(n.uid) {
+            e.insert(nodes.len() as u32);
             nodes.push(n);
         }
     }
