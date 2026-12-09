@@ -54,6 +54,8 @@ use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
+// `HasWindowHandle` is used only by the Windows surface path below.
+#[cfg_attr(not(windows), allow(unused_imports))]
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowId};
 use wts_cook::blob::path_hash;
