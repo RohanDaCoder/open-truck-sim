@@ -1,9 +1,10 @@
-# Prefab descriptor (.ppd), versions 0x16 (ETS2 1.48) and 0x19 (game 1.5x-1.6x)
+# Prefab descriptor (.ppd), versions 0x16 to 0x19 (ETS2 1.48 writes 0x17)
 
 Confidence: **medium-high**. Field sizes and offsets cross-checked between W, TruckLib (read only) and
 Roadwright `rw-catalog/src/ppd.rs` (our code), which parses all stock 1.62 ATS prefabs. The sample
-checked locally has ppd 0x19, pmd 4, pmg 0x15. The 0x16 layout (the BSN pack's prefabs) follows the
-same tables; only two record sizes differ (see "Version history").
+checked locally has ppd 0x19, pmd 4, pmg 0x15. ETS2 1.48 writes 0x17 (verified on the BSN pack's
+`prefab/bd/bus_stand/bd_bus_station_01.ppd` and on stock `prefab/administration/white_red.ppd`);
+0x16 to 0x19 follow the same tables, with the record sizes under "Version history".
 
 ## Sources and licenses
 
@@ -23,7 +24,7 @@ token.
 
 | Offset | Type | Field |
 |---|---|---|
-| 0 | u32 | version = 0x16 (22, ETS2 1.48) or 0x19 (25, game 1.5x-1.6x) |
+| 0 | u32 | version = 0x16 (22), 0x17 (23, ETS2 1.48), 0x18 (24) or 0x19 (25, game 1.5x-1.6x) |
 | 4 | u32 x 11 | counts: node_count, nav_curve_count, sign_count, semaphore_count, spawn_point_count, terrain_point_count, terrain_point_variant_count, map_point_count, trigger_point_count, intersection_count, nav_node_count |
 | 48 | u32 x 12 | table offsets, in this order: nodes, nav_curves, signs, semaphores, spawn_points, terrain_point_positions, terrain_point_normals, terrain_point_variants, map_points, trigger_points, intersections, nav_nodes |
 
@@ -94,15 +95,16 @@ variant records, are laid out the same from 0x16 through 0x19 (ConverterPIX `str
 tables). What changed:
 
 - 0x15 (older than 1.48): nav curve 128 bytes, one word less.
-- 0x16 (ETS2 1.48, the BSN pack): nav curve grows to 132 bytes. Spawn point 32 bytes, semaphore 68,
-  nav node 96.
-- 0x17: the nav node record grows to 188 bytes.
+- 0x16: nav curve grows to 132 bytes. Spawn point 32 bytes, semaphore 68, nav node 96.
+- 0x17 (ETS2 1.48): the nav node record (`newdata1` in ConverterPIX) grows to 188 bytes; nothing
+  else a reader needs changes against 0x16.
 - 0x18: the spawn point gains a trailing u32 flag word (36 bytes).
 - 0x19 (game 1.5x-1.6x): the semaphore record gains four trailing unknown words (84 bytes).
 
-`rw-catalog/src/ppd.rs` reads 0x16 and 0x19 and rejects the rest; a 0x16 spawn point reports flag
-word 0 (the word does not exist there). 0x17 and 0x18 are known from ConverterPIX but nothing this
-project reads ships them; adding them is a two-line change in `layout()` when one shows up.
+`rw-catalog/src/ppd.rs` reads 0x16 to 0x19 and rejects the rest (0x15 and unknowns); a 0x16 or 0x17
+spawn point reports flag word 0 (the word does not exist there). The BSN pack also carries orphaned
+0x13 `_cross` descriptors that no definition references; `wts-cook check-map` names them instead of
+failing the map.
 
 ## Open questions
 
