@@ -533,7 +533,7 @@ mod tests {
         let mut b = vec![0u8; 0x30 + 17];
         b[0..4].copy_from_slice(&[0x01, 0x0a, 0xb1, 0x70]);
         b[0x28..0x2c].copy_from_slice(&25u32.to_le_bytes());
-        b[0x30..].copy_from_slice(b"/model/flare/sam");
+        b[0x30..0x30 + 16].copy_from_slice(b"/model/flare/sam");
         b[0x1a] = 3;
         let (path, repeat) = loose_tobj(&b).unwrap();
         assert_eq!(path, "/model/flare/sam");

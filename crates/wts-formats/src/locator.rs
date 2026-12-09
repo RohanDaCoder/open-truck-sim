@@ -39,7 +39,7 @@ fn f32_at(b: &[u8], at: usize) -> Result<f32> {
 pub fn parse(pmg: &[u8]) -> Result<Vec<Locator>> {
     let h = crate::model::pmg_header(pmg)?;
     let (part_count, count) = (u32_at(pmg, 8)?, u32_at(pmg, 0x14)?);
-    let (part_off, off) = (h.locator_part_off, h.locator_off);
+    let (part_off, off) = (h.part_off, h.locator_off);
     let mut owner = vec![0usize; count];
     for part in 0..part_count {
         let p = part_off + part * PART;

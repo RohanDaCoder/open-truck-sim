@@ -230,24 +230,28 @@ const PMG_PART: usize = 24;
 const PMG_PIECE: usize = 100;
 const PMG_BONE: usize = 200;
 
-/// Header field positions that differ between pmg versions 0x14 and 0x15:
-/// the 0x15 header inserted the skeleton hash, moving the words after it.
-/// Pieces (100 bytes), parts (24), bones (200) and the vertex/index pools
-/// are laid out the same in both (ConverterPIX `structs/pmg_0x14.h`,
-/// `pmg_0x15.h`, LGPL-3.0, read for understanding; 0x14 verified in the BSN
-/// pack, e.g. `vehicle/ai/wheel/712/wheel_front.pmg`). The `.pmd` stays
-/// version 4 for both.
+/// The pmg header, read for the version the file declares. 0x14 and 0x15
+/// differ only in where the header words sit (the 0x15 header inserted the
+/// skeleton hash, moving the words after it); the pieces (100 bytes, with
+/// the stored stride word and the stream and index words all in the same
+/// places), parts (24), bones (200) and the vertex/index pools are laid out
+/// the same in both. Verified against the BSN pack's 0x14 files (e.g.
+/// `vehicle/ai/wheel/712/wheel_front.pmg`); the word positions follow
+/// ConverterPIX `structs/pmg_0x14.h`/`pmg_0x15.h` (LGPL-3.0, read for
+/// understanding). The `.pmd` stays version 4 for both.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PmgHeader {
+    pub(crate) version: u32,
+    /// Where the bounds float3s sit (read with `f32x3`).
     min_at: usize,
     max_at: usize,
-    bone_off: usize,
-    part_off: usize,
-    piece_off: usize,
+    /// Table offsets: the pointer values as read.
+    pub(crate) bone_off: usize,
+    pub(crate) part_off: usize,
+    pub(crate) piece_off: usize,
     index_off: usize,
     index_size: usize,
-    /// Locators (locator.rs): the part and locator table positions.
-    pub(crate) locator_part_off: usize,
+    /// Locators (locator.rs): the locator table offset.
     pub(crate) locator_off: usize,
 }
 
@@ -258,28 +262,29 @@ pub(crate) fn pmg_header(pmg: &[u8]) -> Result<PmgHeader> {
         pmg.get(1..4) == Some(b"gmP"),
         "not a pmg (magic {word:#010x})"
     );
+    let at = |a: usize| u32_at(pmg, a).map(|v| v as usize);
     Ok(match word & 0xff {
         0x14 => PmgHeader {
+            version: 0x14,
             min_at: 0x28,
             max_at: 0x34,
-            bone_off: 0x40,
-            part_off: 0x44,
-            piece_off: 0x4c,
-            index_off: 0x60,
-            index_size: 0x64,
-            locator_part_off: 0x44,
-            locator_off: 0x48,
+            bone_off: at(0x40)?,
+            part_off: at(0x44)?,
+            locator_off: at(0x48)?,
+            piece_off: at(0x4c)?,
+            index_off: at(0x60)?,
+            index_size: at(0x64)?,
         },
         0x15 => PmgHeader {
+            version: 0x15,
             min_at: 0x30,
             max_at: 0x3c,
-            bone_off: 0x48,
-            part_off: 0x4c,
-            piece_off: 0x54,
-            index_off: 0x68,
-            index_size: 0x6c,
-            locator_part_off: 0x4c,
-            locator_off: 0x50,
+            bone_off: at(0x48)?,
+            part_off: at(0x4c)?,
+            locator_off: at(0x50)?,
+            piece_off: at(0x54)?,
+            index_off: at(0x68)?,
+            index_size: at(0x6c)?,
         },
         v => bail!("pmg version {v:#x} is not supported"),
     })
@@ -493,7 +498,7 @@ mod tests {
         let part_off = bone_off + PMG_BONE;
         let piece_off = part_off + PMG_PART;
         let verts_off = piece_off + PMG_PIECE;
-        let index_off = verts_off + 3 * 44;
+        let index_off = verts_off + 3 * 32;
         let mut b = vec![0u8; verts_off];
         b[0] = version;
         b[1..4].copy_from_slice(b"gmP");
@@ -543,34 +548,31 @@ mod tests {
         b[part_off..part_off + 8].copy_from_slice(&crate::token("coll").to_le_bytes());
         put(&mut b, part_off + 8, 1);
         put(&mut b, part_off + 12, 0);
-        // Piece: 3 verts, 3 indices, one position stream at verts_off.
+        // Piece: 3 verts, 3 indices; position, normal and uv streams packed
+        // in one 32-byte vertex block.
         b.resize(piece_off + PMG_PIECE, 0);
         put(&mut b, piece_off, 3); // edges (indices)
         put(&mut b, piece_off + 4, 3); // verts
         put(&mut b, piece_off + 12, 1); // uv channels
-        put(&mut b, piece_off + 0x3c, 44); // stride
-        for i in 0..3 {
-            put(
-                &mut b,
-                piece_off + 0x40 + i * 4,
-                (verts_off + i * 12) as u32,
-            );
-        }
-        for i in 3..8 {
-            put(&mut b, piece_off + 0x40 + i * 4, u32::MAX);
-        }
+        put(&mut b, piece_off + 0x40, verts_off as u32);
+        put(&mut b, piece_off + 0x44, (verts_off + 12) as u32);
+        put(&mut b, piece_off + 0x48, (verts_off + 24) as u32);
+        // No skin: the two skin words stay -1, and the stride is stored.
+        put(&mut b, piece_off + 0x3c, 32);
+        put(&mut b, piece_off + 0x58, u32::MAX);
+        put(&mut b, piece_off + 0x5c, u32::MAX);
         put(&mut b, piece_off + 0x60, index_off as u32);
-        // Vertices: position, normal, uv, stride 44.
-        b.resize(verts_off + 3 * 44, 0);
+        // Vertices: position, normal, uv, 32 bytes each.
+        b.resize(verts_off + 3 * 32, 0);
         for (v, pos) in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
             .iter()
             .enumerate()
         {
             for (k, c) in pos.iter().enumerate() {
-                put(&mut b, verts_off + v * 44 + k * 4, f32::to_bits(*c));
+                put(&mut b, verts_off + v * 32 + k * 4, f32::to_bits(*c));
             }
-            put(&mut b, verts_off + v * 44 + 24, f32::to_bits(0.5));
-            put(&mut b, verts_off + v * 44 + 28, f32::to_bits(0.5));
+            put(&mut b, verts_off + v * 32 + 24, f32::to_bits(0.5));
+            put(&mut b, verts_off + v * 32 + 28, f32::to_bits(0.5));
         }
         b.extend_from_slice(&0u16.to_le_bytes());
         b.extend_from_slice(&1u16.to_le_bytes());
