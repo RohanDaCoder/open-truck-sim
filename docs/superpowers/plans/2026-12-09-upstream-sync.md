@@ -43,22 +43,22 @@
 9. One commit: `cargo fmt --all` over the tree (fork style policy; keeps the fmt CI job green).
 10. `994b415a` — process notes for the cache series + this sync.
 
-- [ ] Each step commits separately; push to the rebuild branch after every commit.
-- [ ] `cargo build` + `cargo test --workspace` + clippy (fork CI settings: `-D warnings -A clippy::style -A clippy::complexity`) + `cargo fmt --all -- --check` all green locally.
-- [ ] Audit: diff rebuilt main vs old main (`994b415`) — every remaining difference is upstream evolution or an enumerated dropped commit; the fork feature markers (`OTS_MOD_SCS`, `hashfs1`, `zipmod`, `--mod-scs`, workflows, skills) are all present.
-- [ ] Force-push `main` (`backup/main-before-upstream-sync` = 994b415 already exists).
+- [x] Each step commits separately; push to the rebuild branch after every commit.
+- [x] `cargo build` + `cargo test --workspace` + clippy (fork CI settings: `-D warnings -A clippy::style -A clippy::complexity`) + `cargo fmt --all -- --check` all green locally.
+- [x] Audit: diff rebuilt main vs old main (`994b415`) — every remaining difference is upstream evolution or an enumerated dropped commit; the fork feature markers (`OTS_MOD_SCS`, `hashfs1`, `zipmod`, `--mod-scs`, workflows, skills) are all present.
+- [x] Force-push `main` (`backup/main-before-upstream-sync` = 994b415 already exists).
 
 ## Task 3: Rebuild `bsn-map-898` on the new main
 
-- [ ] Rebase the PR commits (`994b415..4ff64c7`, the `42d14fb0` merge drops out) onto rebuilt main.
-- [ ] Resolve the semantic overlaps in `wts-nav` (upstream's format-12 mmap cache and gps-complete graph vs our per-map build/cache key — keep upstream's format-12 in-place load AND our map-aware key/guard), `wts-app/play.rs` (start poses, city areas), `wts-formats` (model 0x12-0x15, texture, locator), `rw-catalog/ppd.rs`, `census.rs`, `Cargo.lock`.
-- [ ] `cargo fmt --all` once at the end of the rebase if any pick lost formatting.
-- [ ] Push (force) to `bsn-map-898`; PR #2 retargets automatically.
+- [x] Rebase the PR commits (`994b415..4ff64c7`, the `42d14fb0` merge drops out) onto rebuilt main.
+- [x] Resolve the semantic overlaps in `wts-nav` (upstream's format-12 mmap cache and gps-complete graph vs our per-map build/cache key — keep upstream's format-12 in-place load AND our map-aware key/guard), `wts-app/play.rs` (start poses, city areas), `wts-formats` (model 0x12-0x15, texture, locator), `rw-catalog/ppd.rs`, `census.rs`, `Cargo.lock` (conflict resolutions collected in the follow-up commit `fix: adapt the BSN branch to the rebuilt main`).
+- [x] `cargo fmt --all` once at the end of the rebase if any pick lost formatting.
+- [x] Push (force) to `bsn-map-898`; PR #2 retargets automatically (2026-12-11, backup `backup/bsn-map-898-before-upstream-sync` = 783aee3).
 
 ## Task 4: CI and verification
 
-- [ ] All four checks green on `bsn-map-898`: rustfmt, clippy, test and build, Windows binaries (ots-windows artifact intact).
-- [ ] PR #2 diff vs the new main shows only the BSN feature commits.
+- [x] All four checks green on `bsn-map-898`: rustfmt, clippy, test and build, Windows binaries (ots-windows artifact intact) (2026-12-11, runs 48720599217 + 48720399192).
+- [x] PR #2 diff vs the new main shows only the BSN feature commits (24 commits, 49 files, +2608/-315).
 - [ ] Report: what was rebased, what conflicted and how it was resolved, CI links.
 
 ## Review Focus
