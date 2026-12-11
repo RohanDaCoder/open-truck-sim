@@ -124,6 +124,13 @@ static KEYS: Mutex<Keys> = Mutex::new(Keys {
     queue: [None; 16],
 });
 
+/// Serializes the tests that touch the shared [`KEYS`] state: `Menu::new` flips
+/// `KEYS.on` process-wide, which is fine for the single-threaded game but races
+/// between parallel tests (`continue_tests` builds a menu while `tests` asserts
+/// the menu is off).
+#[cfg(test)]
+static TEST_KEYS_LOCK: Mutex<()> = Mutex::new(());
+
 /// A key the window got. True when it was the menu's (the caller then does nothing else with it).
 pub(super) fn key(code: KeyCode) -> bool {
     let Ok(mut k) = KEYS.lock() else { return false };
@@ -2032,6 +2039,13 @@ mod tests {
 
     #[test]
     fn keys_are_the_menus_only_when_it_is_on() {
+        let _keys = TEST_KEYS_LOCK.lock().unwrap();
+        *KEYS.lock().unwrap() = Keys {
+            on: false,
+            modal: false,
+            list: false,
+            queue: [None; 16],
+        };
         assert!(!key(KeyCode::KeyJ));
         KEYS.lock().unwrap().on = true;
         assert!(key(KeyCode::KeyJ));
@@ -2057,6 +2071,7 @@ mod tests {
 mod continue_tests {
     #[test]
     fn the_job_card_stays_until_continue() {
+        let _keys = super::TEST_KEYS_LOCK.lock().unwrap();
         let mut m = super::Menu::new(
             super::Args {
                 script: None,
