@@ -8,12 +8,13 @@ licenses and ends with "Open questions" for the RE flow.
 
 | Spec | Covers | Confidence |
 |---|---|---|
-| [map-sectors.md](map-sectors.md) | .mbd, .base, .aux, .snd, .data, .desc, .layer, nodes, every item type, map version 907 | high |
+| [map-sectors.md](map-sectors.md) | .mbd, .base, .aux, .snd, .data, .desc, .layer, nodes, every item type, map versions 898-907 | high |
+| [bsn-1.48.md](bsn-1.48.md) | the BSN (ETS2 1.48) pack: blockers, 898 Company layout, HashFS v1 empty-zlib rule, validation checklist | medium-high (game-side checks open) |
 | [road-terrain-generation.md](road-terrain-generation.md) | road_look / template defs, rows and columns, terrain profiles, quad data, what M0 must generate | medium-low (template deformation undocumented) |
 | [models.md](models.md) | .pmg .pmd .pmc .pma | medium-high (pma, bones medium) |
 | [materials-textures.md](materials-textures.md) | .mat, .tobj, .dds, HashFS v2 image entries | medium |
 | [definitions-sii.md](definitions-sii.md) | .sii/.sui text, BSII, ScsC, 3nK | high text, medium binary |
-| [prefab-descriptor.md](prefab-descriptor.md) | .ppd 0x19: nodes, nav curves, signs, spawn, map/trigger points | medium-high |
+| [prefab-descriptor.md](prefab-descriptor.md) | .ppd 0x16 (ETS2 1.48) and 0x19: nodes, nav curves, signs, spawn, map/trigger points | medium-high |
 
 ## Open questions, ranked
 

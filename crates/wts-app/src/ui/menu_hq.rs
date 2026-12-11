@@ -80,17 +80,18 @@ impl HqMap {
                             )
                         })
                         .collect();
-                    let Ok(nav) = wts_nav::cache::path_for(&game) else {
+                    let Ok(nav) = wts_nav::cache::path_for(&game, Some("usa")) else {
                         return;
                     };
                     let list = crate::fly::play::start::cached_cities(&nav, "usa").or_else(|| {
-                        crate::fly::play::start::read_cities(
+                        crate::fly::play::start::read_places(
                             &vfs,
                             &wts_jobs::Jobs::new(4),
                             "usa",
                             &nav,
                         )
                         .ok()
+                        .map(|(cities, _)| cities)
                     });
                     *found.lock().unwrap() = Some(
                         list.unwrap_or_default()

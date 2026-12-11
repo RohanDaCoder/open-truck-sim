@@ -76,7 +76,7 @@ fn main() -> Result<()> {
                 set.odd_groups,
                 t0.elapsed().as_secs_f64()
             );
-            let graph = wts_nav::cache::load(&wts_nav::cache::path_for(&game)?)
+            let graph = wts_nav::cache::load(&wts_nav::cache::path_for(&game, Some(&map))?)
                 .context("lane graph cache (run ots play or wts-nav build once)")?;
             let mut guarded: HashMap<(u64, i8), Vec<u32>> = HashMap::new();
             for (i, e) in graph.edges.iter().enumerate() {
@@ -173,7 +173,7 @@ fn main() -> Result<()> {
                 1500.0,
             )?);
             let graph = Arc::new(
-                wts_nav::cache::load(&wts_nav::cache::path_for(&game)?)
+                wts_nav::cache::load(&wts_nav::cache::path_for(&game, Some(&map))?)
                     .context("lane graph cache (run ots play or wts-nav build once)")?,
             );
             let snap = flag(&mut args, "--snap");
@@ -628,7 +628,7 @@ fn main() -> Result<()> {
         "lane" => {
             // The centre line of one lane of the graph, and the lanes that continue it.
             let edge: u32 = args.first().context("lane EDGE")?.parse()?;
-            let graph = wts_nav::cache::load(&wts_nav::cache::path_for(&game)?)
+            let graph = wts_nav::cache::load(&wts_nav::cache::path_for(&game, Some(&map))?)
                 .context("lane graph cache (run ots play or wts-nav build once)")?;
             let e = graph.edges.get(edge as usize).context("no such lane")?;
             println!(

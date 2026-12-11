@@ -1,17 +1,20 @@
 //! `wts-nav`: build, inspect and query the lane graph of an installed game.
 //!
 //! ```text
-//! wts-nav build  --game DIR [--force]
-//! wts-nav stats  --game DIR
-//! wts-nav route  --game DIR --from x,z --to x,z [--compare-nodes] [--runs N]
-//! wts-nav svg    --game DIR --around x,z --radius R --out FILE [--list]
+//! wts-nav build  --game DIR [--map NAME] [--force]
+//! wts-nav stats  --game DIR [--map NAME]
+//! wts-nav route  --game DIR [--map NAME] --from x,z --to x,z [--compare-nodes] [--runs N]
+//! wts-nav svg    --game DIR [--map NAME] --around x,z --radius R --out FILE [--list]
 //! wts-nav probe  --game DIR        what the lane model rests on, measured
 //! wts-nav cities --game DIR [--name PART]   city area positions
 //! wts-nav cat    --game DIR --path FILE      wts-nav ls --game DIR --path DIR
 //! ```
-//! `--game` defaults to env `WTS_GAME`, else the Steam ATS folder. Positions
-//! are `x,z` (height ignored) or `x,y,z`. The graph is cached under
-//! `A:/dev/cache/wts-nav` (env `WTS_NAV_CACHE`), keyed by the game's archives.
+//! `--game` defaults to env `WTS_GAME`, else the Steam ATS folder. `--map`
+//! names the map to build and query (`amitbsn` for the BSN mod pack, `europe`,
+//! `usa`); without it, `OTS_MAP` or the stock folder with the most sectors is
+//! used. Positions are `x,z` (height ignored) or `x,y,z`. The graph is cached
+//! under `A:/dev/cache/wts-nav` (env `WTS_NAV_CACHE`), keyed by the game's
+//! archives, the map and the `OTS_MOD_SCS` mod archives.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -56,17 +59,24 @@ fn position(text: &str) -> Result<([f64; 3], bool)> {
 }
 
 /// The graph for a game folder: from the cache, or built and then cached.
-fn open(game: &Path, jobs: usize, force: bool) -> Result<(Graph, String)> {
-    let path = cache::path_for(game)?;
+/// `map` names the map (`None`: `OTS_MAP`, else the folder with the most
+/// sectors). A cached graph of another map is never used.
+fn open(game: &Path, jobs: usize, force: bool, map: Option<&str>) -> Result<(Graph, String)> {
+    let path = cache::path_for(game, map)?;
     if !force && path.is_file() {
         let t = Instant::now();
         match cache::load(&path) {
-            Ok(g) => {
+            Ok(g) if map.is_none_or(|m| g.map == m) => {
                 return Ok((
                     g,
                     format!("loaded from {} in {:.0} ms", path.display(), ms(t)),
                 ));
             }
+            Ok(g) => eprintln!(
+                "cache holds map {}, not {}; building again",
+                g.map,
+                map.unwrap_or("?")
+            ),
             Err(e) => eprintln!("cache not usable, building again: {e:#}"),
         }
     }
@@ -74,14 +84,15 @@ fn open(game: &Path, jobs: usize, force: bool) -> Result<(Graph, String)> {
     let vfs = Vfs::open(game).with_context(|| game.display().to_string())?;
     let open_ms = ms(t);
     let jobs = Jobs::new(jobs);
-    let g = build::build(&vfs, &jobs)?;
+    let g = build::build(&vfs, &jobs, map)?;
     jobs.shutdown();
     let build_ms = ms(t);
     cache::save(&g, &path)?;
+    let built = g.map.clone();
     Ok((
         g,
         format!(
-            "built in {build_ms:.0} ms (archives opened in {open_ms:.0} ms), saved to {} in {:.0} ms more",
+            "built map {built} in {build_ms:.0} ms (archives opened in {open_ms:.0} ms), saved to {} in {:.0} ms more",
             path.display(),
             ms(t) - build_ms
         ),
@@ -177,13 +188,21 @@ fn run() -> Result<()> {
             .or_else(|| std::env::var("WTS_GAME").ok())
             .unwrap_or_else(|| DEFAULT_GAME.into()),
     );
+    // The map this run is about: `--map amitbsn`, else `OTS_MAP`, else the
+    // stock folder with the most sectors.
+    let map = take(&mut args, "--map");
     let jobs = take(&mut args, "--jobs")
         .and_then(|j| j.parse().ok())
         .unwrap_or(0);
     wts_trace::init("main");
     match command.as_str() {
         "build" | "stats" => {
-            let (g, how) = open(&game, jobs, command == "build" && has(&mut args, "--force"))?;
+            let (g, how) = open(
+                &game,
+                jobs,
+                command == "build" && has(&mut args, "--force"),
+                map.as_deref(),
+            )?;
             println!("{how}");
             print!("{}", g.report);
             if command == "stats" {
@@ -191,7 +210,7 @@ fn run() -> Result<()> {
             }
         }
         "route" => {
-            let (g, how) = open(&game, jobs, false)?;
+            let (g, how) = open(&game, jobs, false, map.as_deref())?;
             println!("{how}");
             let from_text = take(&mut args, "--from").context("--from x,z")?;
             let to_text = take(&mut args, "--to").context("--to x,z")?;
@@ -306,7 +325,7 @@ fn run() -> Result<()> {
             }
         }
         "svg" => {
-            let (g, how) = open(&game, jobs, false)?;
+            let (g, how) = open(&game, jobs, false, map.as_deref())?;
             println!("{how}");
             let (center, _) = position(&take(&mut args, "--around").context("--around x,z")?)?;
             let radius: f64 = take(&mut args, "--radius").context("--radius R")?.parse()?;
@@ -330,7 +349,7 @@ fn run() -> Result<()> {
         }
         "reach" => {
             // Where driving forward from the nearest lane (any lane) ends up.
-            let (g, _) = open(&game, jobs, false)?;
+            let (g, _) = open(&game, jobs, false, map.as_deref())?;
             let (p, height) = position(&take(&mut args, "--from").context("--from x,z")?)?;
             let start = g
                 .nearest(p, if height { 1.0 } else { 0.0 })
@@ -388,7 +407,7 @@ fn run() -> Result<()> {
         }
         "rails" => {
             // Rail lanes and prefab curves with a rail or train rule: totals by name, and those near x,z within r.
-            let (g, _) = open(&game, jobs, false)?;
+            let (g, _) = open(&game, jobs, false, map.as_deref())?;
             let (p, _) = position(&take(&mut args, "--near").unwrap_or_else(|| "0,0".into()))?;
             let r: f64 = take(&mut args, "--r")
                 .and_then(|v| v.parse().ok())

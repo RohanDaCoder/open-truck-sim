@@ -517,7 +517,7 @@ fn load_game(
     list: bool,
 ) -> Result<(Game, Vfs)> {
     let vfs = Vfs::open(dir).with_context(|| dir.display().to_string())?;
-    let nav = wts_nav::cache::path_for(dir)?;
+    let nav = wts_nav::cache::path_for(dir, Some(map))?;
     let graph = wts_nav::cache::load(&nav).with_context(|| {
         format!(
             "{}: no lane graph; run `wts-nav build --game \"{}\"` first",
@@ -527,7 +527,7 @@ fn load_game(
     })?;
     let places = match crate::fly::play::start::cached_cities(&nav, map) {
         Some(p) => p,
-        None => crate::fly::play::start::read_cities(&vfs, &wts_jobs::Jobs::new(0), map, &nav)?,
+        None => crate::fly::play::start::read_places(&vfs, &wts_jobs::Jobs::new(0), map, &nav)?.0,
     };
     let mut ids: HashMap<String, u8> = HashMap::new();
     let mut countries = HashMap::new();
