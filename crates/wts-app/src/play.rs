@@ -3785,11 +3785,14 @@ mod tests {
                 edge_count: 1,
                 point_start: 0,
                 point_count: 2,
-            }],
+            }]
+            .into(),
             ..Graph::default()
         };
-        g.points.extend([[100.0, 0.0, 130.0], [100.0, 0.0, 180.0]]);
-        g.edges.push(Edge {
+        g.points
+            .to_mut()
+            .extend([[100.0, 0.0, 130.0], [100.0, 0.0, 180.0]]);
+        g.edges.to_mut().push(Edge {
             first_point: 0,
             succ_start: 0,
             length: 50.0,
@@ -3810,7 +3813,7 @@ mod tests {
             country: 0,
             reserved: [0; 2],
         });
-        g.segs.push(Seg {
+        g.segs.to_mut().push(Seg {
             a: [100.0, 0.0, 130.0],
             b: [100.0, 0.0, 180.0],
             edge: 0,
@@ -3830,7 +3833,7 @@ mod tests {
             start: 0,
             count: 1,
         };
-        g.cells = cells;
+        g.cells = cells.into();
         g
     }
 

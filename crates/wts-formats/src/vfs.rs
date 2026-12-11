@@ -811,8 +811,6 @@ pub(crate) mod test_util {
         assert!(r);
     }
 
-
-
     /// Writes one synthetic HashFS v1 archive, the layout `hashfs1` documents:
     /// `(path, directory, zlib, payload)` entries, where a directory's payload
     /// is the text listing of the names below it.

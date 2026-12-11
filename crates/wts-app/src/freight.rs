@@ -1373,7 +1373,7 @@ impl Job {
         if a.first {
             // first-job.md 2.2-2.3: the stock market at minute 600, the HQ offer with the nearest
             // destination, taken as a quick job (company truck and trailer, pay kind 0).
-            let nav_path = wts_nav::cache::path_for(&c.game)?;
+            let nav_path = wts_nav::cache::path_for(&c.game, Some(&c.map))?;
             let list = super::stock_jobs::stock_offers(
                 vfs, jobs, graph, &l.defs, &l.sites, &nav_path, &a.city, a.seed,
             )?;

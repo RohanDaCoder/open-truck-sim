@@ -526,6 +526,13 @@ mod tests {
         b[16..20].copy_from_slice(&1u32.to_le_bytes());
         b[28..32].copy_from_slice(&40u32.to_le_bytes());
         b[88..92].copy_from_slice(&32u32.to_le_bytes());
+        // BGRA8 masks: the 32-bit branch rejects anything else.
+        for (i, m) in [0x00ff_0000u32, 0x0000_ff00, 0x0000_00ff, 0xff00_0000]
+            .into_iter()
+            .enumerate()
+        {
+            b[92 + i * 4..96 + i * 4].copy_from_slice(&m.to_le_bytes());
+        }
         assert_eq!(dds(&b).unwrap().mips.len(), 32);
     }
 

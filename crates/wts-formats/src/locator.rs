@@ -6,7 +6,7 @@
 //! hookup offset; 44 bytes) and `pmg_part_t` (name, piece count and first
 //! piece, locator count and first locator; 24 bytes).
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 
 use crate::vfs::Vfs;
 

@@ -101,7 +101,12 @@ fn run_job_cpu(job_num: usize, seed: u64, max_s: f64) -> anyhow::Result<Stage> {
     ground.set_known(builder_ground.sectors());
 
     let nav_path = wts_nav::cache::path_for(&c.game, Some(&c.map))?;
-    let graph = Arc::new(wts_nav::cache::load_or_build(&vfs, &jobs, &nav_path, Some(&c.map))?);
+    let graph = Arc::new(wts_nav::cache::load_or_build(
+        &vfs,
+        &jobs,
+        &nav_path,
+        Some(&c.map),
+    )?);
     let spec = TruckSpec::load(
         &vfs,
         &TruckChoice {
