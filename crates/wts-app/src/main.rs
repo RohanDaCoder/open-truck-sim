@@ -171,9 +171,11 @@ impl Common {
             .or_else(|| std::env::var("WTS_GAME").ok())
             .unwrap_or_else(|| DEFAULT_GAME.into());
         let map = take(args, "--map").unwrap_or_else(|| "usa".into());
-        if std::env::var_os("OTS_MOD").is_some() {
-            unsafe { std::env::set_var("OTS_MAP", &map) }; // the lane graph is built from the mod's map
-        }
+        // The lane graph is built for this map, and its cache file is keyed to
+        // it (wts_nav::cache::path_for): every part of the app that asks for
+        // a graph without naming a map reads this.
+        // SAFETY: before any thread starts; the parser runs first in main.
+        unsafe { std::env::set_var("OTS_MAP", &map) };
         Common {
             game: game.into(),
             cache: take(args, "--cache")
@@ -715,7 +717,7 @@ fn probe(c: &Common, mut args: Vec<String>) -> Result<()> {
                 bail!("route X1 Z1 X2 Z2 STEP PREFIX")
             };
             let prefix = args.get(5).map_or("r", String::as_str);
-            let graph = wts_nav::cache::load(&wts_nav::cache::path_for(&c.game)?)
+            let graph = wts_nav::cache::load(&wts_nav::cache::path_for(&c.game, Some(&c.map))?)
                 .context("lane graph cache (run ots play once)")?;
             let hit = |x: f64, z: f64| {
                 graph

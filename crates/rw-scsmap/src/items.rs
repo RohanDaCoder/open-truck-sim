@@ -131,7 +131,12 @@ impl ItemData {
             Road(i) => vec![i.node0_uid, i.node1_uid],
             Prefab(i) => i.head.node_uids.clone(),
             Model(i) => vec![i.node_uid],
-            Company(i) => [vec![i.node_uid], i.spawn_node_uids.clone()].concat(),
+            Company(i) => [
+                vec![i.node_uid],
+                i.spawn_node_uids.clone(),
+                i.legacy_spawns.node_uids(),
+            ]
+            .concat(),
             Service(i) => [vec![i.node_uid], i.trailer_node_uids.clone()].concat(),
             CutPlane(i) => i.node_uids.clone(),
             Mover(i) => i.node_uids.clone(),

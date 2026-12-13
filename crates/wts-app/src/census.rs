@@ -1130,7 +1130,7 @@ pub fn census(c: &Common, mut args: Vec<String>) -> Result<()> {
         v[k] += 1;
     }
     drop(loaded);
-    let nav_path = wts_nav::cache::path_for(&c.game)?;
+    let nav_path = wts_nav::cache::path_for(&c.game, Some(&c.map))?;
     let graph = wts_nav::cache::load(&nav_path)
         .context("the lane graph (run ots play once for this game)")?;
     for e in &graph.edges {
@@ -1149,7 +1149,7 @@ pub fn census(c: &Common, mut args: Vec<String>) -> Result<()> {
     // The city list `ots play --city` uses, with its start lane.
     let cities: Vec<start::City> = match start::cached_cities(&nav_path, &c.map) {
         Some(l) => l,
-        None => start::read_cities(&vfs, &jobs, &c.map, &nav_path)?,
+        None => start::read_places(&vfs, &jobs, &c.map, &nav_path)?.0,
     };
     let _ = city_items;
     println!(

@@ -414,13 +414,17 @@ fn check_map(a: &Args) -> Result<i32> {
             println!("    {f}\t{head:?}");
         }
         println!(
-            "  prefab descriptors: {} named, {} failed, versions {:?}",
+            "  prefab descriptors: {} named, {} failed, {} orphaned 0x13 `_cross` files, versions {:?}",
             c.ppd_total,
             c.ppd_failed.len(),
+            c.ppd_orphans.len(),
             c.ppd_by_version
         );
         for (p, why) in c.ppd_failed.iter().take(40) {
             println!("    {p}\t{why}");
+        }
+        for (p, _) in c.ppd_orphans.iter().take(40) {
+            println!("    orphan {p}");
         }
         bad += c.failures();
     }

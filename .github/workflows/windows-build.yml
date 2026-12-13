@@ -1,0 +1,61 @@
+name: Windows build
+
+# Builds the Windows binaries on a pull request or on demand, and keeps them
+# as downloadable artifacts. The release workflow builds the same binaries for
+# a tag; this one exists so a BSN/mod build can be tried before a release.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  windows:
+    name: Build Windows binaries
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@v1 # moving tag, by design
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2.9.3 # 2201cc584a47
+        with:
+          prefix-key: windows-build
+
+      - name: Cache the Vulkan SDK
+        uses: actions/cache@v4
+        with:
+          path: C:\VulkanSDK
+          key: vulkansdk-1.4.363.1
+      - name: Install the Vulkan SDK (glslc)
+        shell: pwsh
+        run: |
+          if (Test-Path 'C:\VulkanSDK\1.4.363.1\Bin\glslc.exe') {
+            Write-Host 'Using the cached Vulkan SDK.'
+          } else {
+            choco install vulkan-sdk -y --version 1.4.363.1 --no-progress
+          }
+      - name: Point the build at glslc
+        shell: pwsh
+        run: |
+          $glslc = (Get-Item 'C:\VulkanSDK\1.4.363.1\Bin\glslc.exe' -ErrorAction Stop).FullName
+          "GLSLC=$glslc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "GLSLC=$glslc"
+
+      - name: Build ots and the asset tools (release)
+        run: cargo build --release -p wts-app -p wts-cook -p wts-nav --locked
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ots-windows
+          path: |
+            target/release/ots.exe
+            target/release/wts-cook.exe
+            target/release/wts-nav.exe
+          if-no-files-found: error

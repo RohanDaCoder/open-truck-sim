@@ -81,7 +81,9 @@ impl Server {
                     })?,
             );
         }
-        let pipe = None;
+        // The pipe only exists on Windows; the binding stays for the field.
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut pipe = None;
         #[cfg(windows)]
         if let Some(name) = config.pipe_name {
             let first = pipe::PipeConn::create(&name, true)?;

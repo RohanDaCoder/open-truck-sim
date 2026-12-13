@@ -1011,9 +1011,15 @@ struct Counts {
 }
 
 /// Builds the whole map's graph. Runs the per-sector and per-item work on `jobs`.
-pub fn build(vfs: &Vfs, jobs: &Jobs) -> Result<Graph> {
+/// `map` names the map to build (`amitbsn`, `europe`); `None` picks it the way
+/// [`map_name`] does (the `OTS_MAP` environment variable, else the map folder
+/// with the most sectors) — the right thing for a stock install.
+pub fn build(vfs: &Vfs, jobs: &Jobs, map: Option<&str>) -> Result<Graph> {
     wts_trace::zone!("nav build");
-    let map = map_name(vfs)?;
+    let map = match map {
+        Some(map) => map.to_string(),
+        None => map_name(vfs)?,
+    };
     let mut raw = load_raw(vfs, jobs, &map)?;
     let mut defs = load_defs(vfs, jobs, &raw);
 

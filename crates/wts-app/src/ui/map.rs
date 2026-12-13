@@ -249,7 +249,7 @@ pub fn edge_segments(
 
 /// Starts the city loader. The list appears in `cities` when it is done.
 pub fn load_cities(vfs: Arc<Vfs>, game: PathBuf, cities: Arc<Mutex<Vec<City>>>) {
-    let cache = wts_nav::cache::path_for(&game)
+    let cache = wts_nav::cache::path_for(&game, None)
         .ok()
         .map(|p| p.with_extension("cities2"));
     let _ = std::thread::Builder::new()

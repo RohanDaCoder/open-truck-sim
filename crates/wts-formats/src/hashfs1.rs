@@ -54,6 +54,15 @@ struct Entry {
 }
 
 fn inflate(raw: &[u8], expected: usize) -> Result<Vec<u8>> {
+    // Some packers mark an empty directory entry as zlib-compressed with no
+    // payload at all; the BSN `core.scs` ends its entry table with one.
+    if raw.is_empty() {
+        ensure!(
+            expected == 0,
+            "compressed payload is empty, expected {expected} bytes"
+        );
+        return Ok(Vec::new());
+    }
     let mut out = Vec::with_capacity(expected);
     flate2::read::ZlibDecoder::new(raw).read_to_end(&mut out)?;
     ensure!(
@@ -273,6 +282,8 @@ mod tests {
             (hash("sub"), 1 | 2, 10, p_sub.len() as u32, &p_sub),
             (hash(""), 1 | 2, 5, p_root_a.len() as u32, &p_root_a),
             (hash(""), 1 | 2, 10, p_root_b.len() as u32, &p_root_b),
+            // An empty, zlib-flagged directory entry (the BSN `core.scs` has one).
+            (hash(""), 1 | 2, 0, 0, b""),
             (hash("hello.txt"), 2, 8, p_hello.len() as u32, &p_hello),
             (
                 hash("sub/plain.txt"),

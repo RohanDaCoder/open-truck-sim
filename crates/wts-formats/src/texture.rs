@@ -232,12 +232,12 @@ pub const DXGI_R16G16_UNORM: u32 = 35;
 /// widened to gray RGBA8 (r, r, r, 255) on read. Showing the single channel as
 /// gray, the way the old luminance formats were shown, is our choice; the
 /// file only says "one red channel".
-fn pixel_layout(dxgi: u32) -> Result<(Format, bool, Option<usize>)> {
+fn pixel_layout(dxgi: u32) -> Result<(Format, bool, Option<(usize, Widened)>)> {
     if dxgi == DXGI_R8_UNORM {
-        return Ok((Format::Rgba8, false, Some(1)));
+        return Ok((Format::Rgba8, false, Some((1, Widened::Gray))));
     }
     if dxgi == DXGI_R16G16_UNORM {
-        return Ok((Format::Rgba8, false, Some(4)));
+        return Ok((Format::Rgba8, false, Some((4, Widened::Rg16))));
     }
     let (format, srgb) =
         Format::from_dxgi(dxgi).ok_or_else(|| anyhow!("DXGI format {dxgi} is not supported"))?;
@@ -245,11 +245,29 @@ fn pixel_layout(dxgi: u32) -> Result<(Format, bool, Option<usize>)> {
 }
 
 /// (bytes per row, rows) of one tight source level.
-fn source_level_size(format: Format, widen: Option<usize>, w: u32, h: u32) -> (usize, usize) {
+fn source_level_size(
+    format: Format,
+    widen: Option<(usize, Widened)>,
+    w: u32,
+    h: u32,
+) -> (usize, usize) {
     match widen {
-        Some(bytes) => (w as usize * bytes, h as usize),
+        Some((bytes, _)) => (w as usize * bytes, h as usize),
         None => format.level_size(w, h),
     }
+}
+
+/// How one source pixel of a widened format becomes RGBA8.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Widened {
+    /// One byte shown as gray (the old luminance reading).
+    Gray,
+    /// One byte of alpha over white (DDPF_ALPHA).
+    Alpha,
+    /// Three bytes red, green, blue.
+    Rgb,
+    /// Two little-endian 16-bit channels.
+    Rg16,
 }
 
 /// A little-endian 16-bit unorm value as the nearest 8-bit unorm value.
@@ -257,15 +275,21 @@ pub fn narrow16(lo: u8, hi: u8) -> u8 {
     ((u32::from(u16::from_le_bytes([lo, hi])) * 255 + 32767) / 65535) as u8
 }
 
-fn finish_level(widen: Option<usize>, level: Vec<u8>) -> Vec<u8> {
-    match widen {
-        // Two little-endian 16-bit channels, each rounded to 8 bits.
-        Some(4) => level
-            .chunks_exact(4)
-            .flat_map(|p| [narrow16(p[0], p[1]), narrow16(p[2], p[3]), 255, 255])
-            .collect(),
-        Some(_) => level.iter().flat_map(|&v| [v, v, v, 255]).collect(),
+fn finish_level(widen: Option<(usize, Widened)>, level: Vec<u8>) -> Vec<u8> {
+    match widen.map(|(_, kind)| kind) {
         None => level,
+        Some(kind) => match kind {
+            Widened::Gray => level.iter().flat_map(|&v| [v, v, v, 255]).collect(),
+            Widened::Alpha => level.iter().flat_map(|&v| [255, 255, 255, v]).collect(),
+            Widened::Rgb => level
+                .chunks_exact(3)
+                .flat_map(|p| [p[0], p[1], p[2], 255])
+                .collect(),
+            Widened::Rg16 => level
+                .chunks_exact(4)
+                .flat_map(|p| [narrow16(p[0], p[1]), narrow16(p[2], p[3]), 255, 255])
+                .collect(),
+        },
     }
 }
 
@@ -294,7 +318,7 @@ pub fn unpack_levels(
         for r in 0..rows {
             tight.extend_from_slice(&blob[at + r * pitch..at + r * pitch + row]);
         }
-        if widen == Some(4) {
+        if matches!(widen, Some((4, Widened::Rg16))) {
             rg16.push(tight.clone());
         }
         mips.push(finish_level(widen, tight));
@@ -315,8 +339,14 @@ pub fn loose_tobj(b: &[u8]) -> Result<(String, [bool; 2])> {
         "not a .tobj"
     );
     let len = u32::from_le_bytes(b[0x28..0x2c].try_into()?) as usize;
-    ensure!(b.len() >= 0x30 + len, ".tobj path cut short");
-    let path = String::from_utf8_lossy(&b[0x30..0x30 + len]).into_owned();
+    // A path length that runs past the end of the file (the pack has one
+    // .tobj cut short inside its path) takes the bytes that are there,
+    // stopping at a NUL when one is.
+    let end = (0x30 + len).min(b.len());
+    let bytes = &b[0x30..end];
+    let nul = bytes.iter().position(|&c| c == 0).unwrap_or(bytes.len());
+    let path = String::from_utf8_lossy(&bytes[..nul]).into_owned();
+    ensure!(!path.is_empty() || len == 0, ".tobj path cut short");
     Ok((
         path,
         [b[0x1a] == 3 || b[0x1a] == 0, b[0x1b] == 3 || b[0x1b] == 0],
@@ -333,7 +363,7 @@ pub fn dds(b: &[u8]) -> Result<Texture> {
     let pf_flags = u(80);
     let fourcc = &b[84..88];
     let mut at = 128;
-    let mut widen = None;
+    let mut widen: Option<(usize, Widened)> = None;
     let (format, srgb) = if pf_flags & 4 != 0 {
         match fourcc {
             b"DXT1" => (Format::Bc1, false),
@@ -355,12 +385,25 @@ pub fn dds(b: &[u8]) -> Result<Texture> {
         }
     } else {
         let bits = u(88);
-        ensure!(bits == 32, "DDS with {bits}-bit pixels is not supported");
-        if u(92) == 0x00ff_0000 {
-            (Format::Bgra8, false)
-        } else {
-            (Format::Rgba8, false)
-        }
+        let (r, g, b, a) = (u(92), u(96), u(100), u(104));
+        // The BSN pack's 1.48-era textures also ship 24-bit RGB and
+        // single-channel 8-bit pixels; they are widened to RGBA8 on read.
+        let (format, kind): (Format, Option<(usize, Widened)>) = match (bits, r, g, b, a) {
+            (32, 0x00ff_0000, 0x0000_ff00, 0x0000_00ff, _) => (Format::Bgra8, None),
+            (32, 0x0000_00ff, 0x0000_ff00, 0x00ff_0000, _) => (Format::Rgba8, None),
+            (24, 0x00ff_0000, 0x0000_ff00, 0x0000_00ff, _) => {
+                (Format::Rgba8, Some((3, Widened::Rgb)))
+            }
+            (8, 0, 0, 0, 0x0000_00ff) => (Format::Rgba8, Some((1, Widened::Alpha))),
+            (8, 0x0000_00ff, 0, 0, _) | (8, 0, 0, 0, _) => {
+                (Format::Rgba8, Some((1, Widened::Gray)))
+            }
+            _ => bail!(
+                "DDS with {bits}-bit pixels (masks {r:#010x},{g:#010x},{b:#010x},{a:#010x}) is not supported"
+            ),
+        };
+        widen = kind;
+        (format, false)
     };
     let mut levels = Vec::new();
     let mut rg16 = Vec::new();
@@ -370,7 +413,7 @@ pub fn dds(b: &[u8]) -> Result<Texture> {
         let Some(size) = row.checked_mul(rows).filter(|&s| s <= b.len() - at) else {
             break;
         };
-        if widen == Some(4) {
+        if matches!(widen, Some((4, Widened::Rg16))) {
             rg16.push(b[at..at + size].to_vec());
         }
         levels.push(finish_level(widen, b[at..at + size].to_vec()));
@@ -483,6 +526,81 @@ mod tests {
         b[16..20].copy_from_slice(&1u32.to_le_bytes());
         b[28..32].copy_from_slice(&40u32.to_le_bytes());
         b[88..92].copy_from_slice(&32u32.to_le_bytes());
+        // BGRA8 masks: the 32-bit branch rejects anything else.
+        for (i, m) in [0x00ff_0000u32, 0x0000_ff00, 0x0000_00ff, 0xff00_0000]
+            .into_iter()
+            .enumerate()
+        {
+            b[92 + i * 4..96 + i * 4].copy_from_slice(&m.to_le_bytes());
+        }
         assert_eq!(dds(&b).unwrap().mips.len(), 32);
+    }
+
+    /// A DDS file with the given pixel format words, one mip of `data`.
+    fn dds_file(pf_flags: u32, bits: u32, masks: [u32; 4], w: u32, h: u32, data: &[u8]) -> Vec<u8> {
+        let mut b = vec![0u8; 128];
+        b[0..4].copy_from_slice(b"DDS ");
+        b[4..8].copy_from_slice(&124u32.to_le_bytes());
+        b[12..16].copy_from_slice(&h.to_le_bytes());
+        b[16..20].copy_from_slice(&w.to_le_bytes());
+        b[28..32].copy_from_slice(&1u32.to_le_bytes());
+        b[76..80].copy_from_slice(&32u32.to_le_bytes());
+        b[80..84].copy_from_slice(&pf_flags.to_le_bytes());
+        b[88..92].copy_from_slice(&bits.to_le_bytes());
+        for (i, m) in masks.iter().enumerate() {
+            b[92 + i * 4..96 + i * 4].copy_from_slice(&m.to_le_bytes());
+        }
+        b.extend_from_slice(data);
+        b
+    }
+
+    #[test]
+    fn a_24_bit_dds_widens_to_opaque_rgba() {
+        // 2x1 pixels: red, lime.
+        let d = dds_file(
+            0x40,
+            24,
+            [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0],
+            2,
+            1,
+            &[255, 0, 0, 0, 255, 0],
+        );
+        let t = dds(&d).unwrap();
+        assert_eq!((t.width, t.height), (2, 1));
+        assert_eq!(t.format, Format::Rgba8);
+        assert_eq!(t.mips[0], vec![255, 0, 0, 255, 0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn an_8_bit_alpha_and_an_8_bit_gray_dds_widen_differently() {
+        let a = dds_file(0x2, 8, [0, 0, 0, 0x0000_00ff], 2, 1, &[10, 200]);
+        assert_eq!(
+            dds(&a).unwrap().mips[0],
+            vec![255, 255, 255, 10, 255, 255, 255, 200]
+        );
+        let g = dds_file(0x40, 8, [0x0000_00ff, 0, 0, 0], 2, 1, &[10, 200]);
+        assert_eq!(
+            dds(&g).unwrap().mips[0],
+            vec![10, 10, 10, 255, 200, 200, 200, 255]
+        );
+    }
+
+    #[test]
+    fn an_unsupported_bit_count_names_itself() {
+        let d = dds_file(0x40, 16, [0xf800, 0x07e0, 0x001f, 0], 2, 1, &[0; 6]);
+        assert!(dds(&d).unwrap_err().to_string().contains("16-bit"));
+    }
+
+    #[test]
+    fn a_tobj_cut_short_inside_its_path_yields_the_readable_part() {
+        // 25 characters of path declared, 17 present.
+        let mut b = vec![0u8; 0x30 + 17];
+        b[0..4].copy_from_slice(&[0x01, 0x0a, 0xb1, 0x70]);
+        b[0x28..0x2c].copy_from_slice(&25u32.to_le_bytes());
+        b[0x30..0x30 + 16].copy_from_slice(b"/model/flare/sam");
+        b[0x1a] = 3;
+        let (path, repeat) = loose_tobj(&b).unwrap();
+        assert_eq!(path, "/model/flare/sam");
+        assert_eq!(repeat, [true, true]);
     }
 }

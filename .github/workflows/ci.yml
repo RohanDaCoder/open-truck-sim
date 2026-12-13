@@ -90,8 +90,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libudev-dev libasound2-dev
       - name: Install glslc (wts-render shaders)
         run: bash .github/scripts/install-glslc-linux.sh
-      # A plain build proves every workspace binary links on Linux; the
-      # headless test suite then runs without a GPU, a display or a game
-      # install (game-dependent tests are #[ignore]d in wts-app).
-      - run: cargo build --workspace --locked
+      # The headless test suite runs without a GPU, a display or a game
+      # install (game-dependent tests are #[ignore]d in wts-app). It goes
+      # first: a failed test stops the job, and the build below is skipped,
+      # because its only job is to prove every workspace binary links on
+      # Linux, which a failing test already answers.
       - run: cargo test --workspace --locked
+      - run: cargo build --workspace --locked

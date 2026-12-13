@@ -501,7 +501,7 @@ struct RoadHit {
 impl Road {
     fn open() -> Result<Self> {
         let game = std::env::var("WTS_GAME").unwrap_or_else(|_| DEFAULT_GAME.into());
-        let path = wts_nav::cache::path_for(Path::new(&game))?;
+        let path = wts_nav::cache::path_for(Path::new(&game), None)?;
         if !path.is_file() {
             bail!(
                 "no cached lane graph at {} (run `wts-nav build --game DIR` once)",

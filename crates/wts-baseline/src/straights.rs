@@ -150,7 +150,7 @@ pub fn find(g: &Graph, lat: f64, dy: f64, radius: f64, keep: usize) -> Vec<Run> 
 }
 
 pub fn main(game: &Path, lat: f64, dy: f64, radius: f64, keep: usize) -> Result<()> {
-    let path = cache::path_for(game)?;
+    let path = cache::path_for(game, None)?;
     let g = cache::load(&path)
         .with_context(|| format!("{}: build it with `wts-nav build`", path.display()))?;
     println!(

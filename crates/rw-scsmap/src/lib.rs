@@ -1,5 +1,5 @@
 //! Typed reader and writer for the SCS binary map format (American Truck
-//! Simulator and Euro Truck Simulator 2), map format versions 900 to 907.
+//! Simulator and Euro Truck Simulator 2), map format versions 898 to 907.
 //!
 //! Every file type parses into plain structs and writes back with `to_bytes`.
 //! Fields nobody understands are kept as raw values, so an unchanged file is

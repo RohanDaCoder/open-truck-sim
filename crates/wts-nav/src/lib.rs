@@ -25,6 +25,21 @@ pub mod svg;
 pub mod table;
 pub use table::Table;
 
+/// Serializes tests that change process-wide environment variables.
+#[cfg(test)]
+pub mod test_env {
+    use std::sync::{Mutex, MutexGuard, OnceLock};
+
+    fn lock_mutex() -> &'static Mutex<()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    pub fn lock() -> MutexGuard<'static, ()> {
+        lock_mutex().lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
 use bytemuck::{Pod, Zeroable};
 
 /// Sector edge in meters.

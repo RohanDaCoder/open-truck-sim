@@ -567,7 +567,7 @@ impl Menu {
                 // (stock_jobs.rs), already in the stock order. `OTS_STOCK_OFFERS=0` is the old lane-graph list.
                 let mut slots = Vec::new();
                 if from_slots() {
-                    let nav_path = wts_nav::cache::path_for(&common.game)?;
+                    let nav_path = wts_nav::cache::path_for(&common.game, Some(&common.map))?;
                     let market = super::stock_jobs::StockMarket::new_career(
                         &vfs, &jobs, &graph, &l.defs, &l.sites, &nav_path, seed,
                     )?;

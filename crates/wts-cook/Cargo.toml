@@ -10,6 +10,7 @@ name = "wts-cook"
 path = "src/bin/wts-cook.rs"
 
 [dependencies]
+serde_json.workspace = true
 anyhow = { workspace = true }
 bytemuck = { workspace = true }
 glam = { workspace = true }

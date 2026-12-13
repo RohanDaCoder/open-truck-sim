@@ -49,7 +49,7 @@ fn world() -> Option<World> {
     }
     let vfs = Vfs::open(&game).ok()?;
     let jobs = Jobs::new(0);
-    let nav_path = wts_nav::cache::path_for(&game).ok()?;
+    let nav_path = wts_nav::cache::path_for(&game, None).ok()?;
     let sites = sites::load(&vfs, &jobs, "usa", &nav_path).ok()?;
     Some(World {
         gps: route::gps_graph(&vfs, &jobs)?,

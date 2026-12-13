@@ -1,20 +1,64 @@
-//! Prefab descriptor (`.ppd`) reader, version 0x19.
+//! Prefab descriptor (`.ppd`) reader, versions 0x16 to 0x19.
 //!
-//! Table offsets and the node, spawn point and trigger point block sizes
-//! follow the MIT-licensed ts-map; the navigation curve block was worked out
-//! from stock files. Positions are in the prefab model's space, in metres.
-//! Words whose meaning is not established are not exposed.
+//! ETS2 1.48 writes 0x17 (verified on the BSN pack's
+//! `prefab/bd/bus_stand/bd_bus_station_01.ppd` and on stock
+//! `prefab/administration/white_red.ppd`); 1.5x-1.6x write 0x19. Table
+//! offsets and the node, spawn point and trigger point block sizes follow
+//! the MIT-licensed ts-map; the navigation curve block was worked out from
+//! stock files. Positions are in the prefab model's space, in metres. Words
+//! whose meaning is not established are not exposed.
 
 use serde::Serialize;
 
 use crate::Error;
 
+/// Newest descriptor version this reader lays out.
 pub const SUPPORTED_VERSION: u32 = 0x19;
+/// Oldest descriptor version this reader lays out.
+pub const OLDEST_VERSION: u32 = 0x16;
 const NODE_SIZE: usize = 0x68;
 const CURVE_SIZE: usize = 0x84;
-const SPAWN_SIZE: usize = 0x24;
 const TRIGGER_SIZE: usize = 0x30;
-const SEMAPHORE_SIZE: usize = 0x54;
+/// 0x17 and later: records of the `newdata1` table, not exposed (ConverterPIX
+/// `ppd_0x17.h`: 47 words; the curve's last word indexes them).
+const NEWDATA1_SIZE: usize = 188;
+
+/// The parts of the record layout that differ between descriptor versions.
+///
+/// Everything else — the 96-byte header, the node (104), nav curve (132),
+/// sign (52), map point (48), trigger point (48), intersection (16) and
+/// terrain point variant (8) records — is laid out the same from 0x16 on
+/// (ConverterPIX `structs/ppd_0x16.h` to `ppd_0x19.h`, LGPL-3.0, described in
+/// our own words; TruckLib at tag `898-last` reads 0x16 with the same
+/// tables). What changed between the versions we read:
+/// - 0x17: the `newdata1` table appears (188-byte records, not exposed);
+/// - 0x18: the spawn point gains a trailing flag word;
+/// - 0x19: the semaphore record gains four trailing unknown words.
+#[derive(Clone, Copy)]
+struct Layout {
+    spawn_size: usize,
+    semaphore_size: usize,
+    /// Whether a spawn point ends with the flag word added in 0x18.
+    spawn_flags: bool,
+    /// Whether the file carries the 0x17 `newdata1` table.
+    newdata1: bool,
+}
+
+fn layout(version: u32) -> Result<Layout, Error> {
+    let (spawn_size, semaphore_size, spawn_flags, newdata1) = match version {
+        0x16 => (0x20, 0x44, false, false),
+        0x17 => (0x20, 0x44, false, true),
+        0x18 => (0x24, 0x44, true, true),
+        0x19 => (0x24, 0x54, true, false),
+        other => return Err(Error::PrefabVersion(other)),
+    };
+    Ok(Layout {
+        spawn_size,
+        semaphore_size,
+        spawn_flags,
+        newdata1,
+    })
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PrefabNode {
@@ -65,7 +109,8 @@ pub struct SpawnPoint {
     pub rotation: [f32; 4],
     pub kind: u32,
     pub kind_name: &'static str,
-    /// Extra flag word added in descriptor version 0x18.
+    /// Extra flag word added in descriptor version 0x18; zero in a 0x16
+    /// file, which stores none.
     pub flags: u32,
 }
 
@@ -211,9 +256,7 @@ pub struct CurveExtra {
 pub fn curve_extras(data: &[u8]) -> Result<Vec<CurveExtra>, Error> {
     let b = Bytes(data);
     let version = b.u32(0)?;
-    if version != SUPPORTED_VERSION {
-        return Err(Error::PrefabVersion(version));
-    }
+    layout(version)?; // the curve record is the same from 0x16 on
     let token = |at: usize| -> Result<String, Error> {
         Ok(crate::token_text(
             u64::from(b.u32(at)?) | u64::from(b.u32(at + 4)?) << 32,
@@ -236,9 +279,7 @@ pub fn curve_extras(data: &[u8]) -> Result<Vec<CurveExtra>, Error> {
 pub fn parse(data: &[u8]) -> Result<Descriptor, Error> {
     let b = Bytes(data);
     let version = b.u32(0)?;
-    if version != SUPPORTED_VERSION {
-        return Err(Error::PrefabVersion(version));
-    }
+    let layout = layout(version)?;
     let node_count = b.u32(0x04)?;
     let curve_count = b.u32(0x08)?;
     let sign_count = b.u32(0x0c)?;
@@ -257,8 +298,15 @@ pub fn parse(data: &[u8]) -> Result<Descriptor, Error> {
         b.u32(0x48)? as usize,
         b.u32(0x4c)? as usize,
     );
+    if layout.newdata1 {
+        // The table exists from 0x17 on; we expose none of it, but a count or
+        // offset that walks off the file means the version is misread.
+        let count = b.u32(0x2c)?;
+        let offset = b.u32(0x5c)? as usize;
+        b.table(offset, count, NEWDATA1_SIZE)?;
+    };
     let semaphores = b
-        .table(semaphore_offset, semaphore_count, SEMAPHORE_SIZE)?
+        .table(semaphore_offset, semaphore_count, layout.semaphore_size)?
         .into_iter()
         .map(|at| {
             let profile = u64::from(b.u32(at + 56)?) | u64::from(b.u32(at + 60)?) << 32;
@@ -337,7 +385,7 @@ pub fn parse(data: &[u8]) -> Result<Descriptor, Error> {
         })
         .collect::<Result<_, Error>>()?;
     let spawn_points = b
-        .table(spawn_offset, spawn_count, SPAWN_SIZE)?
+        .table(spawn_offset, spawn_count, layout.spawn_size)?
         .into_iter()
         .map(|at| {
             let kind = b.u32(at + 0x1c)?;
@@ -346,7 +394,11 @@ pub fn parse(data: &[u8]) -> Result<Descriptor, Error> {
                 rotation: b.floats(at + 0x0c)?,
                 kind,
                 kind_name: spawn_kind_name(kind),
-                flags: b.u32(at + 0x20)?,
+                flags: if layout.spawn_flags {
+                    b.u32(at + 0x20)?
+                } else {
+                    0
+                },
             })
         })
         .collect::<Result<_, Error>>()?;

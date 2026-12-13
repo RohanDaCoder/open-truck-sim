@@ -5,6 +5,10 @@
 //!   `ots probe cities`). Reading it takes the whole map's sector files, so
 //!   it is kept as a small text file (`.cities2`) beside the lane graph's cache and read
 //!   from there on every later start.
+//! - The fuel station list is every FuelPump item's position (the same read of
+//!   the map's files), kept the same way in a `.fuel2` file: where the start's
+//!   last fallback puts the bus when a city has no drivable lane and no road
+//!   near it.
 //! - The settings file is `%LOCALAPPDATA%\OpenTruckSim\settings.txt`
 //!   (`OTS_SETTINGS` names another file), lines of `key = value`. Lines this
 //!   module does not know are kept as they are.
@@ -25,19 +29,30 @@ use wts_world::map::{self, MapIndex};
 pub struct City {
     /// The game's token of the city (`barstow`, `las_vegas`).
     pub name: String,
+    /// The largest area's position: where the city is as a whole.
     pub position: [f64; 3],
+    /// Every area of the city, largest first (a city is many City items;
+    /// Chicago has 40, some a strip of one street, some out of town). The
+    /// start tries each area before it gives up on the city.
+    pub areas: Vec<[f64; 3]>,
 }
 
-// ---- the city list ------------------------------------------------------------
+// ---- the city and fuel station lists ----------------------------------------------
 
 fn list_path(nav_cache: &Path, map: &str) -> PathBuf {
-    nav_cache.with_extension(format!("{map}.cities2"))
+    // The third extension: earlier lists kept one position per city, these
+    // keep every area.
+    nav_cache.with_extension(format!("{map}.cities3"))
+}
+
+fn fuel_path(nav_cache: &Path, map: &str) -> PathBuf {
+    nav_cache.with_extension(format!("{map}.fuel2"))
 }
 
 /// The city list kept from an earlier start, if there is one for this game version and map.
 pub fn cached_cities(nav_cache: &Path, map: &str) -> Option<Vec<City>> {
     let text = std::fs::read_to_string(list_path(nav_cache, map)).ok()?;
-    let mut out = Vec::new();
+    let mut out: Vec<City> = Vec::new();
     for line in text.lines() {
         let mut parts = line.split('\t');
         let name = parts.next()?.to_string();
@@ -45,13 +60,44 @@ pub fn cached_cities(nav_cache: &Path, map: &str) -> Option<Vec<City>> {
         for v in &mut p {
             *v = parts.next()?.parse().ok()?;
         }
-        out.push(City { name, position: p });
+        // Areas of one city follow each other, largest first.
+        match out.last_mut() {
+            Some(c) if c.name == name => c.areas.push(p),
+            _ => out.push(City {
+                name,
+                position: p,
+                areas: vec![p],
+            }),
+        }
     }
     (!out.is_empty()).then_some(out)
 }
 
-/// Reads every city of the map from the game's files (sorted by name) and keeps the list for the next start.
-pub fn read_cities(vfs: &Vfs, jobs: &Jobs, map_name: &str, nav_cache: &Path) -> Result<Vec<City>> {
+/// The fuel station list kept from an earlier start, if there is one for this
+/// game version and map: the position of every FuelPump item. An existing
+/// file counts even with no line (a map with no fuel stations).
+pub fn cached_stations(nav_cache: &Path, map: &str) -> Option<Vec<[f64; 3]>> {
+    let text = std::fs::read_to_string(fuel_path(nav_cache, map)).ok()?;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.split('\t');
+        let mut p = [0.0; 3];
+        for v in &mut p {
+            *v = parts.next()?.parse().ok()?;
+        }
+        out.push(p);
+    }
+    Some(out)
+}
+
+/// Reads every city and every fuel station of the map from the game's files
+/// (cities sorted by name) and keeps both lists for the next start.
+pub fn read_places(
+    vfs: &Vfs,
+    jobs: &Jobs,
+    map_name: &str,
+    nav_cache: &Path,
+) -> Result<(Vec<City>, Vec<[f64; 3]>)> {
     let index = MapIndex::open(vfs, map_name);
     let all: Vec<&map::SectorName> = index.sectors.iter().collect();
     let loaded = map::load(vfs, jobs, map_name, &all)?;
@@ -59,29 +105,46 @@ pub fn read_cities(vfs: &Vfs, jobs: &Jobs, map_name: &str, nav_cache: &Path) -> 
     // them a strip of one street, some out of town): the largest area is
     // taken as where the city is.
     let mut areas = Vec::new();
+    // A fuel station is one FuelPump item (its own node is where it stands).
+    let mut stations = Vec::new();
     for item in &loaded.items {
-        if let ItemData::City(city) = &item.data
-            && let Some(n) = loaded.node(city.node_uid)
-        {
-            areas.push((
-                city.city.to_string(),
-                f64::from(city.width) * f64::from(city.height),
-                node_position(n),
-            ));
+        match &item.data {
+            ItemData::City(city) => {
+                let Some(n) = loaded.node(city.node_uid) else {
+                    continue;
+                };
+                areas.push((
+                    city.city.to_string(),
+                    f64::from(city.width) * f64::from(city.height),
+                    node_position(n),
+                ));
+            }
+            ItemData::FuelPump(pump) => {
+                if let Some(p) = loaded.node_pos(pump.node_uid) {
+                    stations.push(p);
+                }
+            }
+            _ => {}
         }
     }
     areas.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
-    areas.dedup_by(|b, a| a.0 == b.0);
-    let out: Vec<City> = areas
-        .into_iter()
-        .map(|(name, _, position)| City { name, position })
-        .collect();
+    // One City per name with every area kept, largest first.
+    let mut out: Vec<City> = Vec::new();
+    for (name, _, position) in areas {
+        match out.last_mut() {
+            Some(c) if c.name == name => c.areas.push(position),
+            _ => out.push(City {
+                name,
+                position,
+                areas: vec![position],
+            }),
+        }
+    }
     let mut text = String::new();
     for c in &out {
-        text.push_str(&format!(
-            "{}\t{}\t{}\t{}\n",
-            c.name, c.position[0], c.position[1], c.position[2]
-        ));
+        for p in &c.areas {
+            text.push_str(&format!("{}\t{}\t{}\t{}\n", c.name, p[0], p[1], p[2]));
+        }
     }
     let path = list_path(nav_cache, map_name);
     if let Some(dir) = path.parent() {
@@ -90,7 +153,21 @@ pub fn read_cities(vfs: &Vfs, jobs: &Jobs, map_name: &str, nav_cache: &Path) -> 
     if let Err(e) = std::fs::write(&path, text) {
         eprintln!("ots play: city list not kept ({}: {e})", path.display());
     }
-    Ok(out)
+    let mut fuel = String::new();
+    for p in &stations {
+        fuel.push_str(&format!("{}\t{}\t{}\n", p[0], p[1], p[2]));
+    }
+    let path = fuel_path(nav_cache, map_name);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = std::fs::write(&path, fuel) {
+        eprintln!(
+            "ots play: fuel station list not kept ({}: {e})",
+            path.display()
+        );
+    }
+    Ok((out, stations))
 }
 
 /// The cities a typed name can mean: the one with exactly that name, else
@@ -248,6 +325,14 @@ pub fn city_pose(graph: &Graph, center: [f64; 3], nth: usize) -> Option<([f64; 3
 pub fn nearest_city(cities: &[City], p: [f64; 3]) -> Option<usize> {
     (0..cities.len()).min_by(|&a, &b| {
         let d = |i: usize| (cities[i].position[0] - p[0]).hypot(cities[i].position[2] - p[2]);
+        d(a).total_cmp(&d(b))
+    })
+}
+
+/// The fuel station nearest a position, however far (index into `stations`).
+pub fn nearest_station(stations: &[[f64; 3]], p: [f64; 3]) -> Option<usize> {
+    (0..stations.len()).min_by(|&a, &b| {
+        let d = |i: usize| (stations[i][0] - p[0]).hypot(stations[i][2] - p[2]);
         d(a).total_cmp(&d(b))
     })
 }

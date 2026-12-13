@@ -260,7 +260,7 @@ timer) and `crates/wts-app/src/play.rs` (start flow, F2, the long-drive script).
 | --- | --- |
 | `ots play` | Asks for a city in the terminal, then opens the window there. |
 | `ots play --city NAME` | Starts in that city. Case does not matter. A unique start of the name is enough (`las_v`). |
-| `ots play --at x,y,z` | Starts on the lane nearest to that map position. |
+| `ots play --at x,y,z` | Starts on the lane nearest to that map position, or on the nearest road. |
 | `ots play --spot barstow` | Starts at the fixed Barstow test spot. |
 | `ots play --game DIR --map europe --city berlin --truck daf.xf_euro6` | The same on ETS2. The default truck is an ATS truck, so name an ETS2 one. |
 | `ots play --city barstow --script --route-follow` | Drives itself along lanes for five minutes and prints PLAY PASS or PLAY FAIL. |
@@ -293,12 +293,27 @@ is solid, then it is set down. The terminal prints how long that took.
 
 1. The city list comes from the map's City items. A city has several; the one with the largest
    area is used, because the small ones are often signs out of town. The list is cached beside
-   the lane-graph cache. The first read of the ATS map took 15 s, later reads 0.7 s.
+   the lane-graph cache, and the fuel station list (every FuelPump item) with it. The first read
+   of the ATS map took 15 s, later reads 0.7 s.
 2. Road lanes on main roads are searched in rings of 150 m around the city's position. A lane must
    be 40 m or longer, and the spot is 15 m or more from its ends.
 3. A lane with a bridge, a roof or terrain above it is skipped (a ray upward from the spot).
 4. The truck is set at the highest ground under its length, so on a slope it does not start with
    one end in the road.
+5. When no lane of the drivable network is near the city or the `--at` position (a map whose
+   roads are not joined to the map's largest drivable group — a bus network mod built on 1.48
+   files, say), the nearest road lane is taken instead, whatever network it belongs to (a scenery
+   road, a dead end): `Graph::nearest_road`, which takes only road-item lanes and not prefab
+   curves, ferry or train links, or rails. The terminal says so (`the truck starts on the
+   nearest road, N m away`).
+6. When no road lane is near the city either (the city's streets are all prefab curves, so the
+   city's map position has no road item lane near it), the bus is put at the nearest fuel station
+   instead: the map's FuelPump items, whose positions are kept beside the city list in the same
+   once-per-game-version read, and the lane a road vehicle can drive nearest the station — the
+   station's own prefab curve, as a rule (`Graph::nearest_road_or_curve`, which takes road lanes
+   and prefab curves, and never ferry or train links or rails). The terminal says so (`the truck
+   starts at the nearest fuel station, N m away`). Only a start with no drivable lane, no road and
+   no fuel station on the whole map still stops with an error.
 
 ### The long drive
 
